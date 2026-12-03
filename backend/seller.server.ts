@@ -12,10 +12,12 @@ import express from 'express';
 import { configureMiddlewares, configureErrorHandlers } from './src/app.js';
 import { prisma } from './src/config/prisma.js';
 import { closeRedis } from './src/config/redis.js';
+import { createHealthHandler } from './src/config/healthCheck.js';
 
 // Seller routes
 import sellerAuth from './src/modules/seller/routes/authroute.js';
 import shopRoutes from './src/modules/seller/routes/shopRoute.js';
+import sellerPackagingRoute from './src/modules/seller/routes/packagingRoute.js';
 import sellerProfileRoute from './src/modules/seller/routes/profileRoute.js';
 import sellerLocationRoute from './src/modules/seller/routes/locationRoute.js';
 import sharedLocationRoute from './src/modules/general/routes/sharedLocationRoute.js';
@@ -38,10 +40,11 @@ import storageRoute from './src/modules/storage/routes/storage.routes.js';
 import { publicBrandingRouter } from './src/modules/admin/routes/brandingRoute.js';
 
 const app = express();
-configureMiddlewares(app);
+configureMiddlewares(app, 'seller-api');
 
 app.use('/seller', sellerAuth);
 app.use('/seller', shopRoutes);
+app.use('/seller', sellerPackagingRoute);
 app.use('/seller', sellerProfileRoute);
 app.use('/api/locations', sharedLocationRoute);
 app.use('/seller/api/locations', sharedLocationRoute);
@@ -67,9 +70,7 @@ app.use('/api/branding', publicBrandingRouter);
 app.use('/seller/api/branding', publicBrandingRouter);
 
 //health route
-app.get('/api/health', (req, res) => {
-    res.json({status:'online' , provider:'Groq' , models :'GROQ_MODELS'})
-});
+app.get('/api/health', createHealthHandler('seller-api'));
 
 configureErrorHandlers(app);
 

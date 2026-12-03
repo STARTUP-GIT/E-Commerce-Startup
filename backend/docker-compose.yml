@@ -1,5 +1,3 @@
-version: '3.8'
-
 # Copy .env.example to .env and fill in real values before running
 # `docker compose up`. No secrets are hardcoded here.
 services:
@@ -67,6 +65,18 @@ services:
       CUSTOMER_FRONTEND_URL: ${CUSTOMER_FRONTEND_URL:-}
       SELLER_FRONTEND_URL: ${SELLER_FRONTEND_URL:-}
       ADMIN_FRONTEND_URL: ${ADMIN_FRONTEND_URL:-}
+      DELIVERY_FRONTEND_URL: ${DELIVERY_FRONTEND_URL:-}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_REGION: ${AWS_REGION:-}
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      DOCKER_CONTAINER: "true"
       NODE_ENV: production
     depends_on:
       db:

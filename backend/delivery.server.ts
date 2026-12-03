@@ -8,6 +8,8 @@ import http from 'http';
 import express from 'express';
 import { configureMiddlewares, configureErrorHandlers } from './src/app.js';
 import { prisma } from './src/config/prisma.js';
+import { closeRedis } from './src/config/redis.js';
+import { createHealthHandler } from './src/config/healthCheck.js';
 import { adminLimiter, webhookLimiter } from './src/middleware/rateLimiter.js';
 
 // Delivery routes
@@ -20,7 +22,7 @@ import deliveryWebhook from './src/modules/delivery/webhooks/deliveryWebhook.js'
 import { setupChatWebSocketServer } from './src/services/chat/chat.service.js';
 
 const app = express();
-configureMiddlewares(app);
+configureMiddlewares(app, 'delivery-api');
 
 app.use('/', adminLimiter, deliveryRoute);
 app.use('/', adminLimiter, sellerDeliveryRoute);
@@ -29,14 +31,17 @@ app.use('/', riderRoute);
 app.use('/', externalShopRoute);
 app.use('/', webhookLimiter, deliveryWebhook);
 
+app.get('/api/health', createHealthHandler('delivery-api'));
+
 configureErrorHandlers(app);
 
 const PORT = Number(process.env.DELIVERY_PORT || process.env.PORT || 3004);
+const HOST = process.env.HOST || '0.0.0.0';
 const server = http.createServer(app);
 setupChatWebSocketServer(server);
 
-server.listen(PORT, () => {
-    console.log(`Delivery server is running on PORT : ${PORT}`);
+server.listen(PORT, HOST, () => {
+    console.log(`Delivery server is running on ${HOST}:${PORT}`);
 });
 
 // Graceful Shutdown
@@ -44,6 +49,12 @@ const gracefulShutdown = (signal: string) => {
     console.log(`Received ${signal}. Starting graceful shutdown...`);
     server.close(async () => {
         console.log("HTTP server closed.");
+        try {
+            await closeRedis();
+            console.log("Redis disconnected.");
+        } catch (err) {
+            console.error("Error during Redis disconnect:", err);
+        }
         try {
             await prisma.$disconnect();
             console.log("Prisma disconnected.");

@@ -154,12 +154,23 @@ execute_targeted_rollback() {
           log_info "  -> Restarting stopped original container ${c_name}..."
           docker start "${c_name}" >/dev/null 2>&1 || true
           log_ok "  -> Original container ${c_name} restarted."
+        elif [ -z "${b_name}" ]; then
+          log_info "  -> No prior container existed for ${s_name}; removed newly created container."
+          continue
         else
           log_err "  -> FATAL: Preserved backup container '${b_name}' not found for ${s_name}!"
         fi
 
-        # Step 3: Verify restored service responds
-        if http_get_check "http://${HOST_BIND_IP}:${port}/health" || http_get_check "http://127.0.0.1:${port}/health"; then
+        # Step 3: Verify restored service responds (retry briefly for Node.js startup)
+        restored_healthy=0
+        for r_try in $(seq 1 10); do
+          if http_get_check "http://${HOST_BIND_IP}:${port}/health" || http_get_check "http://127.0.0.1:${port}/health"; then
+            restored_healthy=1
+            break
+          fi
+          sleep 1
+        done
+        if [ "${restored_healthy}" -eq 1 ]; then
           log_ok "  -> ${s_name} restored and HEALTHY on port ${port}."
         else
           log_err "  -> Restored ${s_name} did not respond on port ${port}."
@@ -181,6 +192,8 @@ except Exception:
     data = {'active_release': None, 'history': []}
 data['last_failure'] = {
     'status': 'ROLLED_BACK',
+    'rollback_scope': 'APPLICATION_CONTAINERS_ONLY',
+    'database_migrations_rolled_back': False,
     'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
     'failed_commit': '${COMMIT_SHA}',
     'rolled_back_services': '${TRACKED_UPDATES[*]}'.split()
@@ -195,6 +208,7 @@ except Exception:
   fi
 
   echo "===================================================================="
+  log_warn "NOTE: Rollback restored application containers ONLY. Database migrations are forward-only and were NOT rolled back."
   log_err "Targeted rollback completed. Production deployment failed."
   echo "===================================================================="
   exit 1
@@ -285,7 +299,7 @@ fi
 log_ok "VM interface IP verified: ${HOST_BIND_IP} is active on this host."
 
 # Check available disk space (require >= 2048 MB free)
-AVAILABLE_MB=$(df -m "${BACKEND_DIR}" | awk 'NR==2 {print $4}')
+AVAILABLE_MB=$(df -Pm "${BACKEND_DIR}" | awk 'NR==2 {print $4}')
 if [ "${AVAILABLE_MB}" -lt 2048 ]; then
   log_err "Insufficient disk space: ${AVAILABLE_MB} MB available, 2048 MB required."
   exit 1
@@ -365,21 +379,20 @@ done
 # ------------------------------------------------------------------------------
 if [ -d "${VM_REPO_PATH}" ] && [ "$(realpath "${REPO_ROOT}")" != "$(realpath "${VM_REPO_PATH}")" ]; then
   log_info "Syncing updated compose specification to ${VM_REPO_PATH}..."
-  mkdir -p "${VM_REPO_PATH}/backend/scripts"
-  mkdir -p "${VM_REPO_PATH}/backend/prisma"
-  cp "${COMPOSE_FILE}" "${VM_REPO_PATH}/backend/compose.vm.yml" 2>/dev/null || true
-  cp "${SCRIPT_DIR}/deploy.sh" "${VM_REPO_PATH}/backend/scripts/deploy.sh" 2>/dev/null || true
+  mkdir -p "${VM_REPO_PATH}/backend/scripts" "${VM_REPO_PATH}/backend/prisma"
+  cp "${COMPOSE_FILE}" "${VM_REPO_PATH}/backend/compose.vm.yml"
+  cp "${SCRIPT_DIR}/deploy.sh" "${VM_REPO_PATH}/backend/scripts/deploy.sh"
   if [ -f "${SCRIPT_DIR}/rollback.sh" ]; then
-    cp "${SCRIPT_DIR}/rollback.sh" "${VM_REPO_PATH}/backend/scripts/rollback.sh" 2>/dev/null || true
+    cp "${SCRIPT_DIR}/rollback.sh" "${VM_REPO_PATH}/backend/scripts/rollback.sh"
   fi
   if [ -f "${SCRIPT_DIR}/migrate.sh" ]; then
-    cp "${SCRIPT_DIR}/migrate.sh" "${VM_REPO_PATH}/backend/scripts/migrate.sh" 2>/dev/null || true
+    cp "${SCRIPT_DIR}/migrate.sh" "${VM_REPO_PATH}/backend/scripts/migrate.sh"
   fi
   if [ -d "${BACKEND_DIR}/prisma" ]; then
-    cp -r "${BACKEND_DIR}/prisma/"* "${VM_REPO_PATH}/backend/prisma/" 2>/dev/null || true
+    cp -r "${BACKEND_DIR}/prisma/"* "${VM_REPO_PATH}/backend/prisma/"
   fi
   if [ -f "${BACKEND_DIR}/prisma.config.ts" ]; then
-    cp "${BACKEND_DIR}/prisma.config.ts" "${VM_REPO_PATH}/backend/prisma.config.ts" 2>/dev/null || true
+    cp "${BACKEND_DIR}/prisma.config.ts" "${VM_REPO_PATH}/backend/prisma.config.ts"
   fi
   chmod +x "${VM_REPO_PATH}/backend/scripts/"*.sh 2>/dev/null || true
   log_ok "VM app repository compose specification and migrations synchronized."
@@ -413,6 +426,11 @@ log_info "Starting canonical Compose rolling replacement of the 5 APIs..."
 MAX_RETRIES=20
 RETRY_DELAY=2
 
+PREV_ACTIVE_COMMIT=""
+if [ -f "${DEPLOY_MANIFEST}" ] && [ -n "${PYTHON_BIN}" ]; then
+  PREV_ACTIVE_COMMIT=$(${PYTHON_BIN} -c "import json; m=json.load(open('${DEPLOY_MANIFEST}')); print((m.get('active_release') or {}).get('commit',''))" 2>/dev/null || echo "")
+fi
+
 for entry in "${SERVICES[@]}"; do
   IFS="|" read -r s_name c_name img_name d_file port env_var <<< "${entry}"
   echo ""
@@ -436,13 +454,16 @@ for entry in "${SERVICES[@]}"; do
 
     # Step 2: Determine unique previous-container name based on release SHA or deployment identifier
     PREV_RELEASE_SHA=""
-    if [ -f "${DEPLOY_MANIFEST}" ] && [ -n "${PYTHON_BIN}" ]; then
-      PREV_RELEASE_SHA=$(${PYTHON_BIN} -c "import json; m=json.load(open('${DEPLOY_MANIFEST}')); print(m.get('active_release',{}).get('commit','')[:7])" 2>/dev/null || echo "")
+    if [ -n "${PREV_ACTIVE_COMMIT}" ]; then
+      PREV_RELEASE_SHA="${PREV_ACTIVE_COMMIT:0:7}"
     fi
     if [ -z "${PREV_RELEASE_SHA}" ] && [ -n "${PREV_IMAGE_NAME}" ]; then
       IMG_TAG=$(echo "${PREV_IMAGE_NAME}" | awk -F':' '{print $2}')
       if [[ "${IMG_TAG}" =~ ^[0-9a-f]{7,40}$ ]]; then
         PREV_RELEASE_SHA="${IMG_TAG:0:7}"
+        if [ -z "${PREV_ACTIVE_COMMIT}" ]; then
+          PREV_ACTIVE_COMMIT="${IMG_TAG}"
+        fi
       fi
     fi
     if [ -z "${PREV_RELEASE_SHA}" ] && [ -n "${PREV_CID}" ]; then
@@ -504,8 +525,9 @@ for entry in "${SERVICES[@]}"; do
   log_info "Launching replacement ${c_name} with image tag ${COMMIT_SHA:0:12} via Compose..."
   SERVICE_STATE["${s_name}"]="REPLACEMENT_CREATING"
 
-  if ! HOST_BIND_IP="${HOST_BIND_IP}" IMAGE_TAG="${COMMIT_SHA}" ${COMPOSE_CMD} -f "${COMPOSE_FILE}" up -d --no-deps "${s_name}" >/dev/null 2>&1; then
-    log_err "Docker Compose up failed for ${s_name}! Triggering rollback."
+  compose_out=""
+  if ! compose_out=$(HOST_BIND_IP="${HOST_BIND_IP}" IMAGE_TAG="${COMMIT_SHA}" ${COMPOSE_CMD} -f "${COMPOSE_FILE}" up -d --no-deps "${s_name}" 2>&1); then
+    log_err "Docker Compose up failed for ${s_name}! Output: ${compose_out}"
     execute_targeted_rollback
   fi
   SERVICE_STATE["${s_name}"]="REPLACEMENT_CREATED"
@@ -532,6 +554,11 @@ for entry in "${SERVICES[@]}"; do
 
       service_healthy=1
       SERVICE_STATE["${s_name}"]="REPLACEMENT_HEALTHY"
+      break
+    fi
+    c_status=$(docker inspect --format='{{.State.Status}}|{{.State.Restarting}}' "${c_name}" 2>/dev/null || echo "unknown|false")
+    if [ "${attempt}" -ge 3 ] && [ "${c_status}" = "exited|false" ]; then
+      log_err "Container ${c_name} exited prematurely; skipping remaining health retries."
       break
     fi
     sleep ${RETRY_DELAY}
@@ -624,7 +651,7 @@ has_preserved = ${has_preserved}
 if has_preserved:
     preserved_entry = {
         'release_id': deploy_id + '-prev',
-        'commit': '${PREV_RELEASE_SHA:-unknown}',
+        'commit': '${PREV_ACTIVE_COMMIT:-${PREV_RELEASE_SHA:-unknown}}',
         'preserved_at': deploy_ts,
         'preserved_containers': json.loads('${PRESERVED_SERVICES_JSON}')
     }

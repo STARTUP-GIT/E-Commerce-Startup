@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { OAuth2Client } from "google-auth-library";
 import { prisma } from "../../../config/prisma.js";
 import { logger } from "../../../config/logger.js";
+import { getJwtSecret } from "../../../config/token.js";
 import { DeliverySettingsService } from "./deliverySettings.service.js";
 import { DeliveryLocationService } from "./deliveryLocation.service.js";
 
@@ -39,7 +40,7 @@ export interface RiderRegistrationInput {
 
 export class RiderAuthService {
   private static getJwtSecret(): string {
-    return process.env.JWT_SECRET_KEY || "atlasbasket_delivery_jwt_secret_default_key";
+    return getJwtSecret();
   }
 
   static generateToken(riderId: string): string {
@@ -263,15 +264,19 @@ export class RiderAuthService {
         picture = payload.picture;
       }
     } catch (e: any) {
-      logger.warn(`[GoogleAuth] Google token verification fallback: ${e?.message}`);
-      // Fallback decode if direct offline verification
-      const decoded: any = jwt.decode(credential);
-      if (decoded && decoded.email) {
-        email = decoded.email;
-        firstName = decoded.given_name || decoded.name || "Rider";
-        lastName = decoded.family_name || "";
-        picture = decoded.picture;
+      if (process.env.NODE_ENV !== "production" && process.env.ALLOW_UNVERIFIED_GOOGLE === "true") {
+        logger.warn(`[GoogleAuth] Non-production unverified Google token fallback: ${e?.message}`);
+        const decoded: any = jwt.decode(credential);
+        if (decoded && decoded.email) {
+          email = decoded.email;
+          firstName = decoded.given_name || decoded.name || "Rider";
+          lastName = decoded.family_name || "";
+          picture = decoded.picture;
+        } else {
+          throw new Error("Failed to verify Google token.");
+        }
       } else {
+        logger.warn(`[GoogleAuth] Google token verification failed: ${e?.message}`);
         throw new Error("Failed to verify Google token.");
       }
     }

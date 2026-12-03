@@ -141,11 +141,14 @@ export class PorterService {
   }
 
   static verifyWebhookSignature(payloadBody: any, signature?: string) {
-    if (!PORTER_WEBHOOK_SECRET) return false;
+    const secret = process.env.PORTER_WEBHOOK_SECRET || PORTER_WEBHOOK_SECRET;
+    if (!secret) return false;
     if (!signature) return false;
     const body = typeof payloadBody === "string" ? payloadBody : JSON.stringify(payloadBody);
-    const hmac = crypto.createHmac("sha256", PORTER_WEBHOOK_SECRET).update(body).digest("hex");
-    return crypto.timingSafeEqual(Buffer.from(hmac), Buffer.from(signature));
+    const hmac = crypto.createHmac("sha256", secret).update(body).digest("hex");
+    const expected = Buffer.from(hmac, "utf8");
+    const actual = Buffer.from(signature, "utf8");
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
   }
 }
 

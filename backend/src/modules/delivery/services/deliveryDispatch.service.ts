@@ -2,6 +2,7 @@ import crypto from "crypto";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { prisma } from "../../../config/prisma.js";
+import { getJwtSecret } from "../../../config/token.js";
 import { logger } from "../../../config/logger.js";
 import { GoogleMapsService, haversineDistanceKm } from "./googleMaps.service.js";
 import { DeliverySettingsService } from "./deliverySettings.service.js";
@@ -121,7 +122,7 @@ export class DeliveryDispatchService {
     const pickupOtpHash = await bcrypt.hash(pickupOtp, 8);
     const deliveryOtpHash = await bcrypt.hash(deliveryOtp, 8);
 
-    const jwtSecret = process.env.JWT_SECRET_KEY || "atlasbasket_qr_secret";
+    const jwtSecret = getJwtSecret();
     const tempDeliveryNumber = `AB_${Date.now()}`;
     const pickupQrToken = this.generateQrToken(tempDeliveryNumber, jwtSecret);
 
@@ -249,7 +250,7 @@ export class DeliveryDispatchService {
     const pickupOtpHash = await bcrypt.hash(pickupOtp, 8);
     const deliveryOtpHash = await bcrypt.hash(deliveryOtp, 8);
 
-    const jwtSecret = process.env.JWT_SECRET_KEY || "atlasbasket_qr_secret";
+    const jwtSecret = getJwtSecret();
     const tempDeliveryNumber = `EXT_${Date.now()}`;
     const pickupQrToken = this.generateQrToken(tempDeliveryNumber, jwtSecret);
 

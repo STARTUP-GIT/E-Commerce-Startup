@@ -1,17 +1,13 @@
 import type { Request, Response } from "express";
 import { RiderAuthService } from "../services/riderAuth.service.js";
 import { logger } from "../../../config/logger.js";
+import { setAuthCookie, clearAuthCookie } from "../../../config/sessionCookies.js";
 
 export const registerRider = async (req: Request, res: Response) => {
   try {
     const result = await RiderAuthService.register(req.body);
 
-    res.cookie("delivery_partner_session", result.token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 30 * 24 * 60 * 60 * 1000,
-    });
+    setAuthCookie(res, "delivery_partner_session", result.token);
 
     return res.status(201).json({
       success: true,
@@ -34,12 +30,7 @@ export const loginRider = async (req: Request, res: Response) => {
 
     const result = await RiderAuthService.loginWithEmailPassword(email, password);
 
-    res.cookie("delivery_partner_session", result.token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 30 * 24 * 60 * 60 * 1000,
-    });
+    setAuthCookie(res, "delivery_partner_session", result.token);
 
     return res.status(200).json({
       success: true,
@@ -61,12 +52,7 @@ export const googleLoginRider = async (req: Request, res: Response) => {
 
     const result = await RiderAuthService.loginWithGoogle(credential);
 
-    res.cookie("delivery_partner_session", result.token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 30 * 24 * 60 * 60 * 1000,
-    });
+    setAuthCookie(res, "delivery_partner_session", result.token);
 
     return res.status(200).json({
       success: true,
@@ -97,7 +83,7 @@ export const updateProfile = async (req: Request, res: Response) => {
 };
 
 export const logoutRider = async (req: Request, res: Response) => {
-  res.clearCookie("delivery_partner_session");
+  clearAuthCookie(res, "delivery_partner_session");
   return res.status(200).json({ success: true, message: "Logged out successfully." });
 };
 

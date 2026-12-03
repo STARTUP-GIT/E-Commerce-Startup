@@ -31,13 +31,16 @@ export const verifyPayment = async (paymentData: {
 }) => {
     const { razorpayOrderId, razorpayPaymentId, razorpaySignature } = paymentData;
     const keySecret = process.env.RAZORPAY_KEY_SECRET!;
+    if (!keySecret || !razorpaySignature) return false;
 
     const generatedSignature = crypto
         .createHmac("sha256", keySecret)
         .update(`${razorpayOrderId}|${razorpayPaymentId}`)
         .digest("hex");
 
-    return generatedSignature === razorpaySignature;
+    const expectedBuf = Buffer.from(generatedSignature, "utf8");
+    const actualBuf = Buffer.from(razorpaySignature, "utf8");
+    return expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
 };
 
 export const refundPayment = async (paymentData: { paymentId: string; amount?: number }) => {

@@ -1,6 +1,6 @@
 import type { Response } from 'express';
 
-export type CookieName = 'customer_session' | 'seller_session' | 'admin_session';
+export type CookieName = 'customer_session' | 'seller_session' | 'admin_session' | 'delivery_partner_session';
 export type RefreshCookieName = 'customer_refresh' | 'seller_refresh' | 'admin_refresh';
 
 const isProductionEnv = () =>
@@ -19,6 +19,7 @@ const maxAges: Record<CookieName, number> = {
   customer_session: 1000 * 60 * 60 * 24 * 7,       // 7 days
   seller_session: 1000 * 60 * 60 * 24 * 7,          // 7 days
   admin_session: 1000 * 60 * 60 * 24 * 60,          // 60 days
+  delivery_partner_session: 1000 * 60 * 60 * 24 * 30, // 30 days
 };
 
 export const setAuthCookie = (res: Response, name: CookieName, token: string) => {

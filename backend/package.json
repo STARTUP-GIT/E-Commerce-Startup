@@ -13,7 +13,7 @@
     "migrate:deploy": "node scripts/prisma-dev.cjs migrate deploy",
     "db:pull": "node scripts/prisma-dev.cjs db pull",
     "db:studio": "node scripts/prisma-dev.cjs studio",
-    "postinstall": "node -e \"try{require('./scripts/setup-prisma-hook.cjs')}catch(e){}\"",
+    "postinstall": "node -e \"try{require('./scripts/setup-prisma-hook.cjs').installHook()}catch(e){}\"",
     "build": "prisma generate && tsc",
     "start": "node dist/seller.server.js",
     "dev:customer": "node dist/customer.server.js",
@@ -26,7 +26,8 @@
     "start:admin": "node dist/admin.server.js",
     "start:delivery": "node dist/delivery.server.js",
     "start:payment": "node dist/payment.server.js",
-    "test": "node ./tests/runTests.cjs && node ./tests/logger.test.cjs && node ./tests/productionAudit.test.cjs && node ./tests/enforcementAndFinancial.test.cjs && node ./tests/platformFeeAndMessaging.test.cjs && node ./tests/centralizedBranding.test.cjs && node ./tests/separateCustomerAndSellerBranding.test.cjs && node ./tests/authAndSessionSync.test.cjs && node ./tests/conversationAndInboxSync.test.cjs && node ./tests/shopOnboardingAndAgreements.test.cjs && node ./tests/onDemandWebSocketAndMessaging.test.cjs && node ./tests/redisAndWebSocketCrossProcess.test.cjs && node ./tests/adminSessionAndRbac.test.cjs && node ./tests/sellerVerificationDeduplication.test.cjs && node ./tests/realtimeChatSystemAndRetention.test.cjs",
+    "test": "node ./tests/runTests.cjs && node ./tests/logger.test.cjs && node ./tests/productionAudit.test.cjs && node ./tests/adminDeleteFunctionality.test.cjs && node ./tests/adminGlobalSearchAndLocationFilter.test.cjs && node ./tests/adminManagementAndOAuth.test.cjs && node ./tests/adminRateLimiting.test.cjs && node ./tests/adminSessionDeduplicationAndPreservation.test.cjs && node ./tests/deliveryPlatformE2E.test.cjs && node ./tests/rapidoLocationDetection.test.cjs && node ./tests/redisAndWebSocketCrossProcess.test.cjs && node ./tests/sellerVerificationDeduplication.test.cjs",
+    "test:db": "node ./tests/deliveryBrandingSync.test.cjs && node ./tests/deliveryLocationSystem.test.cjs && node ./tests/indianGstSystem.test.cjs && node ./tests/locationAvailabilityAndSync.test.cjs && node ./tests/locationCatalogueAndResolution.test.cjs",
     "test:redis": "node ./tests/redisAndWebSocketCrossProcess.test.cjs"
   },
   "keywords": [],

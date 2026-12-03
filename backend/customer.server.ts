@@ -12,6 +12,7 @@ import express from 'express';
 import { configureMiddlewares, configureErrorHandlers } from './src/app.js';
 import { prisma } from './src/config/prisma.js';
 import { closeRedis } from './src/config/redis.js';
+import { createHealthHandler } from './src/config/healthCheck.js';
 
 // Customer routes
 import userAuth from './src/modules/customer/routes/authroutes.js';
@@ -38,7 +39,7 @@ import storageRoute from './src/modules/storage/routes/storage.routes.js';
 import { publicBrandingRouter } from './src/modules/admin/routes/brandingRoute.js';
 
 const app = express();
-configureMiddlewares(app);
+configureMiddlewares(app, 'customer-api');
 
 app.use('/users', userAuth);
 app.use('/customer', userAuth);
@@ -79,9 +80,7 @@ app.use('/api/branding', publicBrandingRouter);
 app.use('/users/api/branding', publicBrandingRouter);
 
 //health route
-app.get('/api/health', (req, res) => {
-    res.json({status:'online' , provider:'Groq' , models :'GROQ_MODELS'})
-});
+app.get('/api/health', createHealthHandler('customer-api'));
 
 
 configureErrorHandlers(app);

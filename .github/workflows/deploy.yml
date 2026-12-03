@@ -91,6 +91,20 @@ jobs:
           fi
           echo "[OK] Host IP $HOST_BIND_IP verified on VM network interfaces."
 
+      - name: Validate Backend Build & Unit Tests
+        working-directory: backend
+        env:
+          CI: "true"
+          NODE_ENV: test
+          DATABASE_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder?schema=public
+          DIRECT_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder?schema=public
+        run: |
+          npm ci --ignore-scripts
+          npx prisma generate --schema=prisma/
+          npx prisma validate --schema=prisma/
+          npm run build
+          npm test
+
       - name: Execute Safe Production Deployment & Database Migration
         env:
           GITHUB_SHA: ${{ github.sha }}
@@ -108,17 +122,36 @@ jobs:
           echo "============================================================"
           echo " Post-Deployment Fleet Status Diagnostics"
           echo "============================================================"
-          docker ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+          docker ps -a --filter "name=atlasbasket" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 
-      - name: Ensure Backend Services Are Running
+      - name: Verify All Backend Services Are Running & Healthy
         if: success()
         env:
           HOST_BIND_IP: "192.168.122.90"
+          EXPECTED_TAG: ${{ github.sha }}
         run: |
           echo "============================================================"
-          echo " Post-Deployment Fleet Reconciliation"
+          echo " Post-Deployment Fleet Health Verification"
           echo "============================================================"
-          # Ensure all 5 backend APIs are up and listening after verified deployment
-          docker compose -f backend/compose.vm.yml up -d
-          echo "Active containers:"
-          docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+          for svc in customer-api:3001 seller-api:3002 admin-api:3003 delivery-api:3004 payment-api:3005; do
+            name="${svc%%:*}"
+            port="${svc##*:}"
+            cname="atlasbasket-vm-${name}"
+            expected_image="atlasbasket-${name}:${EXPECTED_TAG}"
+            state=$(docker inspect --format='{{.State.Running}}' "${cname}" 2>/dev/null || echo "false")
+            if [ "${state}" != "true" ]; then
+              echo "::error::Expected container ${cname} is not running (state=${state})"
+              exit 1
+            fi
+            actual_image=$(docker inspect --format='{{.Config.Image}}' "${cname}" 2>/dev/null || echo "")
+            if [ "${actual_image}" != "${expected_image}" ]; then
+              echo "::error::Container ${cname} image mismatch: expected ${expected_image}, got ${actual_image}"
+              exit 1
+            fi
+            if ! curl -s -f -m 5 "http://${HOST_BIND_IP}:${port}/health" >/dev/null 2>&1; then
+              echo "::error::Health check failed for ${cname} on http://${HOST_BIND_IP}:${port}/health"
+              exit 1
+            fi
+            echo "[OK] ${cname} (${actual_image}) is running and healthy on port ${port}."
+          done
+          docker ps --filter "name=atlasbasket-vm-" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"

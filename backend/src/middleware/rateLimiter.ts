@@ -47,13 +47,7 @@ export const resolveAdminIdentity = (req: Request): string => {
     const tokens = extractCandidateTokens(req, 'admin_session', 'x-admin-token');
     for (const token of tokens) {
       try {
-        let secret: string;
-        try {
-          secret = getJwtSecret();
-        } catch {
-          secret = process.env.JWT_SECRET_KEY || process.env.JWT_SECRET || 'secret';
-        }
-
+        const secret = getJwtSecret();
         const decoded = jwt.verify(token, secret) as { id?: string } | null;
         if (decoded?.id) {
           return `admin:${decoded.id}`;
@@ -82,7 +76,7 @@ export const resolveAdminIdentity = (req: Request): string => {
  */
 const isSkippablePath = (req: Request): boolean => {
   const path = req.path || req.url || '';
-  if (path === '/health' || path === '/') return true;
+  if (path === '/health' || path === '/api/health' || path === '/') return true;
   if (path.startsWith('/webhook/') || path.startsWith('/api/payment/webhook')) return true;
   if (path.startsWith('/api/admin') || path.startsWith('/admin')) return true;
   return false;

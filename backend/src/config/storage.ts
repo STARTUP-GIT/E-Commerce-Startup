@@ -2,6 +2,9 @@ import { S3Client, PutObjectCommand, HeadObjectCommand, DeleteObjectCommand } fr
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import crypto from "crypto";
 
+const getS3Bucket = (): string | undefined =>
+  process.env.S3_BUCKET_NAME || process.env.S3_BUCKET;
+
 const s3 = new S3Client({ region: process.env.AWS_REGION, credentials: process.env.AWS_ACCESS_KEY_ID ? {
   accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
   secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!
@@ -15,15 +18,16 @@ export const createUploadKey = (filename: string) => {
 };
 
 export const getPresignedPutUrl = async (key: string, contentType = "application/octet-stream", expiresIn = 900) => {
-  if (!process.env.S3_BUCKET) throw new Error("S3_BUCKET not configured");
-  const cmd = new PutObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key, ContentType: contentType });
+  const bucket = getS3Bucket();
+  if (!bucket) throw new Error("S3_BUCKET_NAME or S3_BUCKET not configured");
+  const cmd = new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType });
   const url = await getSignedUrl(s3, cmd, { expiresIn });
   return url;
 };
 
 export const getObjectUrl = (key: string) => {
-  if (!process.env.S3_BUCKET || !process.env.AWS_REGION) throw new Error("S3_BUCKET or AWS_REGION not configured");
-  const bucket = process.env.S3_BUCKET;
+  const bucket = getS3Bucket();
+  if (!bucket || !process.env.AWS_REGION) throw new Error("S3_BUCKET_NAME or AWS_REGION not configured");
   const region = process.env.AWS_REGION;
   return `https://${bucket}.s3.${region}.amazonaws.com/${encodeURIComponent(key)}`;
 };
@@ -31,14 +35,15 @@ export const getObjectUrl = (key: string) => {
 export const isValidS3Key = (value: string) => {
   if (!value) return false;
   if (value.startsWith("uploads/")) return true;
+  const bucket = getS3Bucket();
   // allow full S3 URLs
-  if (process.env.S3_BUCKET && value.includes(`${process.env.S3_BUCKET}.s3.`)) return true;
+  if (bucket && value.includes(`${bucket}.s3.`)) return true;
   return false;
 };
 
 const extractKeyFromUrl = (url: string) => {
-  if (!process.env.S3_BUCKET || !process.env.AWS_REGION) return null;
-  const bucket = process.env.S3_BUCKET;
+  const bucket = getS3Bucket();
+  if (!bucket || !process.env.AWS_REGION) return null;
   const region = process.env.AWS_REGION;
   const marker = `${bucket}.s3.${region}.amazonaws.com/`;
   const idx = url.indexOf(marker);
@@ -56,7 +61,9 @@ export const headObjectExists = async (keyOrUrl: string) => {
   }
   if (!key.startsWith('uploads/')) return false;
   try {
-    const cmd = new HeadObjectCommand({ Bucket: process.env.S3_BUCKET!, Key: key });
+    const bucket = getS3Bucket();
+    if (!bucket) return false;
+    const cmd = new HeadObjectCommand({ Bucket: bucket, Key: key });
     await s3.send(cmd);
     return true;
   } catch (err: any) {
@@ -68,15 +75,16 @@ export const headObjectExists = async (keyOrUrl: string) => {
 export const deleteObject = async (keyOrUrl: string) => {
   if (!keyOrUrl) return false;
   try {
+    const bucket = getS3Bucket();
     // If S3 configured and matches S3 key/url
-    if (process.env.S3_BUCKET) {
+    if (bucket) {
       let key = keyOrUrl;
       if (keyOrUrl.startsWith('http')) {
         const extracted = extractKeyFromUrl(keyOrUrl);
         if (extracted) key = extracted;
       }
       if (key.startsWith('uploads/')) {
-        const cmd = new DeleteObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key });
+        const cmd = new DeleteObjectCommand({ Bucket: bucket, Key: key });
         await s3.send(cmd);
         return true;
       }

@@ -12,6 +12,7 @@ import express from 'express';
 import { configureMiddlewares, configureErrorHandlers } from './src/app.js';
 import { prisma } from './src/config/prisma.js';
 import { closeRedis } from './src/config/redis.js';
+import { createHealthHandler } from './src/config/healthCheck.js';
 import { adminLimiter } from './src/middleware/rateLimiter.js';
 
 // Admin routes
@@ -20,6 +21,7 @@ import adminAnalyticsRoute from './src/modules/admin/routes/analyticsRoute.js';
 import adminSellerRoute from './src/modules/admin/routes/sellerRoute.js';
 import adminCustomerRoute from './src/modules/admin/routes/customerRoute.js';
 import adminShopRoute from './src/modules/admin/routes/shopRoute.js';
+import adminPackagingRoute from './src/modules/admin/routes/packagingRoute.js';
 import adminProductRoute from './src/modules/admin/routes/productRoute.js';
 import adminOrderRoute from './src/modules/admin/routes/orderRoute.js';
 import adminPaymentRoute from './src/modules/admin/routes/paymentRoute.js';
@@ -59,13 +61,14 @@ import { ensureDefaultRoles } from './src/modules/admin/services/permissionServi
 import { ensureDefaultPaymentMethods } from './src/modules/admin/controllers/paymentMethodController.js';
 import { ensureDefaultDeliveryMethods } from './src/modules/admin/controllers/deliveryMethodController.js';
 import storageRoute from './src/modules/storage/routes/storage.routes.js';
+import './src/jobs/cron.js';
 
 ensureDefaultRoles().catch(err => console.error("Auto-seed admin roles failed:", err));
 ensureDefaultPaymentMethods().catch(err => console.error("Auto-seed payment methods failed:", err));
 ensureDefaultDeliveryMethods().catch(err => console.error("Auto-seed delivery methods failed:", err));
 
 const app = express();
-configureMiddlewares(app);
+configureMiddlewares(app, 'admin-api');
 
 app.use('/api/admin/auth', adminLimiter, adminAuthRoute);  // /api/admin/auth/login, /api/admin/auth/setup/status
 app.use('/api/admin', adminLimiter, adminAuthRoute);        // /api/admin/profile, /api/admin/list, /api/admin/:id/status
@@ -74,6 +77,8 @@ app.use('/api/admin/analytics', adminLimiter, adminAnalyticsRoute);
 app.use('/api/admin/sellers', adminLimiter, adminSellerRoute);
 app.use('/api/admin/customers', adminLimiter, adminCustomerRoute);
 app.use('/api/admin/shops', adminLimiter, adminShopRoute);
+app.use('/api/admin/packaging', adminLimiter, adminPackagingRoute);
+app.use('/api/admin/shops/packaging', adminLimiter, adminPackagingRoute);
 app.use('/api/admin/products', adminLimiter, adminProductRoute);
 app.use('/api/admin/orders', adminLimiter, adminOrderRoute);
 app.use('/api/admin/payments', adminLimiter, adminPaymentRoute);
@@ -119,19 +124,18 @@ app.use('/api/admin', adminLimiter, adminDeliveryRoute);
 // Platform SSOT routes (public sync APIs for Customer, Seller, Platform)
 
 //health route
-app.get('/api/health', (req, res) => {
-    res.json({status:'online' , provider:'Groq' , models :'GROQ_MODELS'})
-});
+app.get('/api/health', createHealthHandler('admin-api'));
 
 
 configureErrorHandlers(app);
 
 const PORT = Number(process.env.ADMIN_PORT || process.env.PORT || 3003);
+const HOST = process.env.HOST || '0.0.0.0';
 const server = http.createServer(app);
 setupChatWebSocketServer(server);
 
-server.listen(PORT, () => {
-    console.log(`Admin server is running on PORT : ${PORT}`);
+server.listen(PORT, HOST, () => {
+    console.log(`Admin server is running on ${HOST}:${PORT}`);
 });
 
 // Graceful Shutdown

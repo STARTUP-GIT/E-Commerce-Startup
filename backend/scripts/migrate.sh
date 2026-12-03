@@ -137,7 +137,7 @@ log_ok "Migration runner image: ${RUNNER_IMAGE}"
 # ------------------------------------------------------------------------------
 get_db_credentials() {
   local db_url
-  db_url=$(grep -E '^[[:space:]]*DATABASE_URL=' "${SECRETS_FILE}" 2>/dev/null | head -n1 | cut -d'=' -f2- | tr -d '"' | tr -d "'")
+  db_url=$(grep -E '^[[:space:]]*DATABASE_URL=' "${SECRETS_FILE}" 2>/dev/null | head -n1 | cut -d'=' -f2- | tr -d '"' | tr -d "'" | tr -d '\r')
   
   DB_USER=""
   DB_PASS=""
@@ -267,8 +267,9 @@ if [ "${ACTION_MODE}" == "--status" ] || [ "${ACTION_MODE}" == "-s" ]; then
   log_info "Checking production Prisma migration status..."
   
   docker run --rm \
-    --name "atlasbasket-migrate-status-${COMMIT_SHA:0:7}" \
+    --name "atlasbasket-migrate-status-${COMMIT_SHA:0:7}-$(date +%s)-$$" \
     --network "${DOCKER_NETWORK}" \
+    -e DOCKER_CONTAINER=true \
     --env-file "${SECRETS_FILE}" \
     -v "${BACKEND_DIR}/prisma:/app/prisma:ro" \
     "${RUNNER_IMAGE}" \
@@ -300,7 +301,7 @@ fi
 
 # Step 2: Execute npx prisma migrate deploy
 echo ""
-log_info "Executing migration command: npx prisma migrate deploy --schema ./prisma/schema.prisma"
+log_info "Executing migration command: npx prisma migrate deploy --schema ./prisma"
 log_info "Runner container: ${RUNNER_IMAGE} on network ${DOCKER_NETWORK}"
 echo "--------------------------------------------------------------------"
 
@@ -311,12 +312,13 @@ MIGRATE_EXIT_CODE=0
 # Run in an ephemeral container attached to the production database network
 # Log output to both stdout/stderr and persistent migration log file
 docker run --rm \
-  --name "atlasbasket-vm-migrate-${COMMIT_SHA:0:7}-$(date +%s)" \
+  --name "atlasbasket-vm-migrate-${COMMIT_SHA:0:7}-$(date +%s)-$$" \
   --network "${DOCKER_NETWORK}" \
+  -e DOCKER_CONTAINER=true \
   --env-file "${SECRETS_FILE}" \
   -v "${BACKEND_DIR}/prisma:/app/prisma:ro" \
   "${RUNNER_IMAGE}" \
-  npx prisma migrate deploy --schema ./prisma/schema.prisma 2>&1 | tee "${MIGRATE_LOG_FILE}"
+  npx prisma migrate deploy --schema ./prisma 2>&1 | tee "${MIGRATE_LOG_FILE}"
 MIGRATE_EXIT_CODE=${PIPESTATUS[0]}
 
 MIGRATE_END_TIME=$(date +%s)
@@ -346,8 +348,9 @@ echo ""
 log_info "Verifying database migration status..."
 STATUS_EXIT_CODE=0
 docker run --rm \
-  --name "atlasbasket-vm-migrate-verify-${COMMIT_SHA:0:7}" \
+  --name "atlasbasket-vm-migrate-verify-${COMMIT_SHA:0:7}-$(date +%s)-$$" \
   --network "${DOCKER_NETWORK}" \
+  -e DOCKER_CONTAINER=true \
   --env-file "${SECRETS_FILE}" \
   -v "${BACKEND_DIR}/prisma:/app/prisma:ro" \
   "${RUNNER_IMAGE}" \

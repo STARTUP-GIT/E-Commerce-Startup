@@ -1,25 +1,30 @@
 #!/usr/bin/env node
 /**
  * AtlasBasket Prisma Development Wrapper
- * 
+ *
  * Automatically ensures the remote development database tunnel is healthy
- * before delegating the command to the Prisma CLI.
+ * and verified against atlasbasket_dev before delegating database-touching
+ * commands to the Prisma CLI.
  */
 
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
-const { ensureTunnel } = require('./dev-tunnel.cjs');
+const { ensureSafeDevDatabase } = require('./dev-tunnel.cjs');
+const { isOfflinePrismaCommand } = require('./prisma-args.cjs');
 
 async function main() {
-  try {
-    await ensureTunnel();
-  } catch (err) {
-    console.error('[Prisma-Dev] Tunnel setup failed:', err.message);
-    process.exit(1);
+  const prismaArgs = process.argv.slice(2);
+
+  if (!isOfflinePrismaCommand(prismaArgs)) {
+    try {
+      await ensureSafeDevDatabase();
+    } catch (err) {
+      console.error('[Prisma-Dev] Blocked (fail-closed):', err.message);
+      process.exit(1);
+    }
   }
 
-  const prismaArgs = process.argv.slice(2);
   const prismaBuildIndex = path.resolve(__dirname, '../node_modules/prisma/build/index.js');
 
   let child;
@@ -29,11 +34,11 @@ async function main() {
       cwd: path.resolve(__dirname, '..'),
     });
   } else {
-    // Fall back to npx
-    child = spawn('npx.cmd', ['prisma', ...prismaArgs], {
+    const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+    child = spawn(npxBin, ['prisma', ...prismaArgs], {
       stdio: 'inherit',
       cwd: path.resolve(__dirname, '..'),
-      shell: true,
+      shell: process.platform === 'win32',
     });
   }
 

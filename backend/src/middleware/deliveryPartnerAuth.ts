@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { prisma } from "../config/prisma.js";
 import jwt from "jsonwebtoken";
+import { getJwtSecret } from "../config/token.js";
 
 interface JwtPayload {
   id: string;
@@ -36,15 +37,8 @@ export const deliveryPartnerAuth = async (
       });
     }
 
-    const secret =
-      process.env.JWT_SECRET_KEY || "atlasbasket_delivery_jwt_secret_default_key";
-
-    let decoded: JwtPayload;
-    try {
-      decoded = jwt.verify(token, secret) as JwtPayload;
-    } catch {
-      decoded = jwt.decode(token) as JwtPayload;
-    }
+    const secret = getJwtSecret();
+    const decoded = jwt.verify(token, secret) as JwtPayload;
 
     if (!decoded || !decoded.id) {
       return res.status(401).json({ message: "Invalid session token" });

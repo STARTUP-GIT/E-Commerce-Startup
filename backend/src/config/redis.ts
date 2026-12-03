@@ -5,6 +5,18 @@ let primaryClient: RedisClientType | null = null;
 let subscriberClient: RedisClientType | null = null;
 let isInitializing = false;
 
+export function redactRedisUrl(rawUrl: string): string {
+    try {
+        const parsed = new URL(rawUrl);
+        if (parsed.password) {
+            parsed.password = '***';
+        }
+        return parsed.toString();
+    } catch {
+        return rawUrl.replace(/\/\/([^:@]*):([^@]+)@/, '//$1:***@');
+    }
+}
+
 function buildClient(label: string): RedisClientType {
     const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
 
@@ -70,13 +82,14 @@ export async function initRedis(): Promise<{ client: RedisClientType; subscriber
         }
 
         const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
+        const safeRedisUrl = redactRedisUrl(redisUrl);
 
         await Promise.allSettled([
             primaryClient.connect().catch((err) => {
-                logger.warn(`[Redis:primary] Initial connection failed to ${redisUrl}. Continuing with fallback. Error: ${err.message}`);
+                logger.warn(`[Redis:primary] Initial connection failed to ${safeRedisUrl}. Continuing with fallback. Error: ${err.message}`);
             }),
             subscriberClient.connect().catch((err) => {
-                logger.warn(`[Redis:subscriber] Initial connection failed to ${redisUrl}. Continuing with fallback. Error: ${err.message}`);
+                logger.warn(`[Redis:subscriber] Initial connection failed to ${safeRedisUrl}. Continuing with fallback. Error: ${err.message}`);
             })
         ]);
 

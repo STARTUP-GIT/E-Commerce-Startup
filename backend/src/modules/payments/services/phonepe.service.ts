@@ -20,7 +20,9 @@ const verifyResponseSignature = (rawBody: string, xVerifyHeader: string | null):
     const [hash, index] = xVerifyHeader.split("###");
     if (!hash || (index && index !== PHONEPE_SALT_INDEX)) return false;
     const expected = crypto.createHash("sha256").update(rawBody + PHONEPE_SALT_KEY).digest("hex");
-    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(hash));
+    const expectedBuf = Buffer.from(expected, "utf8");
+    const actualBuf = Buffer.from(hash, "utf8");
+    return expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
 };
 
 export const createPayment = async (paymentData: {

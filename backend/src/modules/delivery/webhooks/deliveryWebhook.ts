@@ -36,7 +36,9 @@ router.post("/webhook/delivery", express.raw({ type: "application/json" }), asyn
       const genericSecret = process.env.DELIVERY_WEBHOOK_SECRET;
       if (genericSecret && signature) {
         const hmac = crypto.createHmac("sha256", genericSecret).update(bodyString).digest("hex");
-        signatureValid = crypto.timingSafeEqual(Buffer.from(hmac), Buffer.from(signature));
+        const expected = Buffer.from(hmac, "utf8");
+        const actual = Buffer.from(signature, "utf8");
+        signatureValid = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
       }
     }
 

@@ -230,9 +230,15 @@ for entry in "${SERVICES[@]}"; do
 
   b_name="${TARGET_CONTAINER_MAP[${s_name}]:-}"
 
-  # If manifest did not yield a backup container, scan daemon for latest matching -prev container
+  # If manifest did not yield a backup container, scan daemon only when safe to match target
   if [ -z "${b_name}" ] || ! docker ps -a --format '{{.Names}}' | grep -q "^${b_name}\$"; then
-    b_name=$(docker ps -a --format '{{.Names}}' | grep "^${c_name}-prev" | head -1 || echo "")
+    if [ -z "${TARGET_SELECTOR}" ]; then
+      b_name=$(docker ps -a --format '{{.Names}}' | grep "^${c_name}-prev" | head -1 || echo "")
+    elif [ -n "${CHOSEN_COMMIT}" ] && [ "${CHOSEN_COMMIT}" != "unknown" ]; then
+      b_name=$(docker ps -a --format '{{.Names}}' | grep "^${c_name}-prev-${CHOSEN_COMMIT:0:7}" | head -1 || echo "")
+    else
+      b_name=$(docker ps -a --format '{{.Names}}' | grep "^${c_name}-prev-${TARGET_SELECTOR:0:7}" | head -1 || echo "")
+    fi
   fi
 
   # Mode A: If preserved backup container exists on daemon, restore it directly
@@ -248,17 +254,35 @@ for entry in "${SERVICES[@]}"; do
   fi
 
   # Mode B: Fallback using Docker Compose if an image tag was requested
-  TARGET_TAG="${TARGET_SELECTOR:-latest}"
+  TARGET_TAG=""
+  if [ -n "${CHOSEN_COMMIT}" ] && [ "${CHOSEN_COMMIT}" != "unknown" ]; then
+    TARGET_TAG="${CHOSEN_COMMIT}"
+  elif [ -n "${TARGET_SELECTOR}" ]; then
+    TARGET_TAG="${TARGET_SELECTOR}"
+  else
+    TARGET_TAG="latest"
+  fi
+  if ! docker image inspect "${img_name}:${TARGET_TAG}" >/dev/null 2>&1 && [[ "${TARGET_TAG}" =~ ^[0-9a-f]{7,12}$ ]]; then
+    matched_tag=$(docker images --format '{{.Tag}}' "${img_name}" 2>/dev/null | grep -E "^${TARGET_TAG}" | head -1 || echo "")
+    if [ -n "${matched_tag}" ]; then
+      TARGET_TAG="${matched_tag}"
+    fi
+  fi
   if docker image inspect "${img_name}:${TARGET_TAG}" >/dev/null 2>&1; then
+    if [ ! -f "${SECRETS_FILE}" ] || [ ! -r "${SECRETS_FILE}" ]; then
+      log_err "  -> Cannot launch ${c_name} via Compose: secrets file missing at ${SECRETS_FILE}"
+      continue
+    fi
     log_info "  -> Re-launching via Compose using image tag: ${img_name}:${TARGET_TAG}..."
     docker stop "${c_name}" >/dev/null 2>&1 || true
     docker rm -f "${c_name}" >/dev/null 2>&1 || true
 
-    if HOST_BIND_IP="${HOST_BIND_IP}" IMAGE_TAG="${TARGET_TAG}" ${COMPOSE_CMD} -f "${COMPOSE_FILE}" up -d --no-deps "${s_name}" >/dev/null 2>&1; then
+    compose_out=""
+    if compose_out=$(HOST_BIND_IP="${HOST_BIND_IP}" IMAGE_TAG="${TARGET_TAG}" ${COMPOSE_CMD} -f "${COMPOSE_FILE}" up -d --no-deps "${s_name}" 2>&1); then
       log_ok "  -> Re-launched ${c_name} via Compose with image tag '${TARGET_TAG}'."
       restored_count=$((restored_count + 1))
     else
-      log_err "  -> Compose failed to re-launch ${c_name}!"
+      log_err "  -> Compose failed to re-launch ${c_name}! Output: ${compose_out}"
     fi
   else
     log_err "  -> Neither preserved backup container nor image '${img_name}:${TARGET_TAG}' was found!"
@@ -288,8 +312,17 @@ done
 
 # Record successful rollback in durable manifest
 if [ "${ALL_OK}" -eq 1 ] && [ -n "${PYTHON_BIN}" ] && [ -f "${DEPLOY_MANIFEST}" ]; then
-  ${PYTHON_BIN} -c "
-import json, datetime
+  RESTORED_SERVICES_JSON="{"
+  for entry in "${SERVICES[@]}"; do
+    IFS="|" read -r s_name c_name img_name port env_var <<< "${entry}"
+    r_cid=$(docker inspect --format='{{.Id}}' "${c_name}" 2>/dev/null || echo "")
+    r_img=$(docker inspect --format='{{.Config.Image}}' "${c_name}" 2>/dev/null || echo "")
+    RESTORED_SERVICES_JSON="${RESTORED_SERVICES_JSON}\"${s_name}\":{\"container_name\":\"${c_name}\",\"container_id\":\"${r_cid}\",\"image\":\"${r_img}\",\"port\":${port}},"
+  done
+  RESTORED_SERVICES_JSON="${RESTORED_SERVICES_JSON%,}}"
+
+  ${PYTHON_BIN} - <<EOF 2>/dev/null || true
+import json, datetime, os
 path = '${DEPLOY_MANIFEST}'
 try:
     with open(path, 'r', encoding='utf-8') as f:
@@ -298,16 +331,20 @@ try:
         'release_id': '${CHOSEN_RELEASE_ID:-manual-rollback}',
         'commit': '${CHOSEN_COMMIT:-manual}',
         'status': 'ACTIVE_ROLLED_BACK',
-        'rolled_back_at': datetime.datetime.now(datetime.timezone.utc).isoformat()
+        'rollback_scope': 'APPLICATION_CONTAINERS_ONLY',
+        'database_migrations_rolled_back': False,
+        'rolled_back_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        'services': json.loads('${RESTORED_SERVICES_JSON}')
     }
     with open(path + '.tmp', 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=2)
-    import os
     os.replace(path + '.tmp', path)
 except Exception:
     pass
-" 2>/dev/null || true
+EOF
 fi
+
+log_warn "NOTE: Rollback restored application containers ONLY. Database migrations are forward-only and were NOT rolled back."
 
 if [ "${ALL_OK}" -eq 1 ]; then
   echo "===================================================================="

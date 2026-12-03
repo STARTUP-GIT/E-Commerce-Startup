@@ -16,11 +16,26 @@ export const validateEnv = () => {
     const missing = requiredEnv.filter(name => !process.env[name]);
 
     // DIRECT_URL is required in production so Prisma Migrate/CLI can reach the
-    // database directly (Neon pooled endpoints cannot run migrations). In
-    // development only, the runtime falls back to DATABASE_URL (see prisma.ts).
+    // database directly. In development only, the runtime falls back to DATABASE_URL (see prisma.ts).
     if (isProduction && !process.env.DIRECT_URL) {
-        console.error("FATAL: Missing environment variable DIRECT_URL. Expected a Neon direct connection string.");
+        console.error("FATAL: Missing environment variable DIRECT_URL. Expected a direct PostgreSQL connection string.");
         process.exit(1);
+    }
+
+    for (const dbVar of ['DATABASE_URL', ...(process.env.DIRECT_URL ? ['DIRECT_URL'] : [])]) {
+        const val = process.env[dbVar];
+        if (val) {
+            try {
+                const parsed = new URL(val);
+                if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) {
+                    console.error(`FATAL: Invalid ${dbVar} protocol. Expected postgres:// or postgresql://`);
+                    process.exit(1);
+                }
+            } catch {
+                console.error(`FATAL: Malformed ${dbVar} provided.`);
+                process.exit(1);
+            }
+        }
     }
 
     const gateway = (process.env.PAYMENT_GATEWAY || '').toUpperCase();
@@ -40,11 +55,12 @@ export const validateEnv = () => {
         if (!process.env.PORTER_WEBHOOK_SECRET) missing.push('PORTER_WEBHOOK_SECRET');
     }
 
-    if (process.env.AWS_ACCESS_KEY_ID || process.env.AWS_SECRET_ACCESS_KEY || process.env.S3_BUCKET_NAME) {
+    const s3Bucket = process.env.S3_BUCKET_NAME || process.env.S3_BUCKET;
+    if (process.env.AWS_ACCESS_KEY_ID || process.env.AWS_SECRET_ACCESS_KEY || s3Bucket) {
         if (!process.env.AWS_ACCESS_KEY_ID) missing.push('AWS_ACCESS_KEY_ID');
         if (!process.env.AWS_SECRET_ACCESS_KEY) missing.push('AWS_SECRET_ACCESS_KEY');
         if (!process.env.AWS_REGION) missing.push('AWS_REGION');
-        if (!process.env.S3_BUCKET_NAME) missing.push('S3_BUCKET_NAME');
+        if (!s3Bucket) missing.push('S3_BUCKET_NAME');
     }
 
     if (!process.env.CLOUDINARY_CLOUD_NAME) missing.push('CLOUDINARY_CLOUD_NAME');

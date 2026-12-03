@@ -8,24 +8,28 @@ import http from 'http';
 import express from 'express';
 import { configureMiddlewares, configureErrorHandlers } from './src/app.js';
 import { prisma } from './src/config/prisma.js';
+import { createHealthHandler } from './src/config/healthCheck.js';
 
 // Payment routes
 import customerPaymentRoutes from './src/modules/customer/routes/paymentRoute.js';
 import corePaymentRoutes from './src/modules/payments/routes/paymentRoute.js';
 
 const app = express();
-configureMiddlewares(app);
+configureMiddlewares(app, 'payment-api');
 
 app.use('/users', customerPaymentRoutes);
 app.use('/', corePaymentRoutes);
 
+app.get('/api/health', createHealthHandler('payment-api'));
+
 configureErrorHandlers(app);
 
 const PORT = Number(process.env.PAYMENT_PORT || process.env.PORT || 3005);
+const HOST = process.env.HOST || '0.0.0.0';
 const server = http.createServer(app);
 
-server.listen(PORT, () => {
-    console.log(`Payment server is running on PORT : ${PORT}`);
+server.listen(PORT, HOST, () => {
+    console.log(`Payment server is running on ${HOST}:${PORT}`);
 });
 
 // Graceful Shutdown

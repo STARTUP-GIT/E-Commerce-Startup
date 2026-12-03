@@ -1,6 +1,7 @@
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { prisma } from "../../../config/prisma.js";
+import { getJwtSecret } from "../../../config/token.js";
 import { logger } from "../../../config/logger.js";
 import { DeliveryDispatchService } from "./deliveryDispatch.service.js";
 import { DeliverySettingsService } from "./deliverySettings.service.js";
@@ -86,7 +87,7 @@ export class DeliveryExecutionService {
     if (options.qrToken) {
       // QR verification with cryptographic signature validation
       try {
-        const jwtSecret = process.env.JWT_SECRET_KEY || "atlasbasket_qr_secret";
+        const jwtSecret = getJwtSecret();
         const decoded: any = jwt.verify(options.qrToken, jwtSecret);
         if (
           decoded &&

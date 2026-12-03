@@ -41,6 +41,8 @@ import reviewRoutes from './modules/seller/routes/reviewRoute.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { csrfOriginCheck } from './middleware/csrfOriginCheck.js';
+import { getAllowedOrigins, normalizeOrigin } from './config/corsOrigins.js';
+import { createHealthHandler } from './config/healthCheck.js';
 import "./jobs/cron.js";
 
 // Admin module routes
@@ -111,7 +113,7 @@ import { ensureDefaultRoles } from './modules/admin/services/permissionService.j
 
 ensureDefaultRoles().catch((err) => console.error('[RBAC] Role bootstrap failed:', err));
 
-export const configureMiddlewares = (app: express.Express) => {
+export const configureMiddlewares = (app: express.Express, serviceName = 'api') => {
     if (process.env.NODE_ENV?.toLowerCase() === 'production') {
         app.set('trust proxy', 1);
     }
@@ -128,35 +130,7 @@ export const configureMiddlewares = (app: express.Express) => {
     app.use(express.urlencoded({ limit: '10mb', extended: true }));
     app.use(cookieParser());
 
-    const normalizeOrigin = (o: string) => o.replace(/\/+$/, '').toLowerCase();
-
-    const rawOrigins = [
-        process.env.CORS_ORIGINS,
-        process.env.CUSTOMER_FRONTEND_URL,
-        process.env.SELLER_FRONTEND_URL,
-        process.env.ADMIN_FRONTEND_URL,
-        process.env.DELIVERY_FRONTEND_URL,
-        process.env.FRONTEND_DELIVERY_URL,
-        'https://atlasbasket.com',
-        'https://www.atlasbasket.com',
-        'https://seller.atlasbasket.com',
-        'https://sellers.atlasbasket.com',
-        'https://admin.atlasbasket.com',
-        'https://delivery.atlasbasket.com',
-    ].filter(Boolean).join(',').split(',').map(s => normalizeOrigin(s.trim())).filter(Boolean);
-
-    const localDevOrigins = [
-        'http://localhost:3000',
-        'http://localhost:5173',
-        'http://localhost:8001',
-        'http://localhost:8004',
-        'http://127.0.0.1:3000',
-        'http://127.0.0.1:5173',
-        'http://127.0.0.1:8001',
-        'http://127.0.0.1:8004',
-    ].map(normalizeOrigin);
-
-    const allowedOrigins = new Set([...rawOrigins, ...localDevOrigins]);
+    const allowedOrigins = getAllowedOrigins();
 
     app.use(cors({
         origin: (origin, callback) => {
@@ -191,9 +165,7 @@ export const configureMiddlewares = (app: express.Express) => {
         });
     });
 
-    app.get('/health', (req: Request, res: Response) => {
-        res.status(200).json({ status: 'OK', timestamp: new Date().toISOString() });
-    });
+    app.get('/health', createHealthHandler(serviceName));
 };
 
 export const configureErrorHandlers = (app: express.Express) => {
