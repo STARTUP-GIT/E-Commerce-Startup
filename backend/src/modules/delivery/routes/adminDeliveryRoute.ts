@@ -25,6 +25,7 @@ import {
   verifyRiderDocument,
   listJobs,
   getJobDetail,
+  getAdminDeliveryRoute,
   manualAssignRider,
   adminCancelDelivery,
   getPayoutOverview,
@@ -80,6 +81,7 @@ router.delete("/riders/:id", adminAuth, deleteRider);
 // 4. Delivery Job Lifecycle Management
 router.get("/delivery/jobs", adminAuth, listJobs);
 router.get("/delivery/jobs/:id", adminAuth, getJobDetail);
+router.get("/delivery/jobs/:id/route", adminAuth, getAdminDeliveryRoute);
 router.post("/delivery/jobs/:id/assign", adminAuth, manualAssignRider);
 router.post("/delivery/jobs/:id/cancel", adminAuth, adminCancelDelivery);
 

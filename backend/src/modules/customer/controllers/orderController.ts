@@ -75,7 +75,22 @@ export const getOrder = async (req: Request, res: Response) => {
                                 product: true
                             }
                         },
-                        delivery: true,
+                        delivery: {
+                            include: {
+                                deliveryPartner: {
+                                    select: {
+                                        id: true,
+                                        firstName: true,
+                                        lastName: true,
+                                        vehicleType: true,
+                                        currentLat: true,
+                                        currentLng: true,
+                                        lastLocationUpdatedAt: true,
+                                        lastLocationAccuracyMeters: true
+                                    }
+                                }
+                            }
+                        },
                         packingProof: true,
                         packagingSnapshots: true
                     }
@@ -288,10 +303,20 @@ export const trackOrder = async (req: Request, res: Response) => {
                                 deliveryNumber: true,
                                 estimatedDeliveryAt: true,
                                 actualDeliveryAt: true,
+                                pickupLat: true,
+                                pickupLng: true,
+                                dropoffLat: true,
+                                dropoffLng: true,
+                                distanceKm: true,
+                                estimatedDurationMins: true,
+                                routePolyline: true,
+                                routeTravelMode: true,
                                 deliveryPartner: {
                                     select: {
                                         currentLat: true,
-                                        currentLng: true
+                                        currentLng: true,
+                                        lastLocationUpdatedAt: true,
+                                        lastLocationAccuracyMeters: true
                                     }
                                 }
                             }
@@ -324,8 +349,18 @@ export const trackOrder = async (req: Request, res: Response) => {
                     deliveryNumber: so.delivery.deliveryNumber,
                     estimatedDeliveryAt: so.delivery.estimatedDeliveryAt,
                     actualDeliveryAt: so.delivery.actualDeliveryAt,
+                    pickupLat: so.delivery.pickupLat ? Number(so.delivery.pickupLat) : null,
+                    pickupLng: so.delivery.pickupLng ? Number(so.delivery.pickupLng) : null,
+                    dropoffLat: so.delivery.dropoffLat ? Number(so.delivery.dropoffLat) : null,
+                    dropoffLng: so.delivery.dropoffLng ? Number(so.delivery.dropoffLng) : null,
+                    distanceKm: so.delivery.distanceKm ? Number(so.delivery.distanceKm) : null,
+                    estimatedDurationMins: so.delivery.estimatedDurationMins ?? null,
+                    routePolyline: so.delivery.routePolyline ?? null,
+                    routeTravelMode: so.delivery.routeTravelMode ?? null,
                     currentLat: so.delivery.deliveryPartner?.currentLat ? Number(so.delivery.deliveryPartner.currentLat) : null,
-                    currentLng: so.delivery.deliveryPartner?.currentLng ? Number(so.delivery.deliveryPartner.currentLng) : null
+                    currentLng: so.delivery.deliveryPartner?.currentLng ? Number(so.delivery.deliveryPartner.currentLng) : null,
+                    lastLocationUpdatedAt: so.delivery.deliveryPartner?.lastLocationUpdatedAt ?? null,
+                    lastLocationAccuracyMeters: so.delivery.deliveryPartner?.lastLocationAccuracyMeters ?? null
                 } : null
             }))
         });

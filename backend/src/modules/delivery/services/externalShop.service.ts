@@ -41,20 +41,17 @@ export class ExternalShopService {
     let lat = input.latitude;
     let lng = input.longitude;
 
-    if (!lat || !lng) {
+    if (lat == null || lng == null) {
       const fullAddress = `${input.addressLine1}, ${input.city || ""}`;
       const geo = await GoogleMapsService.geocodeAddress(fullAddress, input.city);
       if (geo) {
         lat = geo.lat;
         lng = geo.lng;
-      } else {
-        lat = 0;
-        lng = 0;
       }
     }
 
     const resolvedCity = shopEligibility.resolvedLocation.district || input.city || "";
-    const resolvedState = shopEligibility.resolvedLocation.state || input.state || "Karnataka";
+    const resolvedState = shopEligibility.resolvedLocation.state || input.state || "";
 
     const shop = await prisma.externalDeliveryShop.create({
       data: {
@@ -68,8 +65,8 @@ export class ExternalShopService {
         city: resolvedCity,
         state: resolvedState,
         postalCode: input.postalCode || shopEligibility.resolvedLocation.postalCode || "",
-        latitude: new Prisma.Decimal(lat),
-        longitude: new Prisma.Decimal(lng),
+        latitude: lat != null ? new Prisma.Decimal(lat) : null,
+        longitude: lng != null ? new Prisma.Decimal(lng) : null,
         status: "ACTIVE",
         pricingAgreementNotes: input.pricingAgreementNotes || null,
       },

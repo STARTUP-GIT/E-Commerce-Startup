@@ -73,6 +73,15 @@ export const getAddresses = async (req: Request, res: Response) => {
                 longitude: addr.longitude ? Number(addr.longitude) : null,
                 formattedAddress: addr.formattedAddress,
                 placeId: addr.placeId,
+                doorNo: addr.doorNo,
+                buildingName: addr.buildingName,
+                street: addr.street,
+                cross: addr.cross,
+                area: addr.area,
+                landmark: addr.landmark,
+                locationSource: addr.locationSource,
+                accuracyMeters: addr.accuracyMeters,
+                lastLocationUpdatedAt: addr.lastLocationUpdatedAt,
                 isDefault: addr.isDefault,
                 createdAt: addr.createdAt,
                 updatedAt: addr.updatedAt
@@ -150,6 +159,15 @@ export const createAddress = async (req: Request, res: Response) => {
             longitude,
             formattedAddress,
             placeId,
+            doorNo,
+            buildingName,
+            street,
+            cross,
+            area,
+            landmark,
+            locationSource,
+            accuracyMeters,
+            lastLocationUpdatedAt,
             isDefault = false
         } = req.body;
 
@@ -209,6 +227,15 @@ export const createAddress = async (req: Request, res: Response) => {
                     longitude: validLng,
                     formattedAddress: formattedAddress?.trim() || null,
                     placeId: placeId?.trim() || null,
+                    doorNo: doorNo?.trim() || null,
+                    buildingName: buildingName?.trim() || null,
+                    street: street?.trim() || null,
+                    cross: cross?.trim() || null,
+                    area: area?.trim() || null,
+                    landmark: landmark?.trim() || null,
+                    locationSource: locationSource?.trim() || (validLat !== null && validLng !== null ? "MAP_PIN_SELECTED" : "MANUALLY_ENTERED"),
+                    accuracyMeters: accuracyMeters !== undefined && accuracyMeters !== null && !isNaN(Number(accuracyMeters)) ? Number(accuracyMeters) : null,
+                    lastLocationUpdatedAt: lastLocationUpdatedAt ? new Date(lastLocationUpdatedAt) : (validLat !== null && validLng !== null ? new Date() : null),
                     isDefault: shouldBeDefault
                 }
             });
@@ -271,6 +298,15 @@ export const updateAddress = async (req: Request, res: Response) => {
             longitude,
             formattedAddress,
             placeId,
+            doorNo,
+            buildingName,
+            street,
+            cross,
+            area,
+            landmark,
+            locationSource,
+            accuracyMeters,
+            lastLocationUpdatedAt,
             isDefault
         } = req.body;
 
@@ -324,6 +360,15 @@ export const updateAddress = async (req: Request, res: Response) => {
                         longitude: existingAddress.longitude,
                         formattedAddress: existingAddress.formattedAddress,
                         placeId: existingAddress.placeId,
+                        doorNo: existingAddress.doorNo,
+                        buildingName: existingAddress.buildingName,
+                        street: existingAddress.street,
+                        cross: existingAddress.cross,
+                        area: existingAddress.area,
+                        landmark: existingAddress.landmark,
+                        locationSource: existingAddress.locationSource,
+                        accuracyMeters: existingAddress.accuracyMeters,
+                        lastLocationUpdatedAt: existingAddress.lastLocationUpdatedAt,
                         isDefault: false
                     }
                 });
@@ -370,6 +415,17 @@ export const updateAddress = async (req: Request, res: Response) => {
                     longitude: updatedLng,
                     formattedAddress: formattedAddress !== undefined ? (formattedAddress?.trim() || null) : existingAddress.formattedAddress,
                     placeId: placeId !== undefined ? (placeId?.trim() || null) : existingAddress.placeId,
+                    doorNo: doorNo !== undefined ? (doorNo?.trim() || null) : existingAddress.doorNo,
+                    buildingName: buildingName !== undefined ? (buildingName?.trim() || null) : existingAddress.buildingName,
+                    street: street !== undefined ? (street?.trim() || null) : existingAddress.street,
+                    cross: cross !== undefined ? (cross?.trim() || null) : existingAddress.cross,
+                    area: area !== undefined ? (area?.trim() || null) : existingAddress.area,
+                    landmark: landmark !== undefined ? (landmark?.trim() || null) : existingAddress.landmark,
+                    locationSource: locationSource !== undefined ? (locationSource?.trim() || null) : existingAddress.locationSource,
+                    accuracyMeters: accuracyMeters !== undefined ? (accuracyMeters !== null && !isNaN(Number(accuracyMeters)) ? Number(accuracyMeters) : null) : existingAddress.accuracyMeters,
+                    lastLocationUpdatedAt: lastLocationUpdatedAt
+                        ? new Date(lastLocationUpdatedAt)
+                        : (latitude !== undefined || longitude !== undefined ? new Date() : existingAddress.lastLocationUpdatedAt),
                     isDefault: isDefault !== undefined ? Boolean(isDefault) : existingAddress.isDefault
                 }
             });

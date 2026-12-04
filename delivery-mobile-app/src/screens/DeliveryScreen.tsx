@@ -1,8 +1,15 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Linking, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import * as Location from "expo-location";
 import { AlertTriangle, CheckCircle2, Clock3, MapPin, Phone, ShieldCheck, Store, UserRound } from "lucide-react-native";
-import { apiClient, getErrorMessage, normalizeDelivery } from "../api";
+import {
+  apiClient,
+  getErrorMessage,
+  haversineMeters,
+  normalizeDelivery,
+  validateRiderGpsCoords,
+} from "../api";
 import { RouteMap } from "../components/RouteMap";
 import { Button, Card, Field, Loading, Page, Screen, Title, currencyFromPaise } from "../components/ui";
 import { colors } from "../theme";
@@ -27,6 +34,31 @@ export function DeliveryScreen({ route, navigation }: Props) {
   const [description, setDescription] = useState("");
   const [timeline, setTimeline] = useState<Record<string, unknown>[]>([]);
   const [showTimeline, setShowTimeline] = useState(false);
+  const [routeMeta, setRouteMeta] = useState<{
+    polyline?: string | null;
+    travelModeUsed?: string | null;
+    routeStatus?: string | null;
+    warningMessage?: string | null;
+    distanceKm?: number;
+    durationMins?: number;
+    riderLat?: number | null;
+    riderLng?: number | null;
+    riderAccuracyMeters?: number | null;
+    riderLastUpdatedAt?: string | null;
+    snappedRiderPath?: Array<{ lat: number; lng: number }> | null;
+  } | null>(null);
+  const lastRecalcRef = useRef<{ lat: number; lng: number; at: number } | null>(null);
+
+  const fetchRoute = useCallback(async () => {
+    try {
+      const { data } = await apiClient.get(`/api/delivery/jobs/${deliveryId}/route`);
+      if (data?.route) {
+        setRouteMeta(data.route);
+      }
+    } catch {
+      // Non-fatal: keep last known route metadata
+    }
+  }, [deliveryId]);
 
   const fetchDelivery = useCallback(async () => {
     try {
@@ -42,9 +74,77 @@ export function DeliveryScreen({ route, navigation }: Props) {
 
   useEffect(() => {
     void fetchDelivery();
-    const timer = setInterval(() => void fetchDelivery(), 8000);
+    void fetchRoute();
+    const timer = setInterval(() => {
+      void fetchDelivery();
+      void fetchRoute();
+    }, 15000);
     return () => clearInterval(timer);
-  }, [fetchDelivery]);
+  }, [fetchDelivery, fetchRoute]);
+
+  // Active delivery GPS tracking with stale-fix rejection & route recalculation
+  useEffect(() => {
+    if (!delivery || delivery.status === "DELIVERED" || delivery.status === "COMPLETED" || delivery.status === "CANCELLED") {
+      return;
+    }
+    let active = true;
+    const syncRiderGps = async () => {
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (!perm.granted) return;
+        const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        if (!active) return;
+        const validated = validateRiderGpsCoords({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          timestamp: pos.timestamp,
+        });
+        if (!validated.valid) return;
+
+        const { data } = await apiClient.post("/api/delivery/location", {
+          latitude: validated.latitude,
+          longitude: validated.longitude,
+          accuracyMeters: validated.accuracyMeters,
+          reportedAt: validated.reportedAt,
+        });
+        if (!active || data?.location?.tracked === false) return;
+
+        setRouteMeta((prev) => ({
+          ...(prev || {}),
+          riderLat: data?.location?.currentLat ?? validated.latitude,
+          riderLng: data?.location?.currentLng ?? validated.longitude,
+          riderAccuracyMeters:
+            data?.location?.lastLocationAccuracyMeters ?? validated.accuracyMeters,
+          riderLastUpdatedAt: data?.location?.lastLocationUpdatedAt ?? validated.reportedAt,
+        }));
+
+        const now = Date.now();
+        const last = lastRecalcRef.current;
+        const moved = last
+          ? haversineMeters(last.lat, last.lng, validated.latitude, validated.longitude)
+          : 999;
+        if (!last || (moved >= 120 && now - last.at >= 25_000)) {
+          lastRecalcRef.current = { lat: validated.latitude, lng: validated.longitude, at: now };
+          const recalc = await apiClient.post(`/api/delivery/jobs/${deliveryId}/route/recalculate`, {
+            riderLat: validated.latitude,
+            riderLng: validated.longitude,
+          });
+          if (active && recalc.data?.route) {
+            setRouteMeta(recalc.data.route);
+          }
+        }
+      } catch {
+        // Honest fallback: keep showing last known timestamp without throwing UI crash
+      }
+    };
+    void syncRiderGps();
+    const timer = setInterval(() => void syncRiderGps(), 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [delivery?.id, delivery?.status, deliveryId]);
 
   const performAction = async (action: string, body?: Record<string, string>) => {
     setWorking(true);
@@ -200,11 +300,24 @@ export function DeliveryScreen({ route, navigation }: Props) {
         <RouteMap
           pickupAddress={delivery.pickupAddress}
           dropoffAddress={delivery.dropoffAddress}
-          distanceKm={delivery.distanceKm}
-          durationMins={delivery.durationMins}
+          pickupLat={delivery.pickupLatitude}
+          pickupLng={delivery.pickupLongitude}
+          dropoffLat={delivery.dropoffLatitude}
+          dropoffLng={delivery.dropoffLongitude}
+          riderLat={routeMeta?.riderLat}
+          riderLng={routeMeta?.riderLng}
+          distanceKm={routeMeta?.distanceKm ?? delivery.distanceKm}
+          durationMins={routeMeta?.durationMins ?? delivery.durationMins}
           toPickup={isPickup}
           pickupUrl={delivery.pickupNavigationUrl}
           dropoffUrl={delivery.dropoffNavigationUrl}
+          polyline={routeMeta?.polyline ?? delivery.routePolyline}
+          snappedRiderPath={routeMeta?.snappedRiderPath}
+          travelModeUsed={routeMeta?.travelModeUsed ?? delivery.routeTravelMode}
+          routeStatus={routeMeta?.routeStatus}
+          warningMessage={routeMeta?.warningMessage}
+          riderAccuracyMeters={routeMeta?.riderAccuracyMeters}
+          riderLastUpdatedAt={routeMeta?.riderLastUpdatedAt}
         />
 
         {isPickup ? (

@@ -49,6 +49,8 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
   const [accuracyMeters, setAccuracyMeters] = useState<number | null>(null);
+  const [placeId, setPlaceId] = useState<string | null>(null);
+  const [lastLocationUpdatedAt, setLastLocationUpdatedAt] = useState<string | null>(null);
   const [locationSource, setLocationSource] = useState<string>('MANUALLY_ENTERED');
   const [isDetectingLocation, setIsDetectingLocation] = useState(false);
   const [hasMissingDoorNo, setHasMissingDoorNo] = useState(false);
@@ -98,12 +100,17 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
         return;
       }
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest });
+      if (pos.timestamp && Date.now() - pos.timestamp > 30_000) {
+        showToast('Stale GPS reading (>30s). Retry outdoors or adjust manually.', 'error');
+        return;
+      }
       const lat = parseFloat(pos.coords.latitude.toFixed(6));
       const lng = parseFloat(pos.coords.longitude.toFixed(6));
-      const acc = pos.coords.accuracy ? Math.round(pos.coords.accuracy) : null;
+      const acc = typeof pos.coords.accuracy === 'number' && pos.coords.accuracy >= 0 ? Math.round(pos.coords.accuracy) : null;
       setLatitude(lat);
       setLongitude(lng);
       setAccuracyMeters(acc);
+      setLastLocationUpdatedAt(new Date(pos.timestamp || Date.now()).toISOString());
       if (acc && acc > 15) {
         setLocationSource('GPS_APPROXIMATE');
       } else {
@@ -118,14 +125,15 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
         });
         const loc = res.data?.resolvedLocation;
         if (loc) {
-          if (loc.doorNo) setDoorNo(loc.doorNo);
-          if (loc.buildingName) setBuildingName(loc.buildingName);
-          if (loc.street) setStreet(loc.street);
-          if (loc.cross) setCross(loc.cross);
-          if (loc.area) setArea(loc.area);
-          else if (loc.addressLine2) setArea(loc.addressLine2);
-          if (loc.landmark) setLandmark(loc.landmark);
-          if (loc.postalCode) setPostalCode(loc.postalCode);
+          if (loc.placeId) setPlaceId(loc.placeId);
+          // Preserve manual edits if already typed by seller
+          if (!doorNo.trim() && loc.doorNo) setDoorNo(loc.doorNo);
+          if (!buildingName.trim() && loc.buildingName) setBuildingName(loc.buildingName);
+          if (!street.trim() && loc.street) setStreet(loc.street);
+          if (!cross.trim() && loc.cross) setCross(loc.cross);
+          if (!area.trim() && (loc.area || loc.addressLine2)) setArea(loc.area || loc.addressLine2);
+          if (!landmark.trim() && loc.landmark) setLandmark(loc.landmark);
+          if (!postalCode.trim() && loc.postalCode) setPostalCode(loc.postalCode);
 
           if (loc.state) {
             const matchedState = allStates.find((s) => s.name.toLowerCase() === loc.state.toLowerCase());
@@ -235,8 +243,10 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
         country: 'India',
         latitude: latitude ?? undefined,
         longitude: longitude ?? undefined,
+        placeId: placeId ?? undefined,
         locationSource,
         accuracyMeters: accuracyMeters ?? undefined,
+        lastLocationUpdatedAt: lastLocationUpdatedAt ?? undefined,
         gstRegistered,
         gstNumber: gstRegistered ? gstNumber.trim() : undefined,
       });

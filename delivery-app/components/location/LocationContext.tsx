@@ -87,8 +87,17 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
+          const ageMs =
+            typeof pos.timestamp === "number" ? Date.now() - pos.timestamp : 0;
+          if (ageMs > 60_000) {
+            console.warn("[LocationProvider] Rejected stale GPS reading", ageMs);
+            return;
+          }
           const lat = pos.coords.latitude;
           const lng = pos.coords.longitude;
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+            return;
+          }
           const res = await apiClient.get(
             `/api/delivery/serviceability/resolve-gps?lat=${lat}&lng=${lng}`
           );
@@ -125,7 +134,7 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
         console.warn("[LocationProvider] Geolocation permission denied or failed", err.message);
         setIsDetecting(false);
       },
-      { timeout: 10000, enableHighAccuracy: true }
+      { timeout: 12000, enableHighAccuracy: true, maximumAge: 0 }
     );
   }, []);
 

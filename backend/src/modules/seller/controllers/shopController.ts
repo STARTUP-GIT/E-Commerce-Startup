@@ -284,6 +284,7 @@ export const createShop = async (req: Request,res: Response) => {
                             landmark: effectiveLandmark || null,
                             locationSource: locationSource || (validLat && validLng ? "GPS_DETECTED" : "MANUALLY_ENTERED"),
                             accuracyMeters: accuracyMeters !== undefined && accuracyMeters !== null ? Number(accuracyMeters) : null,
+                            lastLocationUpdatedAt: validLat !== null && validLng !== null ? new Date() : null,
 
                             isDefault: true
                         }
@@ -1304,6 +1305,7 @@ export const updateShop = async (req: Request, res: Response) => {
                         landmark: effectiveLandmark !== undefined ? (effectiveLandmark || null) : undefined,
                         locationSource: locationSource ?? undefined,
                         accuracyMeters: accuracyMeters !== undefined && accuracyMeters !== null ? Number(accuracyMeters) : undefined,
+                        lastLocationUpdatedAt: (latitude !== undefined || longitude !== undefined) && updatedLat !== null && updatedLng !== null ? new Date() : undefined,
                     }
                 });
             } else if (addressLine1 || derivedAddressLine1 || city || state) {
@@ -1334,6 +1336,7 @@ export const updateShop = async (req: Request, res: Response) => {
                         landmark: effectiveLandmark || null,
                         locationSource: locationSource || "MANUALLY_ENTERED",
                         accuracyMeters: accuracyMeters !== undefined && accuracyMeters !== null ? Number(accuracyMeters) : null,
+                        lastLocationUpdatedAt: updatedLat !== null && updatedLng !== null ? new Date() : null,
                         isDefault: true,
                     }
                 });

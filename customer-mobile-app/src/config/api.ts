@@ -48,6 +48,8 @@ export const API_ROUTES = {
     states:              `${BACKEND_BASE_URL}/api/locations/states`,
     districts:           (state: string) => `${BACKEND_BASE_URL}/api/locations/districts?state=${encodeURIComponent(state)}`,
     resolve:             `${BACKEND_BASE_URL}/api/locations/resolve`,
+    search:              `${BACKEND_BASE_URL}/api/locations/search`,
+    placeDetails:        `${BACKEND_BASE_URL}/api/locations/place-details`,
     checkServiceability: `${BACKEND_BASE_URL}/api/locations/check-serviceability`,
     availableCities:     `${BACKEND_BASE_URL}/api/locations/available-cities`,
     request:             `${BACKEND_BASE_URL}/api/locations/request`,

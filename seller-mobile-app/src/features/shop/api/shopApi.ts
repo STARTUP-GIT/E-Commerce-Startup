@@ -132,6 +132,7 @@ export interface ShopSetupPayload {
   landmark?: string;
   locationSource?: string;
   accuracyMeters?: number | null;
+  lastLocationUpdatedAt?: string | null;
   type?: string;
   label?: string;
   contactName?: string;
@@ -271,11 +272,22 @@ export const shopApi = {
     return response.data;
   },
 
-  searchAddresses: async (query: string, city?: string): Promise<any[]> => {
+  searchAddresses: async (
+    query: string,
+    city?: string,
+    sessionToken?: string
+  ): Promise<any[]> => {
     const response = await axiosInstance.get('/api/locations/search', {
-      params: { q: query, city },
+      params: { q: query, city, sessionToken },
     });
     return response.data?.results || [];
+  },
+
+  getPlaceDetails: async (placeId: string, sessionToken?: string): Promise<any | null> => {
+    const response = await axiosInstance.get('/api/locations/place-details', {
+      params: { placeId, sessionToken },
+    });
+    return response.data?.resolvedLocation || null;
   },
 
   getAvailability: async (): Promise<{ availability: ShopAvailability }> => {

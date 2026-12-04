@@ -19,11 +19,13 @@ import adminDeliveryRoute from './src/modules/delivery/routes/adminDeliveryRoute
 import riderRoute from './src/modules/delivery/routes/riderRoute.js';
 import externalShopRoute from './src/modules/delivery/routes/externalShopRoute.js';
 import deliveryWebhook from './src/modules/delivery/webhooks/deliveryWebhook.js';
+import sharedLocationRoute from './src/modules/general/routes/sharedLocationRoute.js';
 import { setupChatWebSocketServer } from './src/services/chat/chat.service.js';
 
 const app = express();
 configureMiddlewares(app, 'delivery-api');
 
+app.use('/api/locations', sharedLocationRoute);
 app.use('/', adminLimiter, deliveryRoute);
 app.use('/', adminLimiter, sellerDeliveryRoute);
 app.use('/api/admin', adminLimiter, adminDeliveryRoute);

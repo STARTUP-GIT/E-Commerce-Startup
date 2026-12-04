@@ -17,7 +17,7 @@ import { useQuery } from '@tanstack/react-query';
 import { profileApi, type Address } from '../api/profileApi';
 import { useLocationStore } from '@/lib/store/locationStore';
 import { useConfirmStore } from '@/lib/store/confirmStore';
-import { LocationCoordinatesInput } from '@/features/location/ui/LocationCoordinatesInput';
+import { LocationCoordinatesInput, type CustomerResolvedLocation } from '@/features/location/ui/LocationCoordinatesInput';
 import { appToast } from '@/lib/utils/toast';
 import { getApiErrorMessage } from '@/lib/utils/apiError';
 
@@ -50,7 +50,23 @@ export function ProfileDashboard() {
     latitude: null,
     longitude: null,
   });
+  const [locationMeta, setLocationMeta] = useState<{
+    placeId?: string;
+    formattedAddress?: string;
+    doorNo?: string;
+    buildingName?: string;
+    street?: string;
+    cross?: string;
+    area?: string;
+    landmark?: string;
+    locationSource?: string;
+    accuracyMeters?: number | null;
+    lastLocationUpdatedAt?: string;
+  }>({});
+  const [pendingPinResolution, setPendingPinResolution] = useState<CustomerResolvedLocation | null>(null);
   const [addressSaveError, setAddressSaveError] = useState<string | null>(null);
+  const previousStateRef = React.useRef<string>('');
+  const pendingResolvedCityRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -108,8 +124,9 @@ export function ProfileDashboard() {
     handleSubmit: handleSubmitAddress,
     reset: resetAddressForm,
     setValue: setValueAddress,
+    getValues: getAddressValues,
     watch: watchAddress,
-    formState: { errors: addressErrors },
+    formState: { errors: addressErrors, dirtyFields: addressDirtyFields },
   } = useForm<AddAddressInput>({
     resolver: zodResolver(getAddAddressSchema(districtRequired)),
     defaultValues: {
@@ -142,9 +159,18 @@ export function ProfileDashboard() {
     (d: any) => d.name.toLowerCase() === (selectedDistrict || '').toLowerCase()
   );
 
-  // Reset district selection if state changes
+  // Reset district selection only when user switches to a different state (and never wipe resolved/edited city)
   React.useEffect(() => {
-    setValueAddress('city', '');
+    if (pendingResolvedCityRef.current) {
+      setValueAddress('city', pendingResolvedCityRef.current, { shouldValidate: true });
+      pendingResolvedCityRef.current = null;
+      previousStateRef.current = selectedState || '';
+      return;
+    }
+    if (previousStateRef.current && previousStateRef.current.toLowerCase() !== (selectedState || '').toLowerCase()) {
+      setValueAddress('city', '');
+    }
+    previousStateRef.current = selectedState || '';
   }, [selectedState, setValueAddress]);
 
   // Open Coming Soon dialog if selected state is inactive
@@ -209,12 +235,17 @@ export function ProfileDashboard() {
       isDefault: false,
     });
     setCoordinates({ latitude: null, longitude: null });
+    setLocationMeta({});
+    setPendingPinResolution(null);
+    previousStateRef.current = '';
     setShowAddressForm(true);
   };
 
   const handleOpenEditAddress = (addr: Address) => {
     setEditingAddress(addr);
     setAddressSaveError(null);
+    previousStateRef.current = addr.state || '';
+    pendingResolvedCityRef.current = addr.district || addr.city || null;
     resetAddressForm({
       fullName: addr.fullName,
       phone: addr.phone,
@@ -232,6 +263,20 @@ export function ProfileDashboard() {
       latitude: addr.latitude !== undefined && addr.latitude !== null ? Number(addr.latitude) : null,
       longitude: addr.longitude !== undefined && addr.longitude !== null ? Number(addr.longitude) : null,
     });
+    setLocationMeta({
+      placeId: addr.placeId,
+      formattedAddress: addr.formattedAddress,
+      doorNo: addr.doorNo,
+      buildingName: addr.buildingName,
+      street: addr.street,
+      cross: addr.cross,
+      area: addr.area,
+      landmark: addr.landmark,
+      locationSource: addr.locationSource,
+      accuracyMeters: addr.accuracyMeters ?? null,
+      lastLocationUpdatedAt: addr.lastLocationUpdatedAt,
+    });
+    setPendingPinResolution(null);
     setShowAddressForm(true);
   };
 
@@ -266,6 +311,19 @@ export function ProfileDashboard() {
         district: data.city,
         latitude: coordinates.latitude,
         longitude: coordinates.longitude,
+        placeId: locationMeta.placeId || undefined,
+        formattedAddress: locationMeta.formattedAddress || undefined,
+        doorNo: locationMeta.doorNo || undefined,
+        buildingName: locationMeta.buildingName || undefined,
+        street: locationMeta.street || undefined,
+        cross: locationMeta.cross || undefined,
+        area: locationMeta.area || undefined,
+        landmark: locationMeta.landmark || undefined,
+        locationSource:
+          locationMeta.locationSource ||
+          (coordinates.latitude !== null && coordinates.longitude !== null ? 'MAP_PIN_SELECTED' : 'MANUALLY_ENTERED'),
+        accuracyMeters: locationMeta.accuracyMeters ?? null,
+        lastLocationUpdatedAt: locationMeta.lastLocationUpdatedAt || new Date().toISOString(),
       };
 
       if (editingAddress) {
@@ -531,16 +589,102 @@ export function ProfileDashboard() {
                     <LocationCoordinatesInput
                       latitude={coordinates.latitude}
                       longitude={coordinates.longitude}
+                      initialPlaceId={locationMeta.placeId}
+                      initialLocationSource={locationMeta.locationSource}
+                      initialAccuracyMeters={locationMeta.accuracyMeters}
                       onChange={setCoordinates}
                       onAddressResolved={(loc) => {
-                        if (loc.addressLine1) setValueAddress('addressLine1', loc.addressLine1, { shouldValidate: true });
-                        if (loc.addressLine2) setValueAddress('addressLine2', loc.addressLine2, { shouldValidate: true });
-                        if (loc.state) setValueAddress('state', loc.state, { shouldValidate: true });
-                        if (loc.city) setValueAddress('city', loc.city, { shouldValidate: true });
-                        if (loc.postalCode) setValueAddress('postalCode', loc.postalCode, { shouldValidate: true });
+                        setLocationMeta({
+                          placeId: loc.placeId,
+                          formattedAddress: loc.formattedAddress,
+                          doorNo: loc.doorNo,
+                          buildingName: loc.buildingName,
+                          street: loc.street,
+                          cross: loc.cross,
+                          area: loc.area,
+                          landmark: loc.landmark,
+                          locationSource: loc.locationSource,
+                          accuracyMeters: loc.accuracyMeters ?? null,
+                          lastLocationUpdatedAt: loc.lastLocationUpdatedAt,
+                        });
+
+                        const currentVals = getAddressValues();
+                        const force = Boolean(loc.forceReplace) || (!editingAddress && !addressDirtyFields.addressLine1 && !addressDirtyFields.addressLine2 && !addressDirtyFields.postalCode);
+                        let preservedManual = false;
+
+                        if (loc.addressLine1) {
+                          if (force || (!addressDirtyFields.addressLine1 && !currentVals.addressLine1?.trim())) {
+                            setValueAddress('addressLine1', loc.addressLine1, { shouldValidate: true });
+                          } else if (currentVals.addressLine1?.trim() && currentVals.addressLine1.trim() !== loc.addressLine1) {
+                            preservedManual = true;
+                          }
+                        }
+                        if (loc.addressLine2) {
+                          if (force || (!addressDirtyFields.addressLine2 && !currentVals.addressLine2?.trim())) {
+                            setValueAddress('addressLine2', loc.addressLine2, { shouldValidate: true });
+                          } else if (currentVals.addressLine2?.trim() && currentVals.addressLine2.trim() !== loc.addressLine2) {
+                            preservedManual = true;
+                          }
+                        }
+                        if (loc.state && (force || !currentVals.state?.trim())) {
+                          if (loc.city || loc.district) {
+                            pendingResolvedCityRef.current = loc.district || loc.city || null;
+                          }
+                          setValueAddress('state', loc.state, { shouldValidate: true });
+                        }
+                        if ((loc.city || loc.district) && (force || !currentVals.city?.trim())) {
+                          setValueAddress('city', loc.district || loc.city || '', { shouldValidate: true });
+                        }
+                        if (loc.postalCode) {
+                          if (force || (!addressDirtyFields.postalCode && !currentVals.postalCode?.trim())) {
+                            setValueAddress('postalCode', loc.postalCode, { shouldValidate: true });
+                          } else if (currentVals.postalCode?.trim() && currentVals.postalCode.trim() !== loc.postalCode) {
+                            preservedManual = true;
+                          }
+                        }
+
+                        if (preservedManual && !loc.forceReplace) {
+                          setPendingPinResolution(loc);
+                        } else {
+                          setPendingPinResolution(null);
+                        }
                       }}
-                      helperText="Pinpoint your exact delivery entrance on the map or use GPS for accurate delivery dispatch."
+                      helperText="Search your address, use GPS, or drag the pin to your exact building entrance."
                     />
+
+                    {pendingPinResolution && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-blue-500/25 bg-blue-500/10 text-xs text-blue-200">
+                        <span>Your manually entered address fields were preserved after moving the pin.</span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (pendingPinResolution.addressLine1) setValueAddress('addressLine1', pendingPinResolution.addressLine1, { shouldValidate: true });
+                              if (pendingPinResolution.addressLine2) setValueAddress('addressLine2', pendingPinResolution.addressLine2, { shouldValidate: true });
+                              if (pendingPinResolution.state) {
+                                pendingResolvedCityRef.current = pendingPinResolution.district || pendingPinResolution.city || null;
+                                setValueAddress('state', pendingPinResolution.state, { shouldValidate: true });
+                              }
+                              if (pendingPinResolution.city || pendingPinResolution.district) {
+                                setValueAddress('city', pendingPinResolution.district || pendingPinResolution.city || '', { shouldValidate: true });
+                              }
+                              if (pendingPinResolution.postalCode) setValueAddress('postalCode', pendingPinResolution.postalCode, { shouldValidate: true });
+                              setPendingPinResolution(null);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-blue-500/25 hover:bg-blue-500/35 text-white font-semibold cursor-pointer"
+                          >
+                            Replace with pin address
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingPinResolution(null)}
+                            className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 cursor-pointer"
+                          >
+                            Keep my edits
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     <form onSubmit={handleSubmitAddress(onSubmitAddress)} className="space-y-4">
                       <div className="grid md:grid-cols-2 gap-4">

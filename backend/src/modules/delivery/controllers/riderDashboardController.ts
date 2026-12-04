@@ -112,7 +112,17 @@ export const setAvailability = async (req: Request, res: Response) => {
         ? req.body.lng
         : undefined;
 
-    const coords = latitude !== undefined && longitude !== undefined ? { latitude, longitude } : undefined;
+    const accuracyMeters =
+      typeof req.body.accuracyMeters === "number"
+        ? req.body.accuracyMeters
+        : typeof req.body.accuracy === "number"
+        ? req.body.accuracy
+        : undefined;
+
+    const coords =
+      latitude !== undefined && longitude !== undefined
+        ? { latitude, longitude, accuracyMeters }
+        : undefined;
 
     const updated = await RiderAvailabilityService.toggleAvailability(riderId, isAvailable, coords);
     return res.status(200).json({ success: true, rider: updated });
@@ -128,13 +138,25 @@ export const updateLocation = async (req: Request, res: Response) => {
 
     const latitude = typeof req.body.lat === "number" ? req.body.lat : req.body.latitude;
     const longitude = typeof req.body.lng === "number" ? req.body.lng : req.body.longitude;
-    const accuracy = req.body.accuracy;
+    const accuracy =
+      typeof req.body.accuracyMeters === "number"
+        ? req.body.accuracyMeters
+        : typeof req.body.accuracy === "number"
+        ? req.body.accuracy
+        : undefined;
+    const reportedAt = req.body.reportedAt ?? req.body.timestamp;
 
     if (typeof latitude !== "number" || typeof longitude !== "number") {
       return res.status(400).json({ message: "Valid latitude and longitude required" });
     }
 
-    const updated = await RiderAvailabilityService.updateLocation(riderId, latitude, longitude, accuracy);
+    const updated = await RiderAvailabilityService.updateLocation(
+      riderId,
+      latitude,
+      longitude,
+      accuracy,
+      reportedAt
+    );
     return res.status(200).json({ success: true, location: updated });
   } catch (err: any) {
     return res.status(400).json({ success: false, message: err?.message || "Failed to update location" });

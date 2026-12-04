@@ -150,6 +150,7 @@ export function ShopSettingsPage() {
       longitude: addr.longitude !== undefined && addr.longitude !== null ? Number(addr.longitude) : null,
       locationSource: (addr.locationSource as any) || 'MANUALLY_ENTERED',
       accuracyMeters: addr.accuracyMeters ?? null,
+      placeId: addr.placeId || '',
       formattedAddress: addr.formattedAddress || '',
       addressLine1: addr.addressLine1 || '',
       addressLine2: addr.addressLine2 || '',
@@ -257,6 +258,7 @@ export function ShopSettingsPage() {
         longitude: pickupAddress?.longitude ?? coordinates.longitude,
         locationSource: pickupAddress?.locationSource,
         accuracyMeters: pickupAddress?.accuracyMeters,
+        placeId: pickupAddress?.placeId,
         formattedAddress: pickupAddress?.formattedAddress,
       });
       setEditSuccess(true);

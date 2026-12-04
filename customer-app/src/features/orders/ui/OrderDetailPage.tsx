@@ -5,6 +5,7 @@ import { useOrder } from '../hooks/useOrder';
 import { orderService } from '../services/orderService';
 import { productListService } from '../../products/product-list/services/productListService';
 import { ReviewFormModal } from '../../reviews/ui/ReviewFormModal';
+import { CustomerDeliveryRouteCard } from './CustomerDeliveryRouteCard';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/shared/components/Card';
 import { Button } from '@/shared/components/Button';
 import { Badge } from '@/shared/components/Badge';
@@ -235,6 +236,10 @@ export function OrderDetailPage({ orderId }: { orderId: string }) {
                     </div>
                   ))}
                 </div>
+                {sellerOrder.delivery &&
+                  sellerOrder.delivery.status !== 'CANCELLED' && (
+                    <CustomerDeliveryRouteCard delivery={sellerOrder.delivery} />
+                  )}
               </Card>
             ))}
           </div>

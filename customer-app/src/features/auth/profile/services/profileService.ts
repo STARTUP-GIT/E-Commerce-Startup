@@ -24,6 +24,15 @@ export const getAddAddressSchema = (districtRequired: boolean) => z.object({
   longitude: z.number().nullable().optional(),
   formattedAddress: z.string().optional(),
   placeId: z.string().optional(),
+  doorNo: z.string().optional(),
+  buildingName: z.string().optional(),
+  street: z.string().optional(),
+  cross: z.string().optional(),
+  area: z.string().optional(),
+  landmark: z.string().optional(),
+  locationSource: z.string().optional(),
+  accuracyMeters: z.number().nullable().optional(),
+  lastLocationUpdatedAt: z.string().optional(),
 }).refine((data) => {
   const hasLat = data.latitude !== undefined && data.latitude !== null;
   const hasLng = data.longitude !== undefined && data.longitude !== null;

@@ -293,6 +293,9 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
+          if (pos.timestamp && Date.now() - pos.timestamp > 60000) {
+            throw new Error('Stale GPS reading rejected');
+          }
           const { latitude, longitude } = pos.coords;
           const coords: DetectedCoordinates = { latitude, longitude };
           
@@ -385,7 +388,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
           set({ addressSelectorOpen: true });
         }
       },
-      { timeout: 8000, enableHighAccuracy: true }
+      { timeout: 10000, enableHighAccuracy: true, maximumAge: 0 }
     );
   },
 

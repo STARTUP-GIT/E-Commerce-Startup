@@ -168,8 +168,14 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
 
       const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
+        accuracy: Location.Accuracy.High,
       });
+
+      if (position.timestamp && Date.now() - position.timestamp > 60_000) {
+        console.warn('Rejected stale GPS reading in LocationContext');
+        setAddressSelectorOpen(true);
+        return;
+      }
 
       const res = await locationService.resolveCoordinates(
         position.coords.latitude,

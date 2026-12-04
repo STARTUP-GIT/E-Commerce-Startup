@@ -1,11 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Navbar } from "@/components/layout/Navbar";
 import { BottomNav } from "@/components/layout/BottomNav";
 import { apiClient } from "@/lib/apiClient";
+import {
+  HIGH_ACCURACY_GPS_OPTIONS,
+  reportRiderGpsPosition,
+  validateGpsPosition,
+} from "@/lib/riderTracking";
 import {
   Power,
   TrendingUp,
@@ -55,6 +60,37 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [togglingStatus, setTogglingStatus] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastTrackingReportRef = useRef<number>(0);
+
+  // Track rider GPS only while online OR on an active delivery
+  useEffect(() => {
+    const shouldTrack = Boolean(rider?.isAvailable || summary?.activeDelivery);
+    if (!shouldTrack || typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      return;
+    }
+
+    const watchId = navigator.geolocation.watchPosition(
+      async (pos) => {
+        const now = Date.now();
+        if (now - lastTrackingReportRef.current < 15_000) return;
+        lastTrackingReportRef.current = now;
+        const result = await reportRiderGpsPosition(pos);
+        if (result.offlineError) {
+          setError(`Location sync paused: ${result.offlineError}`);
+        }
+      },
+      (geoErr) => {
+        if (geoErr.code === 1) {
+          setError("Location permission denied while online. Dispatch cannot see your position.");
+        }
+      },
+      HIGH_ACCURACY_GPS_OPTIONS
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [rider?.isAvailable, summary?.activeDelivery]);
 
   useEffect(() => {
     const token = localStorage.getItem("delivery_partner_token");
@@ -107,11 +143,19 @@ export default function DashboardPage() {
       if ("geolocation" in navigator) {
         navigator.geolocation.getCurrentPosition(
           async (pos) => {
+            const validated = validateGpsPosition(pos);
+            if (!validated.valid) {
+              setError(validated.message);
+              setTogglingStatus(false);
+              return;
+            }
             try {
               await apiClient.post("/api/delivery/availability", {
                 isAvailable: true,
-                latitude: pos.coords.latitude,
-                longitude: pos.coords.longitude,
+                latitude: validated.latitude,
+                longitude: validated.longitude,
+                accuracyMeters: validated.accuracyMeters,
+                reportedAt: validated.reportedAt,
                 batteryLevel: 95,
               });
               setRider((prev) => (prev ? { ...prev, isAvailable: true } : prev));
@@ -130,7 +174,7 @@ export default function DashboardPage() {
             );
             setTogglingStatus(false);
           },
-          { enableHighAccuracy: true, timeout: 10000 }
+          { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
         );
       } else {
         setError("GPS location is not supported on this browser. A location-enabled device is required to deliver.");

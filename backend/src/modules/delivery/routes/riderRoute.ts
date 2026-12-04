@@ -22,6 +22,7 @@ import {
   rejectOffer,
   getActiveDelivery,
   getDeliveryById,
+  getDeliveryRoute,
   startPickupNavigation,
   arrivedAtPickup,
   verifyPickup,
@@ -184,6 +185,8 @@ router.post("/api/delivery/jobs/:id/accept", deliveryPartnerAuth, acceptOffer);
 router.post("/api/delivery/jobs/:id/reject", deliveryPartnerAuth, rejectOffer);
 router.get("/api/delivery/jobs/active", deliveryPartnerAuth, getActiveDelivery);
 router.get("/api/delivery/jobs/:id", deliveryPartnerAuth, getDeliveryById);
+router.get("/api/delivery/jobs/:id/route", deliveryPartnerAuth, getDeliveryRoute);
+router.post("/api/delivery/jobs/:id/route/recalculate", deliveryPartnerAuth, getDeliveryRoute);
 router.post("/api/delivery/jobs/:id/start-pickup", deliveryPartnerAuth, startPickupNavigation);
 router.post("/api/delivery/jobs/:id/arrived-pickup", deliveryPartnerAuth, arrivedAtPickup);
 router.post("/api/delivery/jobs/:id/verify-pickup", deliveryPartnerAuth, verifyPickup);

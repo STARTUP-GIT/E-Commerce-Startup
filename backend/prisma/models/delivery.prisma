@@ -19,6 +19,9 @@ model Delivery {
   dropoffLng               Decimal?                @db.Decimal(11, 8)
   distanceKm               Decimal?                @db.Decimal(6, 2)
   estimatedDurationMins    Int?
+  routePolyline            String?
+  routeTravelMode          String?                 @db.VarChar(30)
+  routeComputedAt          DateTime?
   baseChargePaise          Int                     @default(0)
   distanceChargePaise      Int                     @default(0)
   additionalChargePaise    Int                     @default(0)

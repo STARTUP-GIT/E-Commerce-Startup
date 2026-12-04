@@ -1,12 +1,20 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
+import { useEffect, useRef, useState, use } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiClient } from "@/lib/apiClient";
 import { Navbar } from "@/components/layout/Navbar";
 import { BottomNav } from "@/components/layout/BottomNav";
-import { InteractiveRouteMap } from "@/components/delivery/InteractiveRouteMap";
+import {
+  InteractiveRouteMap,
+  RouteLatLng,
+} from "@/components/delivery/InteractiveRouteMap";
+import {
+  HIGH_ACCURACY_GPS_OPTIONS,
+  haversineDistanceMeters,
+  reportRiderGpsPosition,
+} from "@/lib/riderTracking";
 import { SwipeToConfirm } from "@/components/delivery/SwipeToConfirm";
 import {
   MapPin,
@@ -51,6 +59,28 @@ interface DeliveryDetails {
   arrivedAtDropoffAt?: string;
   deliveredAt?: string;
   pickupVerificationCode?: string;
+  routePolyline?: string | null;
+  routeTravelMode?: string | null;
+}
+
+interface DeliveryRouteState {
+  stage?: "TO_PICKUP" | "TO_DROPOFF" | "COMPLETED";
+  pickupLat?: number | null;
+  pickupLng?: number | null;
+  dropoffLat?: number | null;
+  dropoffLng?: number | null;
+  riderLat?: number | null;
+  riderLng?: number | null;
+  riderAccuracyMeters?: number | null;
+  riderLastUpdatedAt?: string | null;
+  distanceKm?: number;
+  durationMins?: number;
+  polyline?: string | null;
+  travelModeUsed?: string | null;
+  routeStatus?: string | null;
+  warningMessage?: string | null;
+  navigationUrl?: string | null;
+  snappedRiderPath?: RouteLatLng[] | null;
 }
 
 export default function DeliveryExecutionPage({
@@ -80,12 +110,42 @@ export default function DeliveryExecutionPage({
   const [incidentDesc, setIncidentDesc] = useState("");
   const [showTimelineModal, setShowTimelineModal] = useState(false);
   const [timelineEvents, setTimelineEvents] = useState<any[]>([]);
+  const [routeState, setRouteState] = useState<DeliveryRouteState | null>(null);
+  const [gpsStatusNote, setGpsStatusNote] = useState<string | null>(null);
+  const lastSyncedLocRef = useRef<{ lat: number; lng: number; at: number } | null>(null);
+  const lastRouteRecalcLocRef = useRef<{ lat: number; lng: number; at: number } | null>(null);
+
+  const fetchRoute = async () => {
+    try {
+      const res = await apiClient.get(`/api/delivery/jobs/${deliveryId}/route`);
+      if (res.data?.route) {
+        setRouteState(res.data.route);
+      }
+    } catch {
+      // Keep existing delivery snapshot if route API temporarily unavailable
+    }
+  };
 
   const fetchDelivery = async () => {
     try {
       const res = await apiClient.get(`/api/delivery/jobs/${deliveryId}`);
       if (res.data?.delivery) {
-        setDelivery(res.data.delivery);
+        const raw = res.data.delivery;
+        setDelivery({
+          ...raw,
+          trackingNumber: raw.trackingNumber || raw.deliveryNumber || raw.id,
+          pickupAddress: raw.pickupAddress || raw.pickupAddressSnapshot || "",
+          dropoffAddress: raw.dropoffAddress || raw.deliveryAddressSnapshot || "",
+          pickupLatitude: raw.pickupLatitude ?? raw.pickupLat ?? undefined,
+          pickupLongitude: raw.pickupLongitude ?? raw.pickupLng ?? undefined,
+          dropoffLatitude: raw.dropoffLatitude ?? raw.dropoffLat ?? undefined,
+          dropoffLongitude: raw.dropoffLongitude ?? raw.dropoffLng ?? undefined,
+          durationMins: raw.durationMins ?? raw.estimatedDurationMins ?? undefined,
+          riderPayoutAmountPaise:
+            raw.riderPayoutAmountPaise ?? raw.riderPayoutPaise ?? 0,
+          navigationUrl:
+            raw.navigationUrl || raw.dropoffNavUrl || raw.pickupNavUrl || undefined,
+        });
       }
     } catch (err: any) {
       if (err.response?.status === 401) {
@@ -100,9 +160,109 @@ export default function DeliveryExecutionPage({
 
   useEffect(() => {
     fetchDelivery();
-    const interval = setInterval(fetchDelivery, 8000);
+    fetchRoute();
+    const interval = setInterval(() => {
+      fetchDelivery();
+      fetchRoute();
+    }, 15000);
     return () => clearInterval(interval);
   }, [deliveryId]);
+
+  // Active delivery GPS tracking with stale reading rejection & route recalculation
+  useEffect(() => {
+    if (!delivery) return;
+    const isActiveLeg = !["DELIVERED", "COMPLETED", "CANCELLED"].includes(
+      delivery.status
+    );
+    if (!isActiveLeg || typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      return;
+    }
+
+    const watchId = navigator.geolocation.watchPosition(
+      async (pos) => {
+        const now = Date.now();
+        const prev = lastSyncedLocRef.current;
+        if (prev) {
+          const moved = haversineDistanceMeters(
+            prev.lat,
+            prev.lng,
+            pos.coords.latitude,
+            pos.coords.longitude
+          );
+          if (moved < 20 && now - prev.at < 10_000) {
+            return;
+          }
+        }
+
+        const result = await reportRiderGpsPosition(pos);
+        if (result.synced && result.latitude !== undefined && result.longitude !== undefined) {
+          lastSyncedLocRef.current = {
+            lat: result.latitude,
+            lng: result.longitude,
+            at: now,
+          };
+          setGpsStatusNote(result.message || null);
+          setRouteState((prevRoute) => ({
+            ...(prevRoute || {}),
+            riderLat: result.latitude,
+            riderLng: result.longitude,
+            riderAccuracyMeters: result.accuracyMeters,
+            riderLastUpdatedAt: result.lastUpdatedAt,
+          }));
+
+          const prevRecalc = lastRouteRecalcLocRef.current;
+          const distSinceRecalc = prevRecalc
+            ? haversineDistanceMeters(
+                prevRecalc.lat,
+                prevRecalc.lng,
+                result.latitude,
+                result.longitude
+              )
+            : 999;
+
+          if (!prevRecalc || (distSinceRecalc >= 120 && now - prevRecalc.at >= 25_000)) {
+            lastRouteRecalcLocRef.current = {
+              lat: result.latitude,
+              lng: result.longitude,
+              at: now,
+            };
+            try {
+              const recalcRes = await apiClient.post(
+                `/api/delivery/jobs/${deliveryId}/route/recalculate`,
+                {
+                  riderLat: result.latitude,
+                  riderLng: result.longitude,
+                }
+              );
+              if (recalcRes.data?.route) {
+                setRouteState(recalcRes.data.route);
+              }
+            } catch {
+              // Keep existing route if recalculation temporarily fails
+            }
+          }
+        } else if (result.offlineError) {
+          setGpsStatusNote(`Offline: ${result.offlineError}`);
+        } else if (result.message) {
+          setGpsStatusNote(result.message);
+        }
+      },
+      (geoErr) => {
+        if (geoErr.code === 1) {
+          setGpsStatusNote("GPS permission denied. Enable location for live route updates.");
+        } else if (geoErr.code === 3) {
+          setGpsStatusNote("GPS fix timed out. Showing last known location.");
+        } else {
+          setGpsStatusNote("GPS signal unavailable.");
+        }
+      },
+      HIGH_ACCURACY_GPS_OPTIONS
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [delivery?.id, delivery?.status, deliveryId]);
 
   const handleStartPickup = async () => {
     setSubmitting(true);
@@ -410,14 +570,27 @@ export default function DeliveryExecutionPage({
         <InteractiveRouteMap
           pickupAddress={delivery.pickupAddress}
           dropoffAddress={delivery.dropoffAddress}
-          pickupLat={delivery.pickupLatitude}
-          pickupLng={delivery.pickupLongitude}
-          dropoffLat={delivery.dropoffLatitude}
-          dropoffLng={delivery.dropoffLongitude}
-          distanceKm={delivery.distanceKm || 3.5}
-          durationMins={delivery.durationMins || 15}
-          navigationUrl={delivery.navigationUrl}
-          stepName={isPickupStage ? "TO_PICKUP" : "TO_DROPOFF"}
+          pickupLat={routeState?.pickupLat ?? delivery.pickupLatitude}
+          pickupLng={routeState?.pickupLng ?? delivery.pickupLongitude}
+          dropoffLat={routeState?.dropoffLat ?? delivery.dropoffLatitude}
+          dropoffLng={routeState?.dropoffLng ?? delivery.dropoffLongitude}
+          currentLat={routeState?.riderLat}
+          currentLng={routeState?.riderLng}
+          distanceKm={routeState?.distanceKm ?? delivery.distanceKm}
+          durationMins={routeState?.durationMins ?? delivery.durationMins}
+          navigationUrl={routeState?.navigationUrl ?? delivery.navigationUrl}
+          stepName={
+            routeState?.stage ?? (isPickupStage ? "TO_PICKUP" : "TO_DROPOFF")
+          }
+          polyline={routeState?.polyline ?? delivery.routePolyline}
+          snappedRiderPath={routeState?.snappedRiderPath}
+          travelModeUsed={
+            routeState?.travelModeUsed ?? delivery.routeTravelMode
+          }
+          routeStatus={routeState?.routeStatus}
+          warningMessage={routeState?.warningMessage || gpsStatusNote}
+          riderAccuracyMeters={routeState?.riderAccuracyMeters}
+          riderLastUpdatedAt={routeState?.riderLastUpdatedAt}
         />
 
         {/* Stage 1: Pickup Workflow */}

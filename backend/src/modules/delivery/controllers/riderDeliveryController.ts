@@ -184,6 +184,38 @@ export const getDeliveryById = async (req: Request, res: Response) => {
   }
 };
 
+export const getDeliveryRoute = async (req: Request, res: Response) => {
+  try {
+    const riderId = req.deliveryPartnerId;
+    if (!riderId) return res.status(401).json({ message: "Unauthorized" });
+
+    const id = String(req.params.id);
+    const delivery = await prisma.delivery.findUnique({
+      where: { id },
+      select: { id: true, deliveryPartnerId: true },
+    });
+
+    if (!delivery) return res.status(404).json({ message: "Delivery not found" });
+    if (delivery.deliveryPartnerId && delivery.deliveryPartnerId !== riderId) {
+      return res.status(403).json({ message: "Unauthorized to access this delivery route" });
+    }
+
+    const recalculate = req.query.recalculate === "true" || req.method === "POST";
+    const stageParam = typeof req.query.stage === "string" ? req.query.stage.toUpperCase() : "AUTO";
+    const stage =
+      stageParam === "TO_PICKUP" || stageParam === "TO_DROPOFF" || stageParam === "FULL" ? stageParam : "AUTO";
+
+    const route = await DeliveryDispatchService.getDeliveryRouteSummary(id, {
+      recalculate,
+      stage: stage as any,
+    });
+
+    return res.status(200).json({ success: true, route });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, message: err?.message || "Failed to calculate delivery route" });
+  }
+};
+
 export const startPickupNavigation = async (req: Request, res: Response) => {
   try {
     const riderId = req.deliveryPartnerId;

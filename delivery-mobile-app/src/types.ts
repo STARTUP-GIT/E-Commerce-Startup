@@ -80,6 +80,15 @@ export interface Delivery {
   navigationUrl?: string;
   pickupNavigationUrl?: string;
   dropoffNavigationUrl?: string;
+  routePolyline?: string | null;
+  routeTravelMode?: string | null;
+  routeStatus?: string | null;
+  warningMessage?: string | null;
+  riderLat?: number | null;
+  riderLng?: number | null;
+  riderAccuracyMeters?: number | null;
+  riderLastUpdatedAt?: string | null;
+  snappedRiderPath?: Array<{ lat: number; lng: number }> | null;
   expiresAt?: string;
   createdAt?: string;
   completedAt?: string | null;

@@ -34,6 +34,7 @@ export const resolveLocation = async (req: Request, res: Response) => {
         let resolvedServiceArea = serviceArea?.trim();
         let postalCode = inputPostalCode?.trim();
         let formattedAddress: string | undefined = undefined;
+        let resolvedPlaceId: string | undefined = undefined;
         let resolvedAddressLine1: string | undefined = undefined;
         let resolvedAddressLine2: string | undefined = undefined;
         let resolvedCountry: string = "India";
@@ -64,6 +65,7 @@ export const resolveLocation = async (req: Request, res: Response) => {
             resolvedServiceArea = geocodeResult.serviceArea || resolvedServiceArea;
             postalCode = geocodeResult.postalCode || postalCode;
             formattedAddress = geocodeResult.formattedAddress;
+            resolvedPlaceId = geocodeResult.placeId;
             resolvedAddressLine1 = geocodeResult.addressLine1;
             resolvedAddressLine2 = geocodeResult.addressLine2;
             resolvedCountry = geocodeResult.country || resolvedCountry || "India";
@@ -125,6 +127,7 @@ export const resolveLocation = async (req: Request, res: Response) => {
                 latitude: latitude !== undefined ? Number(latitude) : undefined,
                 longitude: longitude !== undefined ? Number(longitude) : undefined,
                 formattedAddress,
+                placeId: resolvedPlaceId,
                 precision: resolvedPrecision,
                 hasMissingDoorNo: resolvedHasMissingDoorNo,
                 candidateAreas: resolvedCandidateAreas,
@@ -149,16 +152,70 @@ export const searchLocations = async (req: Request, res: Response) => {
     try {
         const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
         const cityHint = typeof req.query.city === "string" ? req.query.city.trim() : undefined;
+        const sessionToken = typeof req.query.sessionToken === "string" ? req.query.sessionToken.trim() : undefined;
+        const latNum = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
+        const lngNum = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
+        const latitude = latNum !== undefined && Number.isFinite(latNum) ? latNum : undefined;
+        const longitude = lngNum !== undefined && Number.isFinite(lngNum) ? lngNum : undefined;
 
         if (!query || query.length < 2) {
             return res.status(200).json({ results: [] });
         }
 
-        const results = await ServiceabilityService.searchAddress(query, cityHint);
+        const results = await ServiceabilityService.searchAddress(query, cityHint, {
+            sessionToken,
+            latitude,
+            longitude,
+        });
         return res.status(200).json({ results });
     } catch (error: any) {
         console.error("SEARCH LOCATIONS ERROR:", error);
         return res.status(500).json({ message: error.message || "Failed to search locations", results: [] });
+    }
+};
+
+/**
+ * GET /api/locations/place-details?placeId=...&sessionToken=...
+ * Resolves full structured address & coordinates via Places API (New)
+ */
+export const getPlaceDetails = async (req: Request, res: Response) => {
+    try {
+        const placeId = typeof req.query.placeId === "string" ? req.query.placeId.trim() : "";
+        const sessionToken = typeof req.query.sessionToken === "string" ? req.query.sessionToken.trim() : undefined;
+        const userRole = typeof req.query.userRole === "string" ? req.query.userRole.trim().toUpperCase() : "CUSTOMER";
+
+        if (!placeId) {
+            return res.status(400).json({ message: "placeId query parameter is required" });
+        }
+
+        const { place, error } = await ServiceabilityService.getPlaceDetails(placeId, sessionToken);
+        if (!place) {
+            const statusCode = error === "QUOTA_EXCEEDED" ? 429 : 404;
+            return res.status(statusCode).json({
+                message: error === "QUOTA_EXCEEDED"
+                    ? "Location search quota exceeded. Please try again or adjust the pin manually."
+                    : "Unable to resolve details for the selected place.",
+                error,
+            });
+        }
+
+        const serviceability = await ServiceabilityService.checkServiceability({
+            state: place.state,
+            district: place.district || place.city,
+            city: place.city,
+            postalCode: place.postalCode,
+            latitude: place.latitude,
+            longitude: place.longitude,
+            userRole: (userRole === "SELLER" ? "SELLER" : userRole === "GUEST" ? "GUEST" : "CUSTOMER"),
+        });
+
+        return res.status(200).json({
+            place,
+            serviceability,
+        });
+    } catch (error: any) {
+        console.error("PLACE DETAILS ERROR:", error);
+        return res.status(500).json({ message: error.message || "Failed to fetch place details" });
     }
 };
 

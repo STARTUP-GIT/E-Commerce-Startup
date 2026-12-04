@@ -89,4 +89,22 @@ export const validateEnv = () => {
         console.error(`FATAL: Missing required environment variables on startup: ${missing.join(', ')}`);
         process.exit(1);
     }
+
+    // Validate Google Maps Platform server configuration safely without exposing secrets
+    const rawMapsKey = (process.env.GOOGLE_MAPS_SERVER_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '').trim();
+    const isMapsPlaceholder =
+        !rawMapsKey ||
+        rawMapsKey.toLowerCase().startsWith('your_') ||
+        rawMapsKey.toLowerCase().includes('replace_with');
+    const geocodingEnabled = (process.env.GOOGLE_MAPS_GEOCODING_ENABLED || 'true').toLowerCase() !== 'false';
+    const routesEnabled = (process.env.GOOGLE_MAPS_ROUTES_ENABLED || 'true').toLowerCase() !== 'false';
+    const roadsEnabled = (process.env.GOOGLE_MAPS_ROADS_ENABLED || 'true').toLowerCase() !== 'false';
+
+    if (isMapsPlaceholder) {
+        console.warn('[EnvValidator] Notice: GOOGLE_MAPS_SERVER_API_KEY is missing or a placeholder. Backend geocoding/routing will use fallback heuristics.');
+    } else if (!process.env.GOOGLE_MAPS_SERVER_API_KEY && process.env.GOOGLE_MAPS_API_KEY) {
+        console.warn('[EnvValidator] Notice: Using legacy GOOGLE_MAPS_API_KEY fallback; prefer dedicated GOOGLE_MAPS_SERVER_API_KEY.');
+    } else {
+        console.info(`[EnvValidator] Google Maps Platform server config ready (geocoding=${geocodingEnabled}, routes=${routesEnabled}, roads=${roadsEnabled}).`);
+    }
 };

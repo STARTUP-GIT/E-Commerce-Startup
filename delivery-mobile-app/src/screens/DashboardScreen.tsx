@@ -3,7 +3,13 @@ import { Alert, Pressable, RefreshControl, StyleSheet, Text, View } from "react-
 import { useNavigation, useFocusEffect, type NavigationProp } from "@react-navigation/native";
 import * as Location from "expo-location";
 import { Activity, ArrowRight, Bike, Clock3, History, LogOut, MapPin, Package, Power, Radio, Star, UserRound, Wallet } from "lucide-react-native";
-import { apiClient, getErrorMessage, normalizeDelivery, normalizeRider } from "../api";
+import {
+  apiClient,
+  getErrorMessage,
+  normalizeDelivery,
+  normalizeRider,
+  validateRiderGpsCoords,
+} from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { BrandHeader, Button, Card, currencyFromPaise, Loading, Metric, Page, Screen } from "../components/ui";
 import { useDeliverySettings } from "../settings/DeliverySettingsContext";
@@ -76,26 +82,36 @@ export function DashboardScreen() {
   );
 
   useEffect(() => {
-    if (!rider?.isAvailable) return;
+    const shouldTrack = Boolean(rider?.isAvailable || summary.activeDelivery);
+    if (!shouldTrack) return;
     let active = true;
     const publishLocation = async () => {
       try {
         const permission = await Location.getForegroundPermissionsAsync();
         if (!permission.granted) return;
-        const current = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        const current = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         if (!active) return;
-        await apiClient.post("/api/delivery/location", {
+        const validated = validateRiderGpsCoords({
           latitude: current.coords.latitude,
           longitude: current.coords.longitude,
+          accuracy: current.coords.accuracy,
+          timestamp: current.timestamp,
+        });
+        if (!validated.valid) return;
+        await apiClient.post("/api/delivery/location", {
+          latitude: validated.latitude,
+          longitude: validated.longitude,
+          accuracyMeters: validated.accuracyMeters,
+          reportedAt: validated.reportedAt,
         });
       } catch (cause) {
         console.error("Could not update rider location.", cause);
       }
     };
     void publishLocation();
-    const timer = setInterval(() => void publishLocation(), 30000);
+    const timer = setInterval(() => void publishLocation(), 20000);
     return () => { active = false; clearInterval(timer); };
-  }, [rider?.isAvailable]);
+  }, [rider?.isAvailable, summary.activeDelivery?.id]);
 
   const toggleAvailability = async () => {
     if (!rider || toggling) return;
@@ -126,7 +142,21 @@ export function DashboardScreen() {
         const permission = await Location.requestForegroundPermissionsAsync();
         if (permission.granted) {
           const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-          coordinates = { latitude: location.coords.latitude, longitude: location.coords.longitude };
+          const validated = validateRiderGpsCoords({
+            latitude: location.coords.latitude,
+            longitude: location.coords.longitude,
+            accuracy: location.coords.accuracy,
+            timestamp: location.timestamp,
+          });
+          if (!validated.valid) {
+            throw new Error(validated.message);
+          }
+          coordinates = {
+            latitude: validated.latitude,
+            longitude: validated.longitude,
+            accuracyMeters: validated.accuracyMeters,
+            reportedAt: validated.reportedAt,
+          } as any;
         }
       }
       const { data } = await apiClient.post("/api/delivery/availability", {

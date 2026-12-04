@@ -18,6 +18,15 @@ export interface Address {
   longitude?: number | null;
   formattedAddress?: string;
   placeId?: string;
+  doorNo?: string;
+  buildingName?: string;
+  street?: string;
+  cross?: string;
+  area?: string;
+  landmark?: string;
+  locationSource?: string;
+  accuracyMeters?: number | null;
+  lastLocationUpdatedAt?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -61,6 +70,15 @@ export interface UpdateProfilePayload {
   longitude?: number | null;
   formattedAddress?: string;
   placeId?: string;
+  doorNo?: string;
+  buildingName?: string;
+  street?: string;
+  cross?: string;
+  area?: string;
+  landmark?: string;
+  locationSource?: string;
+  accuracyMeters?: number | null;
+  lastLocationUpdatedAt?: string;
 }
 
 export interface CreateAddressPayload {
@@ -80,6 +98,15 @@ export interface CreateAddressPayload {
   longitude?: number | null;
   formattedAddress?: string;
   placeId?: string;
+  doorNo?: string;
+  buildingName?: string;
+  street?: string;
+  cross?: string;
+  area?: string;
+  landmark?: string;
+  locationSource?: string;
+  accuracyMeters?: number | null;
+  lastLocationUpdatedAt?: string;
 }
 
 export interface UpdateAddressPayload extends Partial<CreateAddressPayload> {}

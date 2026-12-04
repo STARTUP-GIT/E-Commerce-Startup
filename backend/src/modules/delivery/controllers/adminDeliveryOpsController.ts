@@ -919,3 +919,17 @@ export const getRiderConversations = async (req: Request, res: Response) => {
     return res.status(500).json({ message: "Failed to list rider conversations" });
   }
 };
+
+export const getAdminDeliveryRoute = async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id);
+    const recalculate = req.query.recalculate === "true";
+    const route = await DeliveryDispatchService.getDeliveryRouteSummary(id, {
+      recalculate,
+      stage: "AUTO",
+    });
+    return res.status(200).json({ success: true, route });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, message: err?.message || "Failed to fetch delivery route" });
+  }
+};

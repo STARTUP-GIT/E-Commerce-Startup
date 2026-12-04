@@ -112,8 +112,62 @@ export function normalizeDelivery(value: unknown): Delivery | null {
       : typeof value.pickupNavUrl === "string" ? value.pickupNavUrl : undefined,
     pickupNavigationUrl: typeof value.pickupNavUrl === "string" ? value.pickupNavUrl : undefined,
     dropoffNavigationUrl: typeof value.dropoffNavUrl === "string" ? value.dropoffNavUrl : undefined,
+    routePolyline: typeof value.routePolyline === "string" ? value.routePolyline : null,
+    routeTravelMode: typeof value.routeTravelMode === "string" ? value.routeTravelMode : null,
     createdAt: typeof value.createdAt === "string" ? value.createdAt : undefined,
     completedAt: typeof value.completedAt === "string" ? value.completedAt : null,
     cancelledAt: typeof value.cancelledAt === "string" ? value.cancelledAt : null,
   };
+}
+
+export function validateRiderGpsCoords(coords: {
+  latitude: number;
+  longitude: number;
+  accuracy?: number | null;
+  timestamp?: number | null;
+}): {
+  valid: true;
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+  reportedAt: string;
+} | { valid: false; message: string } {
+  const { latitude, longitude, accuracy, timestamp } = coords;
+  if (
+    typeof latitude !== "number" ||
+    typeof longitude !== "number" ||
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    Math.abs(latitude) > 90 ||
+    Math.abs(longitude) > 180 ||
+    (latitude === 0 && longitude === 0)
+  ) {
+    return { valid: false, message: "Invalid GPS coordinates from device." };
+  }
+  const ts = typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : Date.now();
+  if (Date.now() - ts > 30_000) {
+    return { valid: false, message: "Rejected stale GPS reading (>30s old)." };
+  }
+  const accuracyMeters =
+    typeof accuracy === "number" && Number.isFinite(accuracy) && accuracy >= 0
+      ? accuracy
+      : null;
+  return {
+    valid: true,
+    latitude,
+    longitude,
+    accuracyMeters,
+    reportedAt: new Date(ts).toISOString(),
+  };
+}
+
+export function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }

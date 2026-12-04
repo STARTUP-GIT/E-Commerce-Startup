@@ -61,43 +61,133 @@ export const ProfileScreen: React.FC = () => {
   const [addrLatitude, setAddrLatitude] = useState<number | null>(null);
   const [addrLongitude, setAddrLongitude] = useState<number | null>(null);
   const [addrAccuracy, setAddrAccuracy] = useState<number | null>(null);
+  const [addrPlaceId, setAddrPlaceId] = useState<string | null>(null);
+  const [addrLocationSource, setAddrLocationSource] = useState<string>('MANUALLY_ENTERED');
+  const [addrLastUpdatedAt, setAddrLastUpdatedAt] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [isSearchingAddress, setIsSearchingAddress] = useState(false);
+  const [searchSessionToken, setSearchSessionToken] = useState<string>(() =>
+    `mob-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
   const [isDetectingLocation, setIsDetectingLocation] = useState(false);
   const [isSavingAddress, setIsSavingAddress] = useState(false);
+
+  const applyResolvedLocationToForm = (loc: any, source: string) => {
+    if (!loc) return;
+    if (loc.placeId) setAddrPlaceId(loc.placeId);
+    setAddrLocationSource(source);
+    const hasManualEdits = Boolean(addrLine1.trim() || addrPostalCode.trim());
+
+    const applyFields = (overwrite: boolean) => {
+      const composed = [loc.doorNo, loc.buildingName, loc.street, loc.cross, loc.area]
+        .filter(Boolean)
+        .join(', ');
+      const lineValue = composed || loc.addressLine1 || loc.formattedAddress || '';
+      if ((overwrite || !addrLine1.trim()) && lineValue) {
+        setAddrLine1(lineValue);
+      }
+      if ((overwrite || !addrCity.trim()) && (loc.city || loc.district)) {
+        setAddrCity(loc.city || loc.district);
+      }
+      if ((overwrite || !addrState.trim()) && loc.state) {
+        setAddrState(loc.state);
+      }
+      if ((overwrite || !addrPostalCode.trim()) && loc.postalCode) {
+        setAddrPostalCode(loc.postalCode);
+      }
+    };
+
+    if (hasManualEdits) {
+      Alert.alert(
+        'Keep existing address edits?',
+        'Coordinates were updated. Replace the typed street/PIN fields with the resolved address, or keep your edits?',
+        [
+          { text: 'Keep My Edits', style: 'cancel' },
+          { text: 'Replace', onPress: () => applyFields(true) },
+        ]
+      );
+    } else {
+      applyFields(false);
+    }
+  };
+
+  const handleSearchCustomerAddress = async () => {
+    const q = searchQuery.trim();
+    if (q.length < 3) {
+      Alert.alert('Search', 'Enter at least 3 characters (house, road, area, or landmark).');
+      return;
+    }
+    setIsSearchingAddress(true);
+    try {
+      const results = await locationService.searchAddresses(q, {
+        city: addrCity.trim() || undefined,
+        sessionToken: searchSessionToken,
+        lat: addrLatitude ?? undefined,
+        lng: addrLongitude ?? undefined,
+      });
+      setSearchResults(results);
+      if (results.length === 0) {
+        Alert.alert('No matches', 'No places found. Try a street, area, or landmark.');
+      }
+    } finally {
+      setIsSearchingAddress(false);
+    }
+  };
+
+  const handleSelectCustomerSearchResult = async (item: any) => {
+    let details = item;
+    if (item.placeId && (item.latitude == null || item.longitude == null)) {
+      const fetched = await locationService.getPlaceDetails(item.placeId, searchSessionToken);
+      if (fetched) details = fetched;
+    }
+    if (typeof details.latitude === 'number' && typeof details.longitude === 'number') {
+      setAddrLatitude(parseFloat(details.latitude.toFixed(6)));
+      setAddrLongitude(parseFloat(details.longitude.toFixed(6)));
+    }
+    setAddrAccuracy(null);
+    setAddrLastUpdatedAt(new Date().toISOString());
+    applyResolvedLocationToForm(details, 'ADDRESS_SEARCHED');
+    setSearchResults([]);
+    setSearchQuery('');
+    setSearchSessionToken(`mob-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+  };
 
   const handleDetectCustomerLocation = async () => {
     setIsDetectingLocation(true);
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Please enable location permission or enter address manually.');
+        Alert.alert('Permission Denied', 'Please enable location permission or search/enter address manually.');
         return;
       }
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest });
+      if (pos.timestamp && Date.now() - pos.timestamp > 30_000) {
+        Alert.alert('Stale GPS Fix', 'Device returned a cached GPS reading older than 30s. Please retry outdoors or search your address.');
+        return;
+      }
       const lat = parseFloat(pos.coords.latitude.toFixed(6));
       const lng = parseFloat(pos.coords.longitude.toFixed(6));
-      const acc = pos.coords.accuracy ? Math.round(pos.coords.accuracy) : null;
+      const acc = typeof pos.coords.accuracy === 'number' && pos.coords.accuracy >= 0 ? Math.round(pos.coords.accuracy) : null;
       setAddrLatitude(lat);
       setAddrLongitude(lng);
       setAddrAccuracy(acc);
+      setAddrLastUpdatedAt(new Date(pos.timestamp || Date.now()).toISOString());
 
       try {
         const res = await locationService.resolveCoordinates(lat, lng);
         const loc = res?.resolvedLocation;
-        if (loc) {
-          if (loc.addressLine1) setAddrLine1(loc.addressLine1);
-          else if (loc.street) setAddrLine1(loc.street);
-          if (loc.city || loc.district) setAddrCity(loc.city || loc.district);
-          if (loc.state) setAddrState(loc.state);
-          if (loc.postalCode) setAddrPostalCode(loc.postalCode);
-        }
+        applyResolvedLocationToForm(loc, acc && acc > 30 ? 'GPS_APPROXIMATE' : 'GPS_DETECTED');
       } catch {
         // Keep coordinates
       }
 
-      if (acc && acc > 30) {
-        Alert.alert('GPS Approximate', `Satellites placed location within ±${acc}m. Please review flat and street details.`);
+      if (acc !== null && acc > 30) {
+        Alert.alert('GPS Approximate', `Device reported ±${acc}m accuracy. Please review street/building details or search.`);
+      } else if (acc !== null) {
+        Alert.alert('GPS Detected', `Device reported ±${acc}m accuracy. Please verify your entrance.`);
       } else {
-        Alert.alert('GPS Detected', `High-accuracy location retrieved (±${acc || 10}m).`);
+        Alert.alert('GPS Detected', 'Coordinates captured (accuracy not reported by device).');
       }
     } catch (err: any) {
       Alert.alert('GPS Error', err.message || 'Could not retrieve GPS location');
@@ -165,6 +255,10 @@ export const ProfileScreen: React.FC = () => {
         postalCode: addrPostalCode.trim(),
         latitude: addrLatitude ?? undefined,
         longitude: addrLongitude ?? undefined,
+        placeId: addrPlaceId ?? undefined,
+        locationSource: addrLocationSource,
+        accuracyMeters: addrAccuracy ?? undefined,
+        lastLocationUpdatedAt: addrLastUpdatedAt ?? undefined,
         isDefault: addresses.length === 0,
       });
       setShowAddAddressModal(false);
@@ -176,6 +270,11 @@ export const ProfileScreen: React.FC = () => {
       setAddrLatitude(null);
       setAddrLongitude(null);
       setAddrAccuracy(null);
+      setAddrPlaceId(null);
+      setAddrLocationSource('MANUALLY_ENTERED');
+      setAddrLastUpdatedAt(null);
+      setSearchResults([]);
+      setSearchQuery('');
       loadAddresses();
       Alert.alert('Success', 'Address added successfully.');
     } catch (err: any) {
@@ -492,11 +591,58 @@ export const ProfileScreen: React.FC = () => {
                   <>
                     <Crosshair size={16} color="#c084fc" />
                     <Text style={{ fontSize: 13, color: '#e9d5ff', fontWeight: '700' }}>
-                      {addrLatitude ? `GPS: ${addrLatitude}, ${addrLongitude} (±${addrAccuracy || 10}m)` : 'Use Current Location'}
+                      {addrLatitude
+                        ? `GPS: ${addrLatitude}, ${addrLongitude}${addrAccuracy !== null ? ` (±${addrAccuracy}m)` : ''}`
+                        : 'Use Current Location'}
                     </Text>
                   </>
                 )}
               </TouchableOpacity>
+
+              {/* Search Place / Street / Locality */}
+              <Text style={styles.fieldLabel}>Search Address / Apartment / Road</Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+                <TextInput
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                  placeholder="Search house, road, apartment, area..."
+                  placeholderTextColor={colors.foregroundDim}
+                  style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                />
+                <TouchableOpacity
+                  onPress={handleSearchCustomerAddress}
+                  disabled={isSearchingAddress}
+                  style={{
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                    paddingHorizontal: 14,
+                    borderRadius: 10,
+                    backgroundColor: colors.primary,
+                  }}
+                >
+                  {isSearchingAddress ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Find</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+
+              {searchResults.length > 0 && (
+                <View style={{ marginBottom: 12, borderRadius: 10, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' }}>
+                  {searchResults.slice(0, 5).map((item, idx) => (
+                    <TouchableOpacity
+                      key={item.placeId || String(idx)}
+                      onPress={() => handleSelectCustomerSearchResult(item)}
+                      style={{ padding: 10, borderBottomWidth: 1, borderBottomColor: colors.border }}
+                    >
+                      <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: '600' }} numberOfLines={2}>
+                        {item.displayName || item.formattedAddress || item.street}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
 
               <Text style={styles.fieldLabel}>Recipient Full Name</Text>
               <TextInput

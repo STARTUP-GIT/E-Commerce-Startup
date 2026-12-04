@@ -15,14 +15,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { Button } from '@/shared/components/Button';
-
-declare global {
-  interface Window {
-    google?: any;
-    __googleMapsPlatformCallback?: () => void;
-    gm_authFailure?: () => void;
-  }
-}
+import { getBrowserGoogleMapsKey, loadGoogleMapsBrowserApi } from '@/lib/googleMaps';
 
 export interface ShopInteractiveMapProps {
   latitude: number | null;
@@ -57,13 +50,15 @@ export function ShopInteractiveMap({
   const gpsMarkerRef = useRef<any>(null);
   const circleRef = useRef<any>(null);
   const isInternalMoveRef = useRef(false);
+  const onLocationSelectRef = useRef(onLocationSelect);
+  onLocationSelectRef.current = onLocationSelect;
 
   const [mapsLoaded, setMapsLoaded] = useState(false);
   const [authError, setAuthError] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [mapType, setMapType] = useState<'roadmap' | 'satellite'>('roadmap');
 
-  const googleMapsApiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || '';
+  const googleMapsApiKey = getBrowserGoogleMapsKey();
 
   // India overview default center if no coordinates provided yet (never default to a specific city)
   const INDIA_CENTER = { lat: 20.5937, lng: 78.9629 };
@@ -79,78 +74,43 @@ export function ShopInteractiveMap({
   const effectiveLat = hasCoords ? Number(latitude) : INDIA_CENTER.lat;
   const effectiveLng = hasCoords ? Number(longitude) : INDIA_CENTER.lng;
 
-  // 1. Robust Google Maps JavaScript API Loading with Callback & Readiness Detection
-  const loadGoogleMapsScript = useCallback(() => {
-    if (typeof window === 'undefined') return;
-
-    // Check if already ready
-    if (window.google?.maps?.Map) {
-      setMapsLoaded(true);
-      setLoadError(false);
-      return;
-    }
-
-    if (!googleMapsApiKey) {
-      return;
-    }
-
-    // Capture auth failures reported by Google Maps Platform
-    window.gm_authFailure = () => {
-      console.warn('[GoogleMaps] Authentication failed. Check Maps JavaScript API activation and HTTP referrer restrictions.');
-      setAuthError(true);
-    };
-
-    // Register global callback that Google Maps will execute upon full library readiness
-    window.__googleMapsPlatformCallback = () => {
-      if (window.google?.maps?.Map) {
+  const handleRetryLoadMap = useCallback(() => {
+    setAuthError(false);
+    setLoadError(false);
+    loadGoogleMapsBrowserApi()
+      .then(() => {
         setMapsLoaded(true);
-        setLoadError(false);
-      }
-    };
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('authentication')) setAuthError(true);
+        else setLoadError(true);
+      });
+  }, []);
 
-    const scriptId = 'google-maps-platform-script';
-    let script = document.getElementById(scriptId) as HTMLScriptElement;
-
-    if (!script) {
-      script = document.createElement('script');
-      script.id = scriptId;
-      // Note: We use &callback=__googleMapsPlatformCallback to ensure libraries (maps, places, geometry) are fully ready
-      script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(
-        googleMapsApiKey
-      )}&libraries=places,geometry&callback=__googleMapsPlatformCallback`;
-      script.async = true;
-      script.defer = true;
-      script.onerror = () => {
-        setLoadError(true);
-      };
-      document.head.appendChild(script);
-    }
-
-    // Fallback polling in case the script was already loaded by a sibling view
-    let attempts = 0;
-    const pollInterval = setInterval(() => {
-      attempts++;
-      if (window.google?.maps?.Map) {
-        clearInterval(pollInterval);
-        setMapsLoaded(true);
-        setLoadError(false);
-      } else if (attempts > 30) {
-        clearInterval(pollInterval);
-        if (!window.google?.maps?.Map && !authError) {
-          setLoadError(true);
-        }
-      }
-    }, 150);
-
-    return () => {
-      clearInterval(pollInterval);
-    };
-  }, [googleMapsApiKey, authError]);
-
+  // 1. Load Google Maps JavaScript API via shared browser loader
   useEffect(() => {
-    const cleanup = loadGoogleMapsScript();
-    return cleanup;
-  }, [loadGoogleMapsScript]);
+    if (typeof window === 'undefined' || !googleMapsApiKey) return;
+    let cancelled = false;
+    loadGoogleMapsBrowserApi()
+      .then(() => {
+        if (!cancelled) {
+          setMapsLoaded(true);
+          setLoadError(false);
+          setAuthError(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          if (msg.includes('authentication')) setAuthError(true);
+          else setLoadError(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [googleMapsApiKey]);
 
   // High-visibility delivery-style Entrance Marker SVG (Emerald Pin + Storefront Icon)
   const getEntranceMarkerIcon = () => {
@@ -190,7 +150,7 @@ export function ShopInteractiveMap({
     };
   };
 
-  // 2. Initialize and maintain Google Map instance
+  // 2. Initialize Google Map instance once when Google Maps JS API is ready
   useEffect(() => {
     if (!mapsLoaded || !mapContainerRef.current || typeof window === 'undefined' || !window.google?.maps) return;
 
@@ -216,12 +176,19 @@ export function ShopInteractiveMap({
         ],
       });
 
-      // Trigger map resize after mounting so tiles render fully
-      setTimeout(() => {
+      const triggerResize = () => {
         if (mapInstanceRef.current) {
           google.maps.event.trigger(mapInstanceRef.current, 'resize');
         }
-      }, 250);
+      };
+
+      setTimeout(triggerResize, 250);
+
+      let resizeObserver: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined' && mapContainerRef.current) {
+        resizeObserver = new ResizeObserver(() => triggerResize());
+        resizeObserver.observe(mapContainerRef.current);
+      }
 
       let marker: any = null;
       if (hasCoords) {
@@ -240,7 +207,7 @@ export function ShopInteractiveMap({
           const newLat = Number(pos.lat().toFixed(6));
           const newLng = Number(pos.lng().toFixed(6));
           isInternalMoveRef.current = true;
-          onLocationSelect(newLat, newLng, 'MAP_PIN_SELECTED');
+          onLocationSelectRef.current(newLat, newLng, 'MAP_PIN_SELECTED');
         });
       }
 
@@ -264,7 +231,7 @@ export function ShopInteractiveMap({
             const dragLat = Number(pos.lat().toFixed(6));
             const dragLng = Number(pos.lng().toFixed(6));
             isInternalMoveRef.current = true;
-            onLocationSelect(dragLat, dragLng, 'MAP_PIN_SELECTED');
+            onLocationSelectRef.current(dragLat, dragLng, 'MAP_PIN_SELECTED');
           });
           markerRef.current = newMarker;
         } else {
@@ -272,13 +239,24 @@ export function ShopInteractiveMap({
           markerRef.current.setPosition({ lat: newLat, lng: newLng });
         }
         isInternalMoveRef.current = true;
-        onLocationSelect(newLat, newLng, 'MAP_PIN_SELECTED');
+        onLocationSelectRef.current(newLat, newLng, 'MAP_PIN_SELECTED');
       });
 
       mapInstanceRef.current = map;
       markerRef.current = marker;
+
+      return () => {
+        if (resizeObserver) resizeObserver.disconnect();
+      };
     }
-  }, [mapsLoaded, effectiveLat, effectiveLng, hasCoords, disabled, onLocationSelect, mapType]);
+  }, [mapsLoaded]);
+
+  // Keep mapTypeId synchronized without recreating the map
+  useEffect(() => {
+    if (mapInstanceRef.current) {
+      mapInstanceRef.current.setMapTypeId(mapType);
+    }
+  }, [mapType]);
 
   // 3. Keep Entrance Pin and GPS Dot Synchronized With External State
   useEffect(() => {
@@ -309,12 +287,13 @@ export function ShopInteractiveMap({
           const dragLat = Number(mPos.lat().toFixed(6));
           const dragLng = Number(mPos.lng().toFixed(6));
           isInternalMoveRef.current = true;
-          onLocationSelect(dragLat, dragLng, 'MAP_PIN_SELECTED');
+          onLocationSelectRef.current(dragLat, dragLng, 'MAP_PIN_SELECTED');
         });
         markerRef.current = newMarker;
       } else {
         markerRef.current.setMap(mapInstanceRef.current);
         markerRef.current.setPosition(pos);
+        markerRef.current.setDraggable(!disabled);
       }
 
       mapInstanceRef.current.panTo(pos);
@@ -458,7 +437,7 @@ export function ShopInteractiveMap({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={loadGoogleMapsScript}
+                onClick={handleRetryLoadMap}
                 className="h-8 text-xs bg-white/5 border-white/20 text-white gap-1.5 cursor-pointer hover:bg-white/10"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -515,6 +494,40 @@ export function ShopInteractiveMap({
             <span>{hasCoords ? 'Re-centre' : 'Detect GPS'}</span>
           </Button>
         </div>
+
+        {/* Compact Honest GPS / Pin Status Pill (Bottom-Left, non-obscuring) */}
+        {hasCoords && !authError && !loadError && (
+          <div className="absolute bottom-3 left-3 z-10 pointer-events-none">
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-950/85 border border-white/15 text-[11px] text-white/90 shadow-lg backdrop-blur-md">
+              {accuracyMeters !== null && accuracyMeters !== undefined && accuracyMeters > 0 ? (
+                <>
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      accuracyMeters <= 15
+                        ? 'bg-emerald-400'
+                        : accuracyMeters <= 30
+                        ? 'bg-amber-400'
+                        : 'bg-rose-400'
+                    }`}
+                  />
+                  <span>
+                    Device GPS: ±{Math.round(accuracyMeters)}m
+                    {accuracyMeters > 30 ? ' (adjust pin to entrance)' : ''}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                  <span>
+                    {locationSource === 'ADDRESS_SEARCHED'
+                      ? 'Pin from search (drag to exact entrance)'
+                      : 'Entrance pin placed'}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Empty State Overlay when no location is set */}
         {!hasCoords && !authError && !loadError && (

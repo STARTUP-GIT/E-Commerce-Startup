@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { deliveryApi } from "../api/deliveryApi";
+import { AdminDeliveryRouteModal } from "./AdminDeliveryRouteModal";
 import {
   Card,
   CardHeader,
@@ -148,6 +149,7 @@ export function DeliveryPage() {
   const [jobFilter, setJobFilter] = useState("ALL");
   const [selectedJob, setSelectedJob] = useState<any | null>(null);
   const [showAssignModal, setShowAssignModal] = useState(false);
+  const [showRouteModal, setShowRouteModal] = useState(false);
   const [selectedRiderIdForJob, setSelectedRiderIdForJob] = useState("");
 
   const [showShopModal, setShowShopModal] = useState(false);
@@ -1239,19 +1241,32 @@ export function DeliveryPage() {
                         {j.dropoffOtpHash ? "Hashed" : "—"}
                       </TableCell>
                       <TableCell className="text-right">
-                        {!j.deliveryPartner && j.status !== "DELIVERED" && j.status !== "CANCELLED" && (
+                        <div className="flex items-center justify-end gap-1.5">
                           <Button
                             size="sm"
                             variant="outline"
-                            className="h-7 px-2 text-[10px] text-emerald-400 border-emerald-500/30"
+                            className="h-7 px-2 text-[10px] text-sky-400 border-sky-500/30"
                             onClick={() => {
                               setSelectedJob(j);
-                              setShowAssignModal(true);
+                              setShowRouteModal(true);
                             }}
                           >
-                            Assign Rider
+                            Route
                           </Button>
-                        )}
+                          {!j.deliveryPartner && j.status !== "DELIVERED" && j.status !== "CANCELLED" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[10px] text-emerald-400 border-emerald-500/30"
+                              onClick={() => {
+                                setSelectedJob(j);
+                                setShowAssignModal(true);
+                              }}
+                            >
+                              Assign Rider
+                            </Button>
+                          )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -3246,6 +3261,12 @@ export function DeliveryPage() {
           </div>
         )}
       </Dialog>
+
+      <AdminDeliveryRouteModal
+        job={selectedJob}
+        isOpen={showRouteModal}
+        onClose={() => setShowRouteModal(false)}
+      />
     </div>
   );
 }

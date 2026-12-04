@@ -106,6 +106,40 @@ export const trackDelivery = async (req: Request, res: Response) => {
   }
 };
 
+export const getTrackedDeliveryRoute = async (req: Request, res: Response) => {
+  try {
+    const id = req.params.id as string;
+    if (!id) return res.status(400).json({ message: "Delivery id required" });
+
+    const delivery = await prisma.delivery.findUnique({
+      where: { id },
+      include: { sellerOrder: { include: { order: true } } },
+    });
+
+    if (!delivery) return res.status(404).json({ message: "Delivery not found" });
+
+    const isAuthorized =
+      req.adminId ||
+      (req.customerId && delivery.sellerOrder?.order.customerId === req.customerId) ||
+      (req.sellerId && delivery.sellerOrder?.sellerId === req.sellerId) ||
+      (req.deliveryPartnerId && delivery.deliveryPartnerId === req.deliveryPartnerId);
+
+    if (!isAuthorized) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const { DeliveryDispatchService } = await import("../services/deliveryDispatch.service.js");
+    const route = await DeliveryDispatchService.getDeliveryRouteSummary(id, {
+      recalculate: req.query.recalculate === "true",
+      stage: "AUTO",
+    });
+
+    return res.status(200).json({ success: true, route });
+  } catch (err: any) {
+    return res.status(400).json({ message: err?.message || "Failed to fetch delivery route" });
+  }
+};
+
 export const assignDeliveryPartner = async (req: Request, res: Response) => {
   try {
     const id = req.params.id as string;

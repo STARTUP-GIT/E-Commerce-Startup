@@ -27,6 +27,16 @@ export interface Address {
   isDefault: boolean;
   latitude?: number | null;
   longitude?: number | null;
+  doorNo?: string;
+  buildingName?: string;
+  street?: string;
+  cross?: string;
+  area?: string;
+  landmark?: string;
+  placeId?: string;
+  locationSource?: string;
+  accuracyMeters?: number | null;
+  lastLocationUpdatedAt?: string | null;
 }
 
 export const locationService = {
@@ -98,6 +108,39 @@ export const locationService = {
       return res.data;
     } catch (err: any) {
       console.warn('Coordinates resolution API failed:', err.message);
+      return null;
+    }
+  },
+
+  searchAddresses: async (
+    query: string,
+    options?: { city?: string; sessionToken?: string; lat?: number; lng?: number }
+  ): Promise<any[]> => {
+    try {
+      const res = await axiosInstance.get(API_ROUTES.locations.search, {
+        params: {
+          q: query,
+          city: options?.city,
+          sessionToken: options?.sessionToken,
+          lat: options?.lat,
+          lng: options?.lng,
+        },
+      });
+      return res.data?.results || [];
+    } catch (err: any) {
+      console.warn('Address search API failed:', err.message);
+      return [];
+    }
+  },
+
+  getPlaceDetails: async (placeId: string, sessionToken?: string): Promise<any> => {
+    try {
+      const res = await axiosInstance.get(API_ROUTES.locations.placeDetails, {
+        params: { placeId, sessionToken },
+      });
+      return res.data?.resolvedLocation || null;
+    } catch (err: any) {
+      console.warn('Place details API failed:', err.message);
       return null;
     }
   },

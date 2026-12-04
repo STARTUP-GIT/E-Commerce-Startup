@@ -125,6 +125,10 @@ export const deliveryApi = {
     const response = await axiosInstance.get(`/api/admin/delivery/jobs/${id}`);
     return response.data;
   },
+  getJobRoute: async (id: string) => {
+    const response = await axiosInstance.get(`/api/admin/delivery/jobs/${id}/route`);
+    return response.data;
+  },
   manualAssignRider: async (id: string, riderId: string) => {
     const response = await axiosInstance.post(`/api/admin/delivery/jobs/${id}/assign`, {
       riderId,

@@ -203,8 +203,14 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       }
 
       const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
+        accuracy: Location.Accuracy.High,
       });
+
+      if (position.timestamp && Date.now() - position.timestamp > 60_000) {
+        set({ isDetectingLocation: false });
+        await get().checkLocationServiceability();
+        return;
+      }
 
       const res = await axiosInstance.post('/api/locations/resolve', {
         latitude: position.coords.latitude,

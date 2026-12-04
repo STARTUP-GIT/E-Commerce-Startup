@@ -4,7 +4,8 @@ import jwt from "jsonwebtoken";
 import { prisma } from "../../../config/prisma.js";
 import { getJwtSecret } from "../../../config/token.js";
 import { logger } from "../../../config/logger.js";
-import { GoogleMapsService, haversineDistanceKm } from "./googleMaps.service.js";
+import { GoogleMapsService, haversineDistanceKm, type RouteResult } from "./googleMaps.service.js";
+import { RiderAvailabilityService } from "./riderAvailability.service.js";
 import { DeliverySettingsService } from "./deliverySettings.service.js";
 import { DeliveryLocationService } from "./deliveryLocation.service.js";
 import { Prisma } from "@prisma/client";
@@ -148,6 +149,9 @@ export class DeliveryDispatchService {
         dropoffLng: new Prisma.Decimal(dropoffLng),
         distanceKm: new Prisma.Decimal(route.distanceKm),
         estimatedDurationMins: route.durationMins,
+        routePolyline: route.polyline || null,
+        routeTravelMode: route.travelModeUsed || null,
+        routeComputedAt: new Date(),
         baseChargePaise: financials.baseChargePaise,
         distanceChargePaise: financials.distanceChargePaise,
         additionalChargePaise: financials.additionalChargePaise,
@@ -299,6 +303,9 @@ export class DeliveryDispatchService {
         dropoffLng: new Prisma.Decimal(dropoffLng),
         distanceKm: new Prisma.Decimal(route.distanceKm),
         estimatedDurationMins: route.durationMins,
+        routePolyline: route.polyline || null,
+        routeTravelMode: route.travelModeUsed || null,
+        routeComputedAt: new Date(),
         baseChargePaise: financials.baseChargePaise,
         distanceChargePaise: financials.distanceChargePaise,
         additionalChargePaise: financials.additionalChargePaise,
@@ -420,25 +427,69 @@ export class DeliveryDispatchService {
       eligibleRiders.push(r);
     }
 
-    // Calculate distance to pickup for each eligible rider
-    const rankedRiders = eligibleRiders
-      .map((rider) => {
+    // Pre-filter candidates using generous straight-line bound (1.6x) before calling Routes API Compute Route Matrix
+    const prefilteredRiders = eligibleRiders.filter((rider) => {
+      const rLat = Number(rider.currentLat);
+      const rLng = Number(rider.currentLng);
+      const approxMeters = haversineDistanceKm(
+        { lat: rLat, lng: rLng },
+        { lat: pickupLat, lng: pickupLng }
+      ) * 1000;
+      return approxMeters <= searchRadiusMeters * 1.6;
+    });
+
+    if (prefilteredRiders.length === 0) {
+      return [];
+    }
+
+    // Compute actual road distance & traffic-aware travel time using Google Routes API Compute Route Matrix
+    const origins = prefilteredRiders.map((r) => ({
+      lat: Number(r.currentLat),
+      lng: Number(r.currentLng),
+    }));
+    const matrixEntries = await GoogleMapsService.computeRouteMatrix(
+      origins,
+      [{ lat: pickupLat, lng: pickupLng }],
+      { vehicleType: "TWO_WHEELER" }
+    );
+
+    const matrixByOrigin = new Map<number, { distanceMeters: number; durationSeconds: number; travelModeUsed: string }>();
+    for (const entry of matrixEntries) {
+      if (entry.destinationIndex === 0) {
+        matrixByOrigin.set(entry.originIndex, {
+          distanceMeters: entry.distanceMeters,
+          durationSeconds: entry.durationSeconds,
+          travelModeUsed: entry.travelModeUsed,
+        });
+      }
+    }
+
+    // Rank riders by real road travel time, road distance, and rating
+    const rankedRiders = prefilteredRiders
+      .map((rider, idx) => {
         const rLat = Number(rider.currentLat);
         const rLng = Number(rider.currentLng);
-        const distKm = haversineDistanceKm(
+        const matrix = matrixByOrigin.get(idx);
+        const fallbackDistKm = haversineDistanceKm(
           { lat: rLat, lng: rLng },
           { lat: pickupLat, lng: pickupLng }
         );
-        const distMeters = distKm * 1000;
 
-        // Score: lower distance + higher rating
+        const distMeters = matrix ? matrix.distanceMeters : Math.round(fallbackDistKm * 1000);
+        const distKm = Math.round((distMeters / 1000) * 100) / 100;
+        const durationSeconds = matrix ? matrix.durationSeconds : Math.round((distKm / 25) * 3600);
+        const etaMinutes = Math.max(1, Math.round(durationSeconds / 60));
+
+        // Score: prioritize shorter road travel time & distance, plus rider rating
         const rating = rider.rating || 5.0;
-        const score = 100 - distKm * 5 + rating * 4;
+        const score = 100 - etaMinutes * 2.5 - distKm * 3 + rating * 4;
 
         return {
           rider,
           distanceMeters: Math.round(distMeters),
           distanceKm: distKm,
+          etaMinutes,
+          travelModeUsed: matrix?.travelModeUsed || "FALLBACK",
           score,
         };
       })
@@ -822,5 +873,176 @@ export class DeliveryDispatchService {
     );
 
     return updated;
+  }
+
+  /**
+   * Computes or returns the road-based route, traffic-aware ETA, and snapped rider path
+   * for a delivery job. Never modifies delivery pricing or payout calculations.
+   */
+  static async getDeliveryRouteSummary(
+    deliveryId: string,
+    options?: { recalculate?: boolean; stage?: "AUTO" | "TO_PICKUP" | "TO_DROPOFF" | "FULL" }
+  ) {
+    const delivery = await prisma.delivery.findUnique({
+      where: { id: deliveryId },
+      include: {
+        deliveryPartner: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            vehicleType: true,
+            currentLat: true,
+            currentLng: true,
+            lastLocationUpdatedAt: true,
+            lastLocationAccuracyMeters: true,
+          },
+        },
+      },
+    });
+
+    if (!delivery) {
+      throw new Error("Delivery not found.");
+    }
+
+    const pickupLat = delivery.pickupLat != null ? Number(delivery.pickupLat) : null;
+    const pickupLng = delivery.pickupLng != null ? Number(delivery.pickupLng) : null;
+    const dropoffLat = delivery.dropoffLat != null ? Number(delivery.dropoffLat) : null;
+    const dropoffLng = delivery.dropoffLng != null ? Number(delivery.dropoffLng) : null;
+    const riderLat = delivery.deliveryPartner?.currentLat != null ? Number(delivery.deliveryPartner.currentLat) : null;
+    const riderLng = delivery.deliveryPartner?.currentLng != null ? Number(delivery.deliveryPartner.currentLng) : null;
+
+    const pickupStatuses = new Set([
+      "ASSIGNED",
+      "ACCEPTED",
+      "ARRIVING_AT_PICKUP",
+      "ARRIVED_AT_PICKUP",
+      "PICKUP_PENDING",
+      "PICKUP_VERIFICATION",
+    ]);
+    const isPickupStage = pickupStatuses.has(delivery.status);
+
+    let effectiveOrigin: { lat: number; lng: number } | null = null;
+    let effectiveDestination: { lat: number; lng: number } | null = null;
+    const stage = options?.stage || "AUTO";
+
+    if (
+      stage === "TO_PICKUP" &&
+      riderLat != null &&
+      riderLng != null &&
+      pickupLat != null &&
+      pickupLng != null
+    ) {
+      effectiveOrigin = { lat: riderLat, lng: riderLng };
+      effectiveDestination = { lat: pickupLat, lng: pickupLng };
+    } else if (
+      stage === "TO_DROPOFF" &&
+      riderLat != null &&
+      riderLng != null &&
+      dropoffLat != null &&
+      dropoffLng != null
+    ) {
+      effectiveOrigin = { lat: riderLat, lng: riderLng };
+      effectiveDestination = { lat: dropoffLat, lng: dropoffLng };
+    } else if (stage === "AUTO" && riderLat != null && riderLng != null) {
+      if (isPickupStage && pickupLat != null && pickupLng != null) {
+        effectiveOrigin = { lat: riderLat, lng: riderLng };
+        effectiveDestination = { lat: pickupLat, lng: pickupLng };
+      } else if (!isPickupStage && dropoffLat != null && dropoffLng != null) {
+        effectiveOrigin = { lat: riderLat, lng: riderLng };
+        effectiveDestination = { lat: dropoffLat, lng: dropoffLng };
+      }
+    }
+
+    if (!effectiveOrigin || !effectiveDestination) {
+      if (pickupLat != null && pickupLng != null && dropoffLat != null && dropoffLng != null) {
+        effectiveOrigin = { lat: pickupLat, lng: pickupLng };
+        effectiveDestination = { lat: dropoffLat, lng: dropoffLng };
+      }
+    }
+
+    let routeResult: RouteResult | null = null;
+
+    // Use cached pickup->dropoff polyline if no live rider-origin recalculation is needed
+    const isPickupToDropoff =
+      effectiveOrigin &&
+      effectiveDestination &&
+      pickupLat != null &&
+      pickupLng != null &&
+      dropoffLat != null &&
+      dropoffLng != null &&
+      effectiveOrigin.lat === pickupLat &&
+      effectiveOrigin.lng === pickupLng &&
+      effectiveDestination.lat === dropoffLat &&
+      effectiveDestination.lng === dropoffLng;
+
+    if (!options?.recalculate && isPickupToDropoff && delivery.routePolyline) {
+      routeResult = {
+        distanceKm: Number(delivery.distanceKm || 0),
+        roadDistanceKm: Number(delivery.distanceKm || 0),
+        straightLineDistanceKm: 0,
+        durationMins: delivery.estimatedDurationMins || 15,
+        polyline: delivery.routePolyline,
+        travelModeUsed: (delivery.routeTravelMode as any) || "TWO_WHEELER",
+        source: "GOOGLE_MAPS",
+        providerApi: "ROUTES_API",
+        routeStatus: "OK",
+        navigationUrl: GoogleMapsService.getTurnByTurnUrl(effectiveOrigin!, effectiveDestination!),
+        pickupNavigationUrl: GoogleMapsService.getNavigationUrl({ lat: pickupLat!, lng: pickupLng! }),
+        dropoffNavigationUrl: GoogleMapsService.getNavigationUrl({ lat: dropoffLat!, lng: dropoffLng! }),
+      };
+    } else if (effectiveOrigin && effectiveDestination) {
+      routeResult = await GoogleMapsService.calculateRoute(effectiveOrigin, effectiveDestination, {
+        vehicleType: delivery.deliveryPartner?.vehicleType || "TWO_WHEELER",
+      });
+
+      // Persist pickup->dropoff polyline when absent (without changing pricing/payout)
+      if (isPickupToDropoff && routeResult.polyline && !delivery.routePolyline) {
+        await prisma.delivery.update({
+          where: { id: delivery.id },
+          data: {
+            routePolyline: routeResult.polyline,
+            routeTravelMode: routeResult.travelModeUsed,
+            routeComputedAt: new Date(),
+          },
+        }).catch(() => {});
+      }
+    }
+
+    // Snap recorded rider GPS path to road network where appropriate
+    let snappedRiderPath: Array<{ lat: number; lng: number }> = [];
+    if (delivery.deliveryPartnerId) {
+      const rawBreadcrumbs = await RiderAvailabilityService.getRiderBreadcrumbs(delivery.deliveryPartnerId);
+      if (rawBreadcrumbs.length >= 2) {
+        snappedRiderPath = await GoogleMapsService.snapRiderPathToRoads(rawBreadcrumbs);
+      }
+    }
+
+    return {
+      deliveryId: delivery.id,
+      deliveryNumber: delivery.deliveryNumber,
+      status: delivery.status,
+      stage: isPickupStage ? "TO_PICKUP" : "TO_DROPOFF",
+      pickupLat,
+      pickupLng,
+      dropoffLat,
+      dropoffLng,
+      riderLat,
+      riderLng,
+      riderAccuracyMeters: delivery.deliveryPartner?.lastLocationAccuracyMeters ?? null,
+      riderLastUpdatedAt: delivery.deliveryPartner?.lastLocationUpdatedAt ?? null,
+      distanceKm: routeResult?.distanceKm ?? Number(delivery.distanceKm || 0),
+      durationMins: routeResult?.durationMins ?? delivery.estimatedDurationMins ?? null,
+      staticDurationMins: routeResult?.staticDurationMins ?? null,
+      polyline: routeResult?.polyline ?? delivery.routePolyline ?? null,
+      travelModeUsed: routeResult?.travelModeUsed ?? delivery.routeTravelMode ?? null,
+      source: routeResult?.source ?? (delivery.routePolyline ? "GOOGLE_MAPS" : "FALLBACK_CALCULATION"),
+      routeStatus: routeResult?.routeStatus ?? (effectiveOrigin && effectiveDestination ? "OK" : "UNAVAILABLE"),
+      warningMessage: routeResult?.warningMessage ?? (!effectiveOrigin || !effectiveDestination ? "Pickup or dropoff coordinates are missing." : undefined),
+      navigationUrl: routeResult?.navigationUrl ?? null,
+      pickupNavigationUrl: pickupLat != null && pickupLng != null ? GoogleMapsService.getNavigationUrl({ lat: pickupLat, lng: pickupLng }) : null,
+      dropoffNavigationUrl: dropoffLat != null && dropoffLng != null ? GoogleMapsService.getNavigationUrl({ lat: dropoffLat, lng: dropoffLng }) : null,
+      snappedRiderPath,
+    };
   }
 }

@@ -41,6 +41,29 @@ export interface SellerOrder {
       slug: string;
     };
   };
+  delivery?: {
+    id: string;
+    deliveryNumber?: string;
+    status: string;
+    pickupLat?: number | null;
+    pickupLng?: number | null;
+    dropoffLat?: number | null;
+    dropoffLng?: number | null;
+    distanceKm?: number | null;
+    estimatedDurationMins?: number | null;
+    routePolyline?: string | null;
+    routeTravelMode?: string | null;
+    deliveryPartner?: {
+      id: string;
+      firstName: string;
+      lastName: string;
+      vehicleType?: string;
+      currentLat?: number | null;
+      currentLng?: number | null;
+      lastLocationUpdatedAt?: string | null;
+      lastLocationAccuracyMeters?: number | null;
+    } | null;
+  } | null;
 }
 
 export interface OrderTimelineEvent {

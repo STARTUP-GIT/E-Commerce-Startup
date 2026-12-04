@@ -131,8 +131,14 @@ export function OffersScreen() {
               <RouteMap
                 pickupAddress={offer.delivery.pickupAddress}
                 dropoffAddress={offer.delivery.dropoffAddress}
+                pickupLat={offer.delivery.pickupLatitude}
+                pickupLng={offer.delivery.pickupLongitude}
+                dropoffLat={offer.delivery.dropoffLatitude}
+                dropoffLng={offer.delivery.dropoffLongitude}
                 distanceKm={offer.delivery.distanceKm}
                 durationMins={offer.delivery.durationMins}
+                polyline={offer.delivery.routePolyline}
+                travelModeUsed={offer.delivery.routeTravelMode}
                 toPickup
                 pickupUrl={offer.delivery.pickupNavigationUrl}
                 dropoffUrl={offer.delivery.dropoffNavigationUrl}

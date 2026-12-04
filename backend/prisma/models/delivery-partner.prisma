@@ -33,6 +33,7 @@ model DeliveryPartner {
   currentLat               Decimal?                      @db.Decimal(10, 8)
   currentLng               Decimal?                      @db.Decimal(11, 8)
   lastLocationUpdatedAt    DateTime?
+  lastLocationAccuracyMeters Float?
   lastLoginAt              DateTime?
   rating                   Float                         @default(5.0)
   totalRatings             Int                           @default(0)

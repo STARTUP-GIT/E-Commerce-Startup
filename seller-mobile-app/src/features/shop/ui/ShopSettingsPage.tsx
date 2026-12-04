@@ -112,7 +112,12 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
   const [pickupLat, setPickupLat] = useState('');
   const [pickupLng, setPickupLng] = useState('');
   const [accuracyMeters, setAccuracyMeters] = useState<number | null>(null);
+  const [placeId, setPlaceId] = useState<string | null>(null);
+  const [lastLocationUpdatedAt, setLastLocationUpdatedAt] = useState<string | null>(null);
   const [locationSource, setLocationSource] = useState<string>('MANUALLY_ENTERED');
+  const [searchSessionToken, setSearchSessionToken] = useState<string>(() =>
+    `sel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
   const [hasMissingDoorNo, setHasMissingDoorNo] = useState(false);
   const [gpsWarning, setGpsWarning] = useState<string | null>(null);
 
@@ -152,6 +157,9 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
       if (addr.locationSource) {
         setLocationSource(addr.locationSource);
       }
+      if (addr.placeId) {
+        setPlaceId(addr.placeId);
+      }
       if (!addr.area && addr.addressLine2) {
         setArea(addr.addressLine2);
       }
@@ -169,12 +177,17 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
         return;
       }
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest });
+      if (pos.timestamp && Date.now() - pos.timestamp > 30_000) {
+        showToast('Stale GPS fix (>30s). Retry outdoors or search your address.', 'error');
+        return;
+      }
       const lat = parseFloat(pos.coords.latitude.toFixed(6));
       const lng = parseFloat(pos.coords.longitude.toFixed(6));
-      const acc = pos.coords.accuracy ? Math.round(pos.coords.accuracy) : null;
+      const acc = typeof pos.coords.accuracy === 'number' && pos.coords.accuracy >= 0 ? Math.round(pos.coords.accuracy) : null;
       setPickupLat(String(lat));
       setPickupLng(String(lng));
       setAccuracyMeters(acc);
+      setLastLocationUpdatedAt(new Date(pos.timestamp || Date.now()).toISOString());
 
       if (acc && acc > 30) {
         setLocationSource('GPS_APPROXIMATE');
@@ -198,20 +211,20 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
         if (reqId !== mobileGeocodeReqId.current) return;
         const loc = res.data?.resolvedLocation;
         if (loc) {
-          // Preserve manual doorNo and buildingName
-          if (loc.doorNo) setDoorNo(loc.doorNo);
-          if (loc.buildingName) setBuildingName(loc.buildingName);
-          if (loc.street) setStreet(loc.street);
-          if (loc.cross) setCross(loc.cross);
-          if (loc.area) setArea(loc.area);
-          else if (loc.addressLine2) setArea(loc.addressLine2);
-          if (loc.landmark) setLandmark(loc.landmark);
-          if (loc.city || loc.district) {
+          if (loc.placeId) setPlaceId(loc.placeId);
+          // Preserve manual seller edits if already populated
+          if (!doorNo.trim() && loc.doorNo) setDoorNo(loc.doorNo);
+          if (!buildingName.trim() && loc.buildingName) setBuildingName(loc.buildingName);
+          if (!street.trim() && loc.street) setStreet(loc.street);
+          if (!cross.trim() && loc.cross) setCross(loc.cross);
+          if (!area.trim() && (loc.area || loc.addressLine2)) setArea(loc.area || loc.addressLine2);
+          if (!landmark.trim() && loc.landmark) setLandmark(loc.landmark);
+          if (!pickupCity.trim() && (loc.city || loc.district)) {
             setPickupCity(loc.city || loc.district);
             setPickupDistrict(loc.district || loc.city);
           }
-          if (loc.state) setPickupState(loc.state);
-          if (loc.postalCode) setPickupPostal(loc.postalCode);
+          if (!pickupState.trim() && loc.state) setPickupState(loc.state);
+          if (!pickupPostal.trim() && loc.postalCode) setPickupPostal(loc.postalCode);
 
           if (loc.hasMissingDoorNo || (!loc.doorNo && !doorNo)) {
             setHasMissingDoorNo(true);
@@ -244,7 +257,11 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
     }
     setIsSearching(true);
     try {
-      const results = await shopApi.searchAddresses(searchQuery.trim(), pickupCity || undefined);
+      const results = await shopApi.searchAddresses(
+        searchQuery.trim(),
+        pickupCity || undefined,
+        searchSessionToken
+      );
       setSearchResults(results || []);
       if (!results || results.length === 0) {
         showToast('No matching locations found. Try different keywords.', 'info');
@@ -256,26 +273,38 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
     }
   };
 
-  const handleSelectSearchResult = (result: any) => {
-    if (result.doorNo) setDoorNo(result.doorNo);
-    if (result.buildingName) setBuildingName(result.buildingName);
-    if (result.street) setStreet(result.street);
-    if (result.cross) setCross(result.cross);
-    if (result.area) setArea(result.area);
-    if (result.landmark) setLandmark(result.landmark);
-    if (result.city) setPickupCity(result.city);
-    if (result.district) setPickupDistrict(result.district);
-    if (result.state) setPickupState(result.state);
-    if (result.postalCode) setPickupPostal(result.postalCode);
-    if (result.latitude) setPickupLat(String(result.latitude));
-    if (result.longitude) setPickupLng(String(result.longitude));
+  const handleSelectSearchResult = async (result: any) => {
+    let resolved = result;
+    if (result.placeId && (result.latitude == null || result.longitude == null)) {
+      try {
+        const fetched = await shopApi.getPlaceDetails(result.placeId, searchSessionToken);
+        if (fetched) resolved = fetched;
+      } catch {
+        // fallback to prediction text if details lookup fails
+      }
+    }
+    if (resolved.placeId) setPlaceId(resolved.placeId);
+    if (!doorNo.trim() && resolved.doorNo) setDoorNo(resolved.doorNo);
+    if (!buildingName.trim() && resolved.buildingName) setBuildingName(resolved.buildingName);
+    if (!street.trim() && resolved.street) setStreet(resolved.street);
+    if (!cross.trim() && resolved.cross) setCross(resolved.cross);
+    if (!area.trim() && resolved.area) setArea(resolved.area);
+    if (!landmark.trim() && resolved.landmark) setLandmark(resolved.landmark);
+    if (resolved.city) setPickupCity(resolved.city);
+    if (resolved.district) setPickupDistrict(resolved.district);
+    if (resolved.state) setPickupState(resolved.state);
+    if (resolved.postalCode) setPickupPostal(resolved.postalCode);
+    if (typeof resolved.latitude === 'number') setPickupLat(String(resolved.latitude));
+    if (typeof resolved.longitude === 'number') setPickupLng(String(resolved.longitude));
     setLocationSource('ADDRESS_SEARCHED');
-    setAccuracyMeters(result.accuracyMeters || 15);
+    setAccuracyMeters(typeof resolved.accuracyMeters === 'number' ? resolved.accuracyMeters : null);
+    setLastLocationUpdatedAt(new Date().toISOString());
     setSearchModalOpen(false);
     setSearchQuery('');
     setSearchResults([]);
+    setSearchSessionToken(`sel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
-    if (result.hasMissingDoorNo || !result.doorNo) {
+    if (resolved.hasMissingDoorNo || (!resolved.doorNo && !doorNo.trim())) {
       setHasMissingDoorNo(true);
       showToast('Location selected. Please add your Door / Shop number.', 'info');
     } else {
@@ -295,21 +324,22 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
       if (reqId !== mobileGeocodeReqId.current) return;
       const loc = res.data?.resolvedLocation;
       if (loc) {
-        // Crucial: preserve manual doorNo and buildingName
-        if (loc.doorNo) setDoorNo(loc.doorNo);
-        if (loc.buildingName) setBuildingName(loc.buildingName);
-        if (loc.street) setStreet(loc.street);
-        if (loc.cross) setCross(loc.cross);
-        if (loc.area) setArea(loc.area);
-        else if (loc.addressLine2) setArea(loc.addressLine2);
-        if (loc.landmark) setLandmark(loc.landmark);
-        if (loc.city || loc.district) {
+        if (loc.placeId) setPlaceId(loc.placeId);
+        // Preserve seller-entered values unless empty
+        if (!doorNo.trim() && loc.doorNo) setDoorNo(loc.doorNo);
+        if (!buildingName.trim() && loc.buildingName) setBuildingName(loc.buildingName);
+        if (!street.trim() && loc.street) setStreet(loc.street);
+        if (!cross.trim() && loc.cross) setCross(loc.cross);
+        if (!area.trim() && (loc.area || loc.addressLine2)) setArea(loc.area || loc.addressLine2);
+        if (!landmark.trim() && loc.landmark) setLandmark(loc.landmark);
+        if (!pickupCity.trim() && (loc.city || loc.district)) {
           setPickupCity(loc.city || loc.district);
           setPickupDistrict(loc.district || loc.city);
         }
-        if (loc.state) setPickupState(loc.state);
-        if (loc.postalCode) setPickupPostal(loc.postalCode);
+        if (!pickupState.trim() && loc.state) setPickupState(loc.state);
+        if (!pickupPostal.trim() && loc.postalCode) setPickupPostal(loc.postalCode);
       }
+      setLastLocationUpdatedAt(new Date().toISOString());
     } catch {
       // silently keep coordinates on network error
     }
@@ -405,8 +435,10 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
         country: 'India',
         latitude: pickupLat ? parseFloat(pickupLat) : undefined,
         longitude: pickupLng ? parseFloat(pickupLng) : undefined,
+        placeId: placeId ?? undefined,
         locationSource,
         accuracyMeters: accuracyMeters ?? undefined,
+        lastLocationUpdatedAt: lastLocationUpdatedAt ?? undefined,
       });
       setHasMissingDoorNo(false);
       showToast('Store pickup location and coordinates updated successfully', 'success');

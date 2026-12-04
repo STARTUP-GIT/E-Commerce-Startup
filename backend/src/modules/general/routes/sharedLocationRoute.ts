@@ -2,6 +2,7 @@ import express from "express";
 import {
     resolveLocation,
     searchLocations,
+    getPlaceDetails,
     checkServiceability,
     getAvailableCities,
     submitLocationRequest,
@@ -16,6 +17,7 @@ const router = express.Router();
 // Location detection, search and resolution
 router.post("/resolve", resolveLocation);
 router.get("/search", publicReadLimiter, searchLocations);
+router.get("/place-details", publicReadLimiter, getPlaceDetails);
 
 // Serviceability checks
 router.post("/check-serviceability", checkServiceability);

@@ -26,7 +26,7 @@
     "start:admin": "node dist/admin.server.js",
     "start:delivery": "node dist/delivery.server.js",
     "start:payment": "node dist/payment.server.js",
-    "test": "node ./tests/runTests.cjs && node ./tests/logger.test.cjs && node ./tests/productionAudit.test.cjs && node ./tests/adminDeleteFunctionality.test.cjs && node ./tests/adminGlobalSearchAndLocationFilter.test.cjs && node ./tests/adminManagementAndOAuth.test.cjs && node ./tests/adminRateLimiting.test.cjs && node ./tests/adminSessionDeduplicationAndPreservation.test.cjs && node ./tests/deliveryPlatformE2E.test.cjs && node ./tests/rapidoLocationDetection.test.cjs && node ./tests/redisAndWebSocketCrossProcess.test.cjs && node ./tests/sellerVerificationDeduplication.test.cjs",
+    "test": "node ./tests/runTests.cjs && node ./tests/logger.test.cjs && node ./tests/productionAudit.test.cjs && node ./tests/adminDeleteFunctionality.test.cjs && node ./tests/adminGlobalSearchAndLocationFilter.test.cjs && node ./tests/adminManagementAndOAuth.test.cjs && node ./tests/adminRateLimiting.test.cjs && node ./tests/adminSessionDeduplicationAndPreservation.test.cjs && node ./tests/deliveryPlatformE2E.test.cjs && node ./tests/rapidoLocationDetection.test.cjs && node ./tests/redisAndWebSocketCrossProcess.test.cjs && node ./tests/sellerVerificationDeduplication.test.cjs && node ./tests/googleMapsPlatformAudit.test.cjs",
     "test:db": "node ./tests/deliveryBrandingSync.test.cjs && node ./tests/deliveryLocationSystem.test.cjs && node ./tests/indianGstSystem.test.cjs && node ./tests/locationAvailabilityAndSync.test.cjs && node ./tests/locationCatalogueAndResolution.test.cjs",
     "test:redis": "node ./tests/redisAndWebSocketCrossProcess.test.cjs"
   },

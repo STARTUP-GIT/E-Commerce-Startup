@@ -184,6 +184,7 @@ export function ShopSetupPage() {
         landmark: pickupAddress?.landmark?.trim(),
         locationSource: pickupAddress?.locationSource,
         accuracyMeters: pickupAddress?.accuracyMeters,
+        placeId: pickupAddress?.placeId,
         formattedAddress: pickupAddress?.formattedAddress,
         contactName: `${user?.firstName} ${user?.lastName ?? ''}`.trim(),
         type: 'STORE',
