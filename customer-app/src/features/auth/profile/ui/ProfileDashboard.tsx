@@ -58,15 +58,19 @@ export function ProfileDashboard() {
     street?: string;
     cross?: string;
     area?: string;
+    sublocality?: string;
     landmark?: string;
     locationSource?: string;
     accuracyMeters?: number | null;
     lastLocationUpdatedAt?: string;
   }>({});
   const [pendingPinResolution, setPendingPinResolution] = useState<CustomerResolvedLocation | null>(null);
+  const [showAddressConfirmStep, setShowAddressConfirmStep] = useState(false);
+  const [pendingValidatedData, setPendingValidatedData] = useState<AddAddressInput | null>(null);
+  const [streetMissingWarning, setStreetMissingWarning] = useState(false);
   const [addressSaveError, setAddressSaveError] = useState<string | null>(null);
   const previousStateRef = React.useRef<string>('');
-  const pendingResolvedCityRef = React.useRef<string | null>(null);
+  const pendingResolvedDistrictRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -135,6 +139,15 @@ export function ProfileDashboard() {
       country: 'India',
       state: '',
       city: '',
+      district: '',
+      doorNo: '',
+      buildingName: '',
+      street: '',
+      cross: '',
+      area: '',
+      sublocality: '',
+      landmark: '',
+      formattedAddress: '',
     },
   });
 
@@ -154,21 +167,21 @@ export function ProfileDashboard() {
     (st: any) => st.name.toLowerCase() === (selectedState || '').toLowerCase()
   );
 
-  const selectedDistrict = watchAddress('city');
+  const selectedDistrict = watchAddress('district');
   const selectedDistrictObj = (districtsData?.allDistricts ?? []).find(
     (d: any) => d.name.toLowerCase() === (selectedDistrict || '').toLowerCase()
   );
 
-  // Reset district selection only when user switches to a different state (and never wipe resolved/edited city)
+  // Reset district selection only when user switches to a different state (and never wipe resolved/edited district)
   React.useEffect(() => {
-    if (pendingResolvedCityRef.current) {
-      setValueAddress('city', pendingResolvedCityRef.current, { shouldValidate: true });
-      pendingResolvedCityRef.current = null;
+    if (pendingResolvedDistrictRef.current) {
+      setValueAddress('district', pendingResolvedDistrictRef.current, { shouldValidate: true });
+      pendingResolvedDistrictRef.current = null;
       previousStateRef.current = selectedState || '';
       return;
     }
     if (previousStateRef.current && previousStateRef.current.toLowerCase() !== (selectedState || '').toLowerCase()) {
-      setValueAddress('city', '');
+      setValueAddress('district', '');
     }
     previousStateRef.current = selectedState || '';
   }, [selectedState, setValueAddress]);
@@ -189,7 +202,7 @@ export function ProfileDashboard() {
     if (selectedDistrict && selectedDistrictObj) {
       if (!selectedDistrictObj.isEnabled) {
         setComingSoon(true, selectedState, selectedDistrictObj.name, () => {
-          setValueAddress('city', '');
+          setValueAddress('district', '');
         });
       }
     }
@@ -221,12 +234,24 @@ export function ProfileDashboard() {
   const handleOpenAddAddress = () => {
     setEditingAddress(null);
     setAddressSaveError(null);
+    setShowAddressConfirmStep(false);
+    setPendingValidatedData(null);
+    setStreetMissingWarning(false);
     resetAddressForm({
       fullName: `${profile?.firstName || ''} ${profile?.lastName || ''}`.trim(),
       phone: profile?.phone || '',
       addressLine1: '',
       addressLine2: '',
+      doorNo: '',
+      buildingName: '',
+      street: '',
+      cross: '',
+      area: '',
+      sublocality: '',
+      landmark: '',
+      formattedAddress: '',
       state: '',
+      district: '',
       city: '',
       postalCode: '',
       country: 'India',
@@ -244,15 +269,27 @@ export function ProfileDashboard() {
   const handleOpenEditAddress = (addr: Address) => {
     setEditingAddress(addr);
     setAddressSaveError(null);
+    setShowAddressConfirmStep(false);
+    setPendingValidatedData(null);
+    setStreetMissingWarning(false);
     previousStateRef.current = addr.state || '';
-    pendingResolvedCityRef.current = addr.district || addr.city || null;
+    pendingResolvedDistrictRef.current = addr.district || null;
     resetAddressForm({
       fullName: addr.fullName,
       phone: addr.phone,
       addressLine1: addr.addressLine1,
       addressLine2: addr.addressLine2 || '',
+      doorNo: addr.doorNo || '',
+      buildingName: addr.buildingName || '',
+      street: addr.street || '',
+      cross: addr.cross || '',
+      area: addr.area || '',
+      sublocality: addr.sublocality || '',
+      landmark: addr.landmark || '',
+      formattedAddress: addr.formattedAddress || '',
       state: addr.state,
-      city: addr.district || addr.city,
+      district: addr.district || '',
+      city: addr.city || '',
       postalCode: addr.postalCode,
       country: addr.country || 'India',
       type: (addr.type as any) || 'HOME',
@@ -271,6 +308,7 @@ export function ProfileDashboard() {
       street: addr.street,
       cross: addr.cross,
       area: addr.area,
+      sublocality: addr.sublocality,
       landmark: addr.landmark,
       locationSource: addr.locationSource,
       accuracyMeters: addr.accuracyMeters ?? null,
@@ -280,10 +318,9 @@ export function ProfileDashboard() {
     setShowAddressForm(true);
   };
 
-  const onSubmitAddress = async (data: AddAddressInput) => {
+  const handleReviewBeforeSave = (data: AddAddressInput) => {
     setAddressSaveError(null);
 
-    // Coordinate validation
     if (coordinates.latitude !== null || coordinates.longitude !== null) {
       if (coordinates.latitude === null || coordinates.longitude === null) {
         appToast.error('Please enter valid latitude and longitude values.');
@@ -304,21 +341,41 @@ export function ProfileDashboard() {
       }
     }
 
+    setPendingValidatedData(data);
+    setShowAddressConfirmStep(true);
+  };
+
+  const confirmAndSaveAddress = async () => {
+    const data = pendingValidatedData;
+    if (!data) return;
+    setAddressSaveError(null);
+
     try {
+      const composedLine1 =
+        data.addressLine1?.trim() ||
+        [data.doorNo, data.buildingName, data.street].filter((v) => v && v.trim()).join(', ');
+      const composedLine2 =
+        data.addressLine2?.trim() ||
+        [data.cross, data.sublocality, data.area, data.landmark ? `Near ${data.landmark}` : '']
+          .filter((v) => v && v.trim())
+          .join(', ');
+
       const payload = {
         ...data,
-        city: data.city || '',
-        district: data.city,
+        addressLine1: composedLine1,
+        addressLine2: composedLine2 || undefined,
+        city: data.city?.trim() || data.district?.trim() || '',
+        district: data.district?.trim() || undefined,
         latitude: coordinates.latitude,
         longitude: coordinates.longitude,
         placeId: locationMeta.placeId || undefined,
-        formattedAddress: locationMeta.formattedAddress || undefined,
-        doorNo: locationMeta.doorNo || undefined,
-        buildingName: locationMeta.buildingName || undefined,
-        street: locationMeta.street || undefined,
-        cross: locationMeta.cross || undefined,
-        area: locationMeta.area || undefined,
-        landmark: locationMeta.landmark || undefined,
+        formattedAddress: data.formattedAddress?.trim() || locationMeta.formattedAddress || undefined,
+        doorNo: data.doorNo?.trim() || undefined,
+        buildingName: data.buildingName?.trim() || undefined,
+        street: data.street?.trim() || undefined,
+        cross: data.cross?.trim() || undefined,
+        area: data.area?.trim() || undefined,
+        landmark: data.landmark?.trim() || undefined,
         locationSource:
           locationMeta.locationSource ||
           (coordinates.latitude !== null && coordinates.longitude !== null ? 'MAP_PIN_SELECTED' : 'MANUALLY_ENTERED'),
@@ -329,6 +386,8 @@ export function ProfileDashboard() {
       if (editingAddress) {
         await updateAddress({ id: editingAddress.id, payload });
         setShowAddressForm(false);
+        setShowAddressConfirmStep(false);
+        setPendingValidatedData(null);
         setEditingAddress(null);
         if (coordinates.latitude !== null && coordinates.longitude !== null) {
           appToast.success('Location coordinates saved.');
@@ -337,6 +396,8 @@ export function ProfileDashboard() {
       } else {
         const res = await createAddress(payload);
         setShowAddressForm(false);
+        setShowAddressConfirmStep(false);
+        setPendingValidatedData(null);
         if (res?.address) {
           setLocation(res.address.id, res.address.state, res.address.city || res.address.district || '');
         }
@@ -602,46 +663,56 @@ export function ProfileDashboard() {
                           street: loc.street,
                           cross: loc.cross,
                           area: loc.area,
+                          sublocality: loc.sublocality,
                           landmark: loc.landmark,
                           locationSource: loc.locationSource,
                           accuracyMeters: loc.accuracyMeters ?? null,
                           lastLocationUpdatedAt: loc.lastLocationUpdatedAt,
                         });
+                        setStreetMissingWarning(!loc.street);
 
                         const currentVals = getAddressValues();
-                        const force = Boolean(loc.forceReplace) || (!editingAddress && !addressDirtyFields.addressLine1 && !addressDirtyFields.addressLine2 && !addressDirtyFields.postalCode);
+                        const force = Boolean(loc.forceReplace);
                         let preservedManual = false;
 
-                        if (loc.addressLine1) {
-                          if (force || (!addressDirtyFields.addressLine1 && !currentVals.addressLine1?.trim())) {
-                            setValueAddress('addressLine1', loc.addressLine1, { shouldValidate: true });
-                          } else if (currentVals.addressLine1?.trim() && currentVals.addressLine1.trim() !== loc.addressLine1) {
+                        const syncField = (
+                          field: keyof AddAddressInput,
+                          nextVal?: string,
+                          alsoCheckDirty = true
+                        ) => {
+                          if (!nextVal) return;
+                          const isDirty = alsoCheckDirty && Boolean((addressDirtyFields as any)[field]);
+                          const existing = String((currentVals as any)[field] || '').trim();
+                          if (force || (!isDirty && !existing)) {
+                            setValueAddress(field, nextVal as any, { shouldValidate: true });
+                          } else if (existing && existing !== nextVal) {
                             preservedManual = true;
                           }
-                        }
-                        if (loc.addressLine2) {
-                          if (force || (!addressDirtyFields.addressLine2 && !currentVals.addressLine2?.trim())) {
-                            setValueAddress('addressLine2', loc.addressLine2, { shouldValidate: true });
-                          } else if (currentVals.addressLine2?.trim() && currentVals.addressLine2.trim() !== loc.addressLine2) {
-                            preservedManual = true;
-                          }
-                        }
+                        };
+
+                        syncField('doorNo', loc.doorNo);
+                        syncField('buildingName', loc.buildingName);
+                        syncField('street', loc.street);
+                        syncField('cross', loc.cross);
+                        syncField('area', loc.area);
+                        syncField('sublocality', loc.sublocality);
+                        syncField('landmark', loc.landmark);
+                        syncField('formattedAddress', loc.formattedAddress);
+                        syncField('addressLine1', loc.addressLine1);
+                        syncField('addressLine2', loc.addressLine2);
+                        syncField('country', loc.country);
+                        syncField('postalCode', loc.postalCode);
+
                         if (loc.state && (force || !currentVals.state?.trim())) {
-                          if (loc.city || loc.district) {
-                            pendingResolvedCityRef.current = loc.district || loc.city || null;
+                          if (loc.district) {
+                            pendingResolvedDistrictRef.current = loc.district;
                           }
                           setValueAddress('state', loc.state, { shouldValidate: true });
                         }
-                        if ((loc.city || loc.district) && (force || !currentVals.city?.trim())) {
-                          setValueAddress('city', loc.district || loc.city || '', { shouldValidate: true });
+                        if (loc.district && (force || !currentVals.district?.trim())) {
+                          setValueAddress('district', loc.district, { shouldValidate: true });
                         }
-                        if (loc.postalCode) {
-                          if (force || (!addressDirtyFields.postalCode && !currentVals.postalCode?.trim())) {
-                            setValueAddress('postalCode', loc.postalCode, { shouldValidate: true });
-                          } else if (currentVals.postalCode?.trim() && currentVals.postalCode.trim() !== loc.postalCode) {
-                            preservedManual = true;
-                          }
-                        }
+                        syncField('city', loc.city);
 
                         if (preservedManual && !loc.forceReplace) {
                           setPendingPinResolution(loc);
@@ -652,6 +723,12 @@ export function ProfileDashboard() {
                       helperText="Search your address, use GPS, or drag the pin to your exact building entrance."
                     />
 
+                    {streetMissingWarning && (
+                      <div className="p-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 text-xs text-amber-200">
+                        Google could not identify an exact street/road name at this pin. Please enter your Street / Road name manually below.
+                      </div>
+                    )}
+
                     {pendingPinResolution && (
                       <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-blue-500/25 bg-blue-500/10 text-xs text-blue-200">
                         <span>Your manually entered address fields were preserved after moving the pin.</span>
@@ -659,14 +736,28 @@ export function ProfileDashboard() {
                           <button
                             type="button"
                             onClick={() => {
+                              if (pendingPinResolution.doorNo !== undefined) setValueAddress('doorNo', pendingPinResolution.doorNo || '');
+                              if (pendingPinResolution.buildingName !== undefined) setValueAddress('buildingName', pendingPinResolution.buildingName || '');
+                              if (pendingPinResolution.street !== undefined) setValueAddress('street', pendingPinResolution.street || '');
+                              if (pendingPinResolution.cross !== undefined) setValueAddress('cross', pendingPinResolution.cross || '');
+                              if (pendingPinResolution.area !== undefined) setValueAddress('area', pendingPinResolution.area || '');
+                              if (pendingPinResolution.sublocality !== undefined) setValueAddress('sublocality', pendingPinResolution.sublocality || '');
+                              if (pendingPinResolution.landmark !== undefined) setValueAddress('landmark', pendingPinResolution.landmark || '');
+                              if (pendingPinResolution.formattedAddress !== undefined) setValueAddress('formattedAddress', pendingPinResolution.formattedAddress || '');
                               if (pendingPinResolution.addressLine1) setValueAddress('addressLine1', pendingPinResolution.addressLine1, { shouldValidate: true });
                               if (pendingPinResolution.addressLine2) setValueAddress('addressLine2', pendingPinResolution.addressLine2, { shouldValidate: true });
                               if (pendingPinResolution.state) {
-                                pendingResolvedCityRef.current = pendingPinResolution.district || pendingPinResolution.city || null;
+                                pendingResolvedDistrictRef.current = pendingPinResolution.district || null;
                                 setValueAddress('state', pendingPinResolution.state, { shouldValidate: true });
                               }
-                              if (pendingPinResolution.city || pendingPinResolution.district) {
-                                setValueAddress('city', pendingPinResolution.district || pendingPinResolution.city || '', { shouldValidate: true });
+                              if (pendingPinResolution.district) {
+                                setValueAddress('district', pendingPinResolution.district, { shouldValidate: true });
+                              }
+                              if (pendingPinResolution.city) {
+                                setValueAddress('city', pendingPinResolution.city, { shouldValidate: true });
+                              }
+                              if (pendingPinResolution.country) {
+                                setValueAddress('country', pendingPinResolution.country, { shouldValidate: true });
                               }
                               if (pendingPinResolution.postalCode) setValueAddress('postalCode', pendingPinResolution.postalCode, { shouldValidate: true });
                               setPendingPinResolution(null);
@@ -686,7 +777,7 @@ export function ProfileDashboard() {
                       </div>
                     )}
 
-                    <form onSubmit={handleSubmitAddress(onSubmitAddress)} className="space-y-4">
+                    <form onSubmit={handleSubmitAddress(handleReviewBeforeSave)} className="space-y-4">
                       <div className="grid md:grid-cols-2 gap-4">
                         <div className="space-y-2">
                           <label className="text-xs font-semibold text-muted-foreground uppercase">Recipient Full Name *</label>
@@ -700,6 +791,45 @@ export function ProfileDashboard() {
                         </div>
                       </div>
 
+                      {/* Structured Address Components */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-semibold text-muted-foreground uppercase">House / Door / Flat No.</label>
+                          <Input {...registerAddress('doorNo')} placeholder="e.g. #42, Flat 301" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-semibold text-muted-foreground uppercase">Building / Apartment / Complex</label>
+                          <Input {...registerAddress('buildingName')} placeholder="e.g. Brigade Apartments" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-semibold text-muted-foreground uppercase">Street / Road Name</label>
+                          <Input {...registerAddress('street')} placeholder="Enter street or main road name" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-semibold text-muted-foreground uppercase">Cross Road</label>
+                          <Input {...registerAddress('cross')} placeholder="e.g. 4th Cross" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-semibold text-muted-foreground uppercase">Area / Locality</label>
+                          <Input {...registerAddress('area')} placeholder="e.g. Vivekananda Nagar" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-semibold text-muted-foreground uppercase">Sub-locality</label>
+                          <Input {...registerAddress('sublocality')} placeholder="e.g. Block B / Stage 2" />
+                        </div>
+                      </div>
+
+                      <div className="grid md:grid-cols-2 gap-4">
+                        <div className="space-y-2">
+                          <label className="text-xs font-semibold text-muted-foreground uppercase">Landmark</label>
+                          <Input {...registerAddress('landmark')} placeholder="Near temple, school, junction..." />
+                        </div>
+                        <div className="space-y-2">
+                          <label className="text-xs font-semibold text-muted-foreground uppercase">City / Town</label>
+                          <Input {...registerAddress('city')} placeholder="e.g. Mysuru" />
+                        </div>
+                      </div>
+
                       <div className="space-y-2">
                         <label className="text-xs font-semibold text-muted-foreground uppercase">Address Line 1 *</label>
                         <Input error={!!addressErrors.addressLine1} {...registerAddress('addressLine1')} placeholder="Flat, House no., Building, Apartment, Street" />
@@ -708,7 +838,12 @@ export function ProfileDashboard() {
 
                       <div className="space-y-2">
                         <label className="text-xs font-semibold text-muted-foreground uppercase">Address Line 2 (Optional)</label>
-                        <Input {...registerAddress('addressLine2')} placeholder="Floor, Landmark, Near metro station" />
+                        <Input {...registerAddress('addressLine2')} placeholder="Floor, Cross, Area, Landmark" />
+                      </div>
+
+                      <div className="space-y-2">
+                        <label className="text-xs font-semibold text-muted-foreground uppercase">Formatted Address (Editable)</label>
+                        <Input {...registerAddress('formattedAddress')} placeholder="Full formatted address returned by Google or edited manually" />
                       </div>
 
                       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -737,7 +872,7 @@ export function ProfileDashboard() {
                           )}
                         </div>
 
-                        {/* District (City) selection */}
+                        {/* Operational District selection */}
                         <div className="space-y-2">
                           <label className="text-xs font-semibold text-muted-foreground uppercase">
                             District {districtRequired ? '*' : '(Optional)'}
@@ -745,26 +880,14 @@ export function ProfileDashboard() {
                           {isLoadingDistricts ? (
                             <Skeleton className="h-10 w-full rounded-xl" />
                           ) : !selectedState ? (
-                            <select
-                              className="flex h-10 w-full rounded-xl px-3 py-2 text-sm outline-none bg-zinc-900 border border-white/10 text-white/40 disabled:cursor-not-allowed"
-                              disabled
-                            >
-                              <option>Select State first</option>
-                            </select>
+                            <Input {...registerAddress('district')} placeholder="Select state or enter district" />
                           ) : (districtsData?.allDistricts ?? []).length === 0 ? (
-                            <select
-                              {...registerAddress('city')}
-                              className={`flex h-10 w-full rounded-xl px-3 py-2 text-sm outline-none bg-zinc-900 border border-white/10 text-white focus:border-purple-500/50 ${
-                                addressErrors.city ? 'border-red-500/50 focus:border-red-500/60' : ''
-                              }`}
-                            >
-                              <option value="">{districtRequired ? 'No operational districts' : 'None available (Optional)'}</option>
-                            </select>
+                            <Input {...registerAddress('district')} placeholder="District" />
                           ) : (
                             <select
-                              {...registerAddress('city')}
+                              {...registerAddress('district')}
                               className={`flex h-10 w-full rounded-xl px-3 py-2 text-sm outline-none bg-zinc-900 border border-white/10 text-white focus:border-purple-500/50 disabled:cursor-not-allowed disabled:opacity-50 ${
-                                addressErrors.city ? 'border-red-500/50 focus:border-red-500/60' : ''
+                                addressErrors.district ? 'border-red-500/50 focus:border-red-500/60' : ''
                               }`}
                             >
                               <option value="" className="bg-zinc-950 text-white/50">
@@ -777,14 +900,14 @@ export function ProfileDashboard() {
                               ))}
                             </select>
                           )}
-                          {addressErrors.city && (
-                            <p className="text-[10px] text-red-400 mt-0.5">{addressErrors.city.message}</p>
+                          {addressErrors.district && (
+                            <p className="text-[10px] text-red-400 mt-0.5">{addressErrors.district.message}</p>
                           )}
                         </div>
 
                         {/* Postal Code */}
                         <div className="space-y-2">
-                          <label className="text-xs font-semibold text-muted-foreground uppercase">Postal Code *</label>
+                          <label className="text-xs font-semibold text-muted-foreground uppercase">Postal PIN Code *</label>
                           <Input error={!!addressErrors.postalCode} {...registerAddress('postalCode')} placeholder="e.g. 560001" />
                           {addressErrors.postalCode && (
                             <p className="text-[10px] text-red-400 mt-0.5">{addressErrors.postalCode.message}</p>
@@ -793,9 +916,8 @@ export function ProfileDashboard() {
 
                         {/* Country */}
                         <div className="space-y-2">
-                          <label className="text-xs font-semibold text-muted-foreground uppercase">Country</label>
-                          <Input value="India" disabled readOnly className="opacity-70 bg-zinc-900" />
-                          <input type="hidden" value="India" {...registerAddress('country')} />
+                          <label className="text-xs font-semibold text-muted-foreground uppercase">Country *</label>
+                          <Input error={!!addressErrors.country} {...registerAddress('country')} placeholder="India" />
                         </div>
                       </div>
 
@@ -826,25 +948,69 @@ export function ProfileDashboard() {
                         </label>
                       </div>
 
+                      {showAddressConfirmStep && pendingValidatedData && (
+                        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-2.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-emerald-300 uppercase tracking-wide flex items-center gap-1.5">
+                              <CheckCircle2 className="h-4 w-4" />
+                              Confirm Selected Map Pin &amp; Address
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowAddressConfirmStep(false)}
+                              className="text-white/60 hover:text-white underline cursor-pointer"
+                            >
+                              Edit details
+                            </button>
+                          </div>
+                          <div className="grid sm:grid-cols-2 gap-1.5 text-white/85">
+                            <div><span className="text-white/50">Coordinates:</span> {coordinates.latitude != null && coordinates.longitude != null ? `${coordinates.latitude}, ${coordinates.longitude}` : 'Not pinned'}</div>
+                            <div><span className="text-white/50">Door / Building:</span> {[pendingValidatedData.doorNo, pendingValidatedData.buildingName].filter(Boolean).join(', ') || '—'}</div>
+                            <div><span className="text-white/50">Street / Cross:</span> {[pendingValidatedData.street, pendingValidatedData.cross].filter(Boolean).join(', ') || '—'}</div>
+                            <div><span className="text-white/50">Area / Sublocality:</span> {[pendingValidatedData.area, pendingValidatedData.sublocality].filter(Boolean).join(', ') || '—'}</div>
+                            <div><span className="text-white/50">City / District:</span> {[pendingValidatedData.city, pendingValidatedData.district].filter(Boolean).join(', ') || '—'}</div>
+                            <div><span className="text-white/50">State / PIN / Country:</span> {[pendingValidatedData.state, pendingValidatedData.postalCode, pendingValidatedData.country].filter(Boolean).join(', ') || '—'}</div>
+                          </div>
+                          {pendingValidatedData.formattedAddress && (
+                            <p className="text-white/75 border-t border-white/10 pt-1.5">
+                              <span className="text-white/50">Formatted Address: </span>
+                              {pendingValidatedData.formattedAddress}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
                       <div className="flex justify-end gap-3 pt-3 border-t border-border/40">
                         <Button
                           type="button"
                           variant="ghost"
                           onClick={() => {
                             setShowAddressForm(false);
+                            setShowAddressConfirmStep(false);
+                            setPendingValidatedData(null);
                             setEditingAddress(null);
                           }}
                           className="cursor-pointer"
                         >
                           Cancel
                         </Button>
-                        <Button
-                          type="submit"
-                          isLoading={isCreatingAddress || isUpdatingAddress}
-                          className="cursor-pointer"
-                        >
-                          {editingAddress ? 'Update Address' : 'Save Address'}
-                        </Button>
+                        {showAddressConfirmStep ? (
+                          <Button
+                            type="button"
+                            onClick={confirmAndSaveAddress}
+                            isLoading={isCreatingAddress || isUpdatingAddress}
+                            className="cursor-pointer bg-emerald-600 hover:bg-emerald-500 text-white"
+                          >
+                            {editingAddress ? 'Confirm & Update Address' : 'Confirm & Save Address'}
+                          </Button>
+                        ) : (
+                          <Button
+                            type="submit"
+                            className="cursor-pointer"
+                          >
+                            Review &amp; Confirm Address
+                          </Button>
+                        )}
                       </div>
                     </form>
                   </CardContent>

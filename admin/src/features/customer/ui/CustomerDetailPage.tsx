@@ -289,9 +289,13 @@ export function CustomerDetailPage() {
                     <span className="text-[8px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/5 text-white/40">{address.type ?? 'Home'}</span>
                   </div>
                   <p className="text-[10px] text-white/50 leading-relaxed">
-                    {address.addressLine1}, {address.addressLine2 ? `${address.addressLine2}, ` : ''}
-                    {address.city}, {address.state} - {address.postalCode}
+                    {address.formattedAddress || `${address.addressLine1}, ${address.addressLine2 ? `${address.addressLine2}, ` : ''}${[address.city, address.district, address.state].filter(Boolean).join(', ')} - ${address.postalCode}`}
                   </p>
+                  {(address.latitude != null && address.longitude != null) && (
+                    <p className="text-[9px] font-mono text-emerald-300/80">
+                      Coords: {Number(address.latitude).toFixed(6)}, {Number(address.longitude).toFixed(6)}
+                    </p>
+                  )}
                   <p className="text-[9px] text-white/35 font-medium">Phone: {address.phone}</p>
                 </div>
               ))

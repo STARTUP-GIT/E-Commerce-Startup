@@ -172,8 +172,9 @@ export function ShopSetupPage() {
 
       await createShop({
         ...data,
-        city: data.city || '',
-        district: data.city,
+        city: pickupAddress?.city?.trim() || data.city || '',
+        district: pickupAddress?.district?.trim() || data.city || '',
+        country: pickupAddress?.country?.trim() || 'India',
         latitude: coordinates.latitude,
         longitude: coordinates.longitude,
         doorNo: pickupAddress?.doorNo?.trim(),

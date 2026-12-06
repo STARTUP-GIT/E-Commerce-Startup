@@ -710,7 +710,18 @@ This agreement becomes legally binding upon digital acceptance by the authorized
                       <p className="text-white/60 font-semibold">{shop.defaultPickupAddress.contactName || 'Pickup Address'}</p>
                       <p className="text-white/70">{shop.defaultPickupAddress.addressLine1}</p>
                       {shop.defaultPickupAddress.addressLine2 && <p className="text-white/70">{shop.defaultPickupAddress.addressLine2}</p>}
-                      <p className="text-white/70">{shop.defaultPickupAddress.city}, {shop.defaultPickupAddress.state} - {shop.defaultPickupAddress.postalCode}</p>
+                      <p className="text-white/70">
+                        {[shop.defaultPickupAddress.city, shop.defaultPickupAddress.district, shop.defaultPickupAddress.state].filter(Boolean).join(', ')}
+                        {shop.defaultPickupAddress.postalCode ? ` - ${shop.defaultPickupAddress.postalCode}` : ''}
+                      </p>
+                      {shop.defaultPickupAddress.formattedAddress && (
+                        <p className="text-[11px] text-white/50">{shop.defaultPickupAddress.formattedAddress}</p>
+                      )}
+                      {(shop.defaultPickupAddress.latitude != null && shop.defaultPickupAddress.longitude != null) && (
+                        <p className="text-[10px] font-mono text-emerald-300/80">
+                          Coordinates: {Number(shop.defaultPickupAddress.latitude).toFixed(6)}, {Number(shop.defaultPickupAddress.longitude).toFixed(6)}
+                        </p>
+                      )}
                       <p className="text-[10px] text-white/40 mt-1">Contact Phone: {shop.defaultPickupAddress.contactPhone || '—'}</p>
                     </div>
                   </div>

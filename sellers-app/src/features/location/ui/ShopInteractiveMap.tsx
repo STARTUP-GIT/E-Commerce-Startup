@@ -15,7 +15,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { Button } from '@/shared/components/Button';
-import { getBrowserGoogleMapsKey, loadGoogleMapsBrowserApi } from '@/lib/googleMaps';
+import {
+  ATLAS_DARK_MAP_STYLES,
+  getBrowserGoogleMapsKey,
+  loadGoogleMapsBrowserApi,
+  resetGoogleMapsLoader,
+} from '@/lib/googleMaps';
 
 export interface ShopInteractiveMapProps {
   latitude: number | null;
@@ -48,7 +53,6 @@ export function ShopInteractiveMap({
   const mapInstanceRef = useRef<any>(null);
   const markerRef = useRef<any>(null);
   const gpsMarkerRef = useRef<any>(null);
-  const circleRef = useRef<any>(null);
   const isInternalMoveRef = useRef(false);
   const onLocationSelectRef = useRef(onLocationSelect);
   onLocationSelectRef.current = onLocationSelect;
@@ -75,8 +79,10 @@ export function ShopInteractiveMap({
   const effectiveLng = hasCoords ? Number(longitude) : INDIA_CENTER.lng;
 
   const handleRetryLoadMap = useCallback(() => {
+    resetGoogleMapsLoader();
     setAuthError(false);
     setLoadError(false);
+    setMapsLoaded(false);
     loadGoogleMapsBrowserApi()
       .then(() => {
         setMapsLoaded(true);
@@ -161,19 +167,13 @@ export function ShopInteractiveMap({
         center: { lat: effectiveLat, lng: effectiveLng },
         zoom: hasCoords ? 18 : 5,
         mapTypeId: mapType,
+        styles: mapType === 'roadmap' ? ATLAS_DARK_MAP_STYLES : undefined,
         zoomControl: true,
         streetViewControl: false,
         mapTypeControl: false,
         fullscreenControl: false,
         clickableIcons: false,
         gestureHandling: 'greedy',
-        styles: [
-          {
-            featureType: 'poi',
-            elementType: 'labels',
-            stylers: [{ visibility: 'on' }],
-          },
-        ],
       });
 
       const triggerResize = () => {
@@ -255,6 +255,9 @@ export function ShopInteractiveMap({
   useEffect(() => {
     if (mapInstanceRef.current) {
       mapInstanceRef.current.setMapTypeId(mapType);
+      mapInstanceRef.current.setOptions?.({
+        styles: mapType === 'roadmap' ? ATLAS_DARK_MAP_STYLES : undefined,
+      });
     }
   }, [mapType]);
 
@@ -306,7 +309,7 @@ export function ShopInteractiveMap({
       }
     }
 
-    // 3B. Update Device GPS Location Marker (Separate Blue Dot)
+    // 3B. Update Device GPS Location Marker (Separate Blue Dot; no misleading accuracy circle)
     if (hasDeviceCoords) {
       const devPos = { lat: Number(deviceLatitude), lng: Number(deviceLongitude) };
       if (!gpsMarkerRef.current) {
@@ -321,41 +324,12 @@ export function ShopInteractiveMap({
         gpsMarkerRef.current.setMap(mapInstanceRef.current);
         gpsMarkerRef.current.setPosition(devPos);
       }
-
-      // 3C. Render Accuracy Radius Circle on Device GPS location
-      if (circleRef.current) {
-        circleRef.current.setMap(null);
-        circleRef.current = null;
-      }
-
-      if (accuracyMeters && accuracyMeters > 0) {
-        // Strict 4 Display Tiers: 0-5m (High), 5-15m (Good), 15-30m (Approx), >30m (Poor)
-        const isPoor = accuracyMeters > 30;
-        const isApprox = accuracyMeters > 15 && accuracyMeters <= 30;
-        const isGood = accuracyMeters > 5 && accuracyMeters <= 15;
-        const circleColor = isPoor ? '#EF4444' : isApprox ? '#F59E0B' : isGood ? '#22C55E' : '#10B981';
-
-        circleRef.current = new google.maps.Circle({
-          map: mapInstanceRef.current,
-          center: devPos,
-          radius: accuracyMeters,
-          strokeColor: circleColor,
-          strokeOpacity: 0.75,
-          strokeWeight: 1.5,
-          fillColor: circleColor,
-          fillOpacity: 0.12,
-        });
-      }
     } else {
       if (gpsMarkerRef.current) {
         gpsMarkerRef.current.setMap(null);
       }
-      if (circleRef.current) {
-        circleRef.current.setMap(null);
-        circleRef.current = null;
-      }
     }
-  }, [latitude, longitude, deviceLatitude, deviceLongitude, hasCoords, hasDeviceCoords, accuracyMeters, disabled, onLocationSelect]);
+  }, [latitude, longitude, deviceLatitude, deviceLongitude, hasCoords, hasDeviceCoords, disabled, onLocationSelect]);
 
   // Toggle Map Type (Roadmap vs Satellite)
   const toggleMapType = () => {
@@ -500,21 +474,10 @@ export function ShopInteractiveMap({
           <div className="absolute bottom-3 left-3 z-10 pointer-events-none">
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-950/85 border border-white/15 text-[11px] text-white/90 shadow-lg backdrop-blur-md">
               {accuracyMeters !== null && accuracyMeters !== undefined && accuracyMeters > 0 ? (
-                <>
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      accuracyMeters <= 15
-                        ? 'bg-emerald-400'
-                        : accuracyMeters <= 30
-                        ? 'bg-amber-400'
-                        : 'bg-rose-400'
-                    }`}
-                  />
-                  <span>
-                    Device GPS: ±{Math.round(accuracyMeters)}m
-                    {accuracyMeters > 30 ? ' (adjust pin to entrance)' : ''}
-                  </span>
-                </>
+                <span>
+                  Device GPS: ±{Math.round(accuracyMeters)}m
+                  {accuracyMeters > 30 ? ' — drag pin to exact shop entrance' : ''}
+                </span>
               ) : (
                 <>
                   <span className="h-2 w-2 rounded-full bg-emerald-400" />

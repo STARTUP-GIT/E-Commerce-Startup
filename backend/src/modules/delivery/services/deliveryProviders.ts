@@ -1,3 +1,5 @@
+import { GoogleMapsService } from './googleMaps.service.js';
+
 export interface DeliveryProvider {
   name: string;
   score: number;
@@ -56,27 +58,24 @@ const providers: DeliveryProvider[] = [
   new LocalCourierProvider(),
 ];
 
-export const haversineDistanceKm = (a: any, b: any) => {
-  if (!a || !b) return 12;
-  const toRadians = (value: number) => (value * Math.PI) / 180;
-  const lat1 = Number(a.latitude ?? a.lat ?? 0);
-  const lon1 = Number(a.longitude ?? a.lng ?? 0);
-  const lat2 = Number(b.latitude ?? b.lat ?? 0);
-  const lon2 = Number(b.longitude ?? b.lng ?? 0);
-  const dLat = toRadians(lat2 - lat1);
-  const dLon = toRadians(lon2 - lon1);
-  const earthRadius = 6371;
-  const sinLat = Math.sin(dLat / 2);
-  const sinLon = Math.sin(dLon / 2);
-  const h = sinLat * sinLat + Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) * sinLon * sinLon;
-  return 2 * earthRadius * Math.asin(Math.sqrt(h));
+export const resolveCoordinatePair = (point: any): { lat: number; lng: number } | null => {
+  if (!point) return null;
+  const lat = Number(point.latitude ?? point.lat);
+  const lng = Number(point.longitude ?? point.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return { lat, lng };
 };
 
 export class DeliveryDecisionEngine {
-  static selectProvider({ pickupAddress, dropoffAddress }: { pickupAddress: any; dropoffAddress: any }) {
-    const distanceKm = haversineDistanceKm(pickupAddress, dropoffAddress);
-    const roadFactor = 1.3;
-    const effectiveDistanceKm = distanceKm * roadFactor;
+  static async selectProvider({ pickupAddress, dropoffAddress }: { pickupAddress: any; dropoffAddress: any }) {
+    const origin = resolveCoordinatePair(pickupAddress);
+    const destination = resolveCoordinatePair(dropoffAddress);
+
+    let effectiveDistanceKm = 12;
+    if (origin && destination) {
+      const route = await GoogleMapsService.calculateRoute(origin, destination);
+      effectiveDistanceKm = route.roadDistanceKm ?? route.distanceKm;
+    }
 
     const scoredProviders = providers.map((provider) => {
       const distancePenalty = Math.max(0, effectiveDistanceKm - 10) * 1.8;

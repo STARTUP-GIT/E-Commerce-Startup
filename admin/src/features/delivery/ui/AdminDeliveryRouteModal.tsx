@@ -13,6 +13,13 @@ import { Dialog } from "@/shared/components/Dialog";
 import { Button } from "@/shared/components/Button";
 import { Badge } from "@/shared/components/Badge";
 import { deliveryApi } from "../api/deliveryApi";
+import {
+  ATLAS_DARK_MAP_STYLES,
+  decodeEncodedPolyline,
+  getBrowserGoogleMapsKey,
+  loadGoogleMapsBrowserApi,
+  resetGoogleMapsLoader,
+} from "@/lib/googleMaps";
 
 interface AdminDeliveryRouteModalProps {
   job: { id: string; trackingNumber?: string | null } | null;
@@ -20,49 +27,7 @@ interface AdminDeliveryRouteModalProps {
   onClose: () => void;
 }
 
-interface LatLngPoint {
-  lat: number;
-  lng: number;
-}
-
-interface GoogleMapsNamespace {
-  maps: {
-    Map: new (el: HTMLElement, opts: Record<string, unknown>) => GoogleMapInstance;
-    Marker: new (opts: Record<string, unknown>) => GoogleOverlay;
-    Polyline: new (opts: Record<string, unknown>) => GoogleOverlay;
-    LatLngBounds: new () => { extend: (pt: LatLngPoint) => void };
-    SymbolPath: { CIRCLE: unknown };
-  };
-}
-
-interface GoogleOverlay {
-  setMap: (map: GoogleMapInstance | null) => void;
-}
-
-interface GoogleMapInstance {
-  setMapTypeId: (id: string) => void;
-  fitBounds: (bounds: { extend: (pt: LatLngPoint) => void }, padding?: number) => void;
-  setCenter: (center: LatLngPoint) => void;
-  setZoom: (zoom: number) => void;
-}
-
-declare global {
-  interface Window {
-    google?: GoogleMapsNamespace;
-    __atlasAdminMapsPromise?: Promise<GoogleMapsNamespace>;
-  }
-}
-
-const RAW_ADMIN_MAPS_KEY = (
-  process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || ""
-).trim();
-const GOOGLE_MAPS_KEY =
-  !RAW_ADMIN_MAPS_KEY ||
-  RAW_ADMIN_MAPS_KEY.toLowerCase().startsWith("your_") ||
-  RAW_ADMIN_MAPS_KEY.toLowerCase().includes("your_website_api_key") ||
-  RAW_ADMIN_MAPS_KEY.toLowerCase().includes("replace_with")
-    ? ""
-    : RAW_ADMIN_MAPS_KEY;
+const GOOGLE_MAPS_KEY = getBrowserGoogleMapsKey();
 
 function isValidCoord(lat?: number | null, lng?: number | null): lat is number {
   return (
@@ -76,94 +41,17 @@ function isValidCoord(lat?: number | null, lng?: number | null): lat is number {
   );
 }
 
-function decodePolyline(encoded?: string | null): LatLngPoint[] {
-  if (!encoded) return [];
-  const points: LatLngPoint[] = [];
-  let idx = 0;
-  let lat = 0;
-  let lng = 0;
-  while (idx < encoded.length) {
-    let shift = 0;
-    let res = 0;
-    let b = 0;
-    do {
-      b = encoded.charCodeAt(idx++) - 63;
-      res |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20 && idx < encoded.length);
-    lat += res & 1 ? ~(res >> 1) : res >> 1;
-
-    shift = 0;
-    res = 0;
-    do {
-      b = encoded.charCodeAt(idx++) - 63;
-      res |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20 && idx < encoded.length);
-    lng += res & 1 ? ~(res >> 1) : res >> 1;
-
-    points.push({ lat: lat / 1e5, lng: lng / 1e5 });
-  }
-  return points;
-}
-
-function loadGoogleMaps(apiKey: string): Promise<GoogleMapsNamespace> {
-  if (typeof window === "undefined") {
-    return Promise.reject(new Error("Browser required"));
-  }
-  if (window.google?.maps) return Promise.resolve(window.google);
-  if (window.__atlasAdminMapsPromise) return window.__atlasAdminMapsPromise;
-
-  window.__atlasAdminMapsPromise = new Promise<GoogleMapsNamespace>(
-    (resolve, reject) => {
-      const existing = document.querySelector<HTMLScriptElement>(
-        'script[data-atlas-google-maps="true"]'
-      );
-      if (existing) {
-        existing.addEventListener("load", () =>
-          window.google?.maps
-            ? resolve(window.google)
-            : reject(new Error("Google Maps unavailable"))
-        );
-        existing.addEventListener("error", () =>
-          reject(new Error("Failed to load Google Maps"))
-        );
-        return;
-      }
-      const script = document.createElement("script");
-      script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(
-        apiKey
-      )}&v=weekly`;
-      script.async = true;
-      script.defer = true;
-      script.dataset.atlasGoogleMaps = "true";
-      script.onload = () => {
-        if (window.google?.maps) resolve(window.google);
-        else {
-          window.__atlasAdminMapsPromise = undefined;
-          reject(new Error("Google Maps namespace missing"));
-        }
-      };
-      script.onerror = () => {
-        window.__atlasAdminMapsPromise = undefined;
-        reject(new Error("Failed to load Google Maps JavaScript API"));
-      };
-      document.head.appendChild(script);
-    }
-  );
-  return window.__atlasAdminMapsPromise;
-}
-
 export function AdminDeliveryRouteModal({
   job,
   isOpen,
   onClose,
 }: AdminDeliveryRouteModalProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<GoogleMapInstance | null>(null);
-  const overlaysRef = useRef<GoogleOverlay[]>([]);
+  const mapRef = useRef<any>(null);
+  const overlaysRef = useRef<any[]>([]);
 
   const [mapType, setMapType] = useState<"roadmap" | "hybrid">("roadmap");
+  const [mapLoadAttempt, setMapLoadAttempt] = useState(0);
   const [mapError, setMapError] = useState<string | null>(
     GOOGLE_MAPS_KEY
       ? null
@@ -179,7 +67,7 @@ export function AdminDeliveryRouteModal({
 
   const route = data?.route;
   const decodedPoints = useMemo(
-    () => decodePolyline(route?.polyline),
+    () => (route?.polyline ? decodeEncodedPolyline(route.polyline) : []),
     [route?.polyline]
   );
 
@@ -187,7 +75,7 @@ export function AdminDeliveryRouteModal({
     if (!isOpen || !GOOGLE_MAPS_KEY || !containerRef.current) return;
     let cancelled = false;
 
-    loadGoogleMaps(GOOGLE_MAPS_KEY)
+    loadGoogleMapsBrowserApi()
       .then((g) => {
         if (cancelled || !containerRef.current) return;
         const hasAnyPoint =
@@ -207,6 +95,7 @@ export function AdminDeliveryRouteModal({
             center,
             zoom: hasAnyPoint ? 14 : 5,
             mapTypeId: mapType,
+            styles: mapType === "roadmap" ? ATLAS_DARK_MAP_STYLES : undefined,
             disableDefaultUI: true,
             zoomControl: true,
           });
@@ -214,6 +103,9 @@ export function AdminDeliveryRouteModal({
 
         const map = mapRef.current;
         map.setMapTypeId(mapType);
+        map.setOptions?.({
+          styles: mapType === "roadmap" ? ATLAS_DARK_MAP_STYLES : undefined,
+        });
 
         // Clear old overlays
         overlaysRef.current.forEach((ov) => ov.setMap(null));
@@ -335,7 +227,7 @@ export function AdminDeliveryRouteModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, mapType, route, decodedPoints]);
+  }, [isOpen, mapType, route, decodedPoints, mapLoadAttempt]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -367,13 +259,18 @@ export function AdminDeliveryRouteModal({
             )}
             {typeof route?.distanceKm === "number" && (
               <span className="text-white/80 font-semibold">
-                {route.distanceKm.toFixed(1)} km
+                {route.isEstimatedFallback
+                  ? `Estimated (${route.distanceKm.toFixed(1)} km straight-line fallback)`
+                  : `${Number(route.roadDistanceKm ?? route.distanceKm).toFixed(1)} km (road)`}
               </span>
             )}
             {typeof route?.durationMins === "number" && (
               <span className="text-emerald-400 font-semibold">
                 ~{Math.round(route.durationMins)} mins ETA
               </span>
+            )}
+            {route?.routeDescription && (
+              <span className="text-white/50">via {route.routeDescription}</span>
             )}
           </div>
 
@@ -424,6 +321,20 @@ export function AdminDeliveryRouteModal({
             <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center text-white/60 space-y-2">
               <MapPin className="h-6 w-6 text-emerald-400" />
               <p>{mapError}</p>
+              {GOOGLE_MAPS_KEY && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-[10px]"
+                  onClick={() => {
+                    resetGoogleMapsLoader();
+                    setMapError(null);
+                    setMapLoadAttempt((n) => n + 1);
+                  }}
+                >
+                  Retry Map
+                </Button>
+              )}
               {isValidCoord(route?.pickupLat, route?.pickupLng) && (
                 <p className="text-[11px] font-mono">
                   Pickup: {route.pickupLat.toFixed(5)}, {route.pickupLng.toFixed(5)}
@@ -439,6 +350,31 @@ export function AdminDeliveryRouteModal({
           ) : (
             <div ref={containerRef} className="w-full h-full" />
           )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-white/[0.03] border border-white/10 rounded-xl p-2.5">
+          <div>
+            <span className="text-white/50 block">Pickup Snapshot</span>
+            <p className="text-white/85 text-[11px] line-clamp-2">
+              {route?.pickupAddress || "Stored snapshot unavailable"}
+            </p>
+            {isValidCoord(route?.pickupLat, route?.pickupLng) && (
+              <span className="text-white/50 font-mono text-[10px]">
+                {route.pickupLat.toFixed(6)}, {route.pickupLng.toFixed(6)}
+              </span>
+            )}
+          </div>
+          <div>
+            <span className="text-white/50 block">Drop-off Snapshot</span>
+            <p className="text-white/85 text-[11px] line-clamp-2">
+              {route?.dropoffAddress || "Stored snapshot unavailable"}
+            </p>
+            {isValidCoord(route?.dropoffLat, route?.dropoffLng) && (
+              <span className="text-white/50 font-mono text-[10px]">
+                {route.dropoffLat.toFixed(6)}, {route.dropoffLng.toFixed(6)}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-white/[0.03] border border-white/10 rounded-xl p-2.5">

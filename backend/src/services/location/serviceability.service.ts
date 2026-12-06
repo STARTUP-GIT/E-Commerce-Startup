@@ -1,4 +1,3 @@
-import axios from "axios";
 import { prisma } from "../../config/prisma.js";
 import { logger } from "../../config/logger.js";
 import { GoogleMapsService, parseGoogleAddressComponents } from "../../modules/delivery/services/googleMaps.service.js";
@@ -68,6 +67,7 @@ export interface GeocodeLocationResult {
     street?: string;
     cross?: string;
     area?: string;
+    sublocality?: string;
     locality?: string;
     landmark?: string;
     addressLine1?: string;
@@ -83,6 +83,10 @@ export interface GeocodeLocationResult {
     formattedAddress?: string;
     precision?: string;
     hasMissingDoorNo?: boolean;
+    nearestRoadName?: string;
+    snappedRoadPoint?: { lat: number; lng: number };
+    geocodeStatus?: string;
+    geocodeError?: string;
     candidateAreas?: string[];
     addressCandidates?: string[];
     selectedReason?: string;
@@ -954,15 +958,21 @@ export class ServiceabilityService {
     }
 
     /**
-     * Resolve GPS coordinates to human-readable administrative hierarchy.
-     * Extracts full Indian address components (Door/Flat No, Building, Street, Cross, Area, Landmark, City, District, State, PIN).
-     * Authoritative pin: Always uses the exact entrance pin coordinates passed in.
+     * Resolve GPS coordinates to human-readable administrative hierarchy via Google Geocoding API
+     * (and Roads API Nearest Roads solely for road-name identification when Geocoding lacks a route).
+     * Authoritative pin: Always preserves the exact entrance pin coordinates passed in.
      * NEVER snaps a stationary pickup/drop-off pin to an unrelated road and NEVER defaults to an arbitrary district.
      */
     static async resolveCoordinates(latitude: number, longitude: number): Promise<GeocodeLocationResult> {
+        let geocodeStatus = "DISABLED";
+        let geocodeError: string | undefined = "Google Geocoding API is unavailable or disabled.";
+
         if (GoogleMapsService.isGeocodingEnabled()) {
             try {
                 const geoRes = await GoogleMapsService.reverseGeocode(latitude, longitude);
+                geocodeStatus = geoRes.status || "ERROR";
+                geocodeError = geoRes.error;
+
                 if (geoRes.status === "OK" && geoRes.results.length > 0) {
                     const results = geoRes.results;
 
@@ -1023,8 +1033,26 @@ export class ServiceabilityService {
                         types: bestResult.types || [],
                     });
 
-                    // Strict road fallback: ONLY inspect an immediate candidate (<= 45m) in the same neighbourhood/area.
-                    // NEVER snap a stationary pin to an unrelated road via Roads API.
+                    // Supplement missing administrative levels from other Google candidates (never copy city into district)
+                    const fallbackDistrict =
+                        parsed.district ||
+                        evaluatedCandidates.find((c: EvaluatedGeocodeCandidate) => c.extractedDistrict)?.extractedDistrict ||
+                        "";
+                    const fallbackState =
+                        parsed.state ||
+                        evaluatedCandidates.find((c: EvaluatedGeocodeCandidate) => c.extractedState)?.extractedState ||
+                        "";
+                    const fallbackCity =
+                        parsed.city ||
+                        evaluatedCandidates.find((c: EvaluatedGeocodeCandidate) => c.extractedLocality)?.extractedLocality ||
+                        "";
+                    const fallbackPostal =
+                        parsed.postalCode ||
+                        evaluatedCandidates.find((c: EvaluatedGeocodeCandidate) => c.extractedPostal)?.extractedPostal ||
+                        undefined;
+
+                    // Strict road resolution: inspect immediate candidate (<= 45m) in the same neighbourhood/area,
+                    // then optionally Roads API nearestRoads solely for road-name identification (never moves the pin).
                     let street = parsed.street || "";
                     if (!street) {
                         const nearbyRouteCand = evaluatedCandidates.find((c: EvaluatedGeocodeCandidate) => {
@@ -1043,15 +1071,40 @@ export class ServiceabilityService {
                         }
                     }
 
+                    let nearestRoadName: string | undefined;
+                    let snappedRoadPoint: { lat: number; lng: number } | undefined;
+                    if (!street && GoogleMapsService.isRoadsEnabled()) {
+                        const roadInfo = await GoogleMapsService.getNearestRoads({ lat: latitude, lng: longitude });
+                        if (roadInfo.status === "OK") {
+                            snappedRoadPoint = roadInfo.snappedPoint;
+                            nearestRoadName = roadInfo.roadName;
+                            if (roadInfo.roadName && (roadInfo.distanceMeters === undefined || roadInfo.distanceMeters <= 25)) {
+                                street = roadInfo.roadName;
+                            }
+                        }
+                    }
+
                     const doorNo = parsed.doorNo || "";
                     const buildingName = parsed.buildingName || "";
                     const cross = parsed.cross || "";
-                    const area = parsed.area || rankedCandidateAreas.find((a) => a !== parsed.city && a !== parsed.district) || "";
-                    const locality = parsed.locality || parsed.city || area || "";
+                    const canonicalDistrict = fallbackDistrict ? normalizeDistrictName(fallbackDistrict) : "";
+                    const resolvedCity = fallbackCity || "";
+                    const area =
+                        parsed.area ||
+                        rankedCandidateAreas.find(
+                            (a) =>
+                                a.toLowerCase() !== resolvedCity.toLowerCase() &&
+                                a.toLowerCase() !== canonicalDistrict.toLowerCase()
+                        ) ||
+                        "";
+                    const sublocality = parsed.sublocality || parsed.sublocality2 || parsed.sublocality1 || "";
+                    const locality = parsed.locality || resolvedCity || area || "";
                     const landmark = parsed.landmark || "";
 
                     const validCandidateAreas = rankedCandidateAreas.filter(
-                        (a) => a.toLowerCase() !== (parsed.city || "").toLowerCase() && a.toLowerCase() !== (parsed.district || "").toLowerCase()
+                        (a) =>
+                            a.toLowerCase() !== resolvedCity.toLowerCase() &&
+                            a.toLowerCase() !== canonicalDistrict.toLowerCase()
                     );
 
                     // Build address lines
@@ -1063,11 +1116,13 @@ export class ServiceabilityService {
 
                     const line2Components: string[] = [];
                     if (cross) line2Components.push(cross);
+                    if (sublocality && sublocality !== area && !line2Components.includes(sublocality)) {
+                        line2Components.push(sublocality);
+                    }
                     if (area && !line2Components.includes(area)) line2Components.push(area);
                     if (landmark && !line2Components.includes(landmark)) line2Components.push(`Near ${landmark}`);
                     const addressLine2 = line2Components.length > 0 ? line2Components.join(", ") : undefined;
 
-                    const canonicalDistrict = normalizeDistrictName(parsed.district || parsed.city);
                     const locationType = bestResult.geometry?.location_type || "APPROXIMATE";
 
                     logger.info(`[ServiceabilityService] Coordinates evaluated: (${latitude}, ${longitude})`);
@@ -1082,21 +1137,25 @@ export class ServiceabilityService {
                         street: street || undefined,
                         cross: cross || undefined,
                         area: area || undefined,
+                        sublocality: sublocality || undefined,
                         locality: locality || undefined,
                         landmark: landmark || undefined,
                         addressLine1: addressLine1 || undefined,
                         addressLine2: addressLine2 || undefined,
-                        state: parsed.state,
+                        state: fallbackState,
                         district: canonicalDistrict,
-                        city: parsed.city || canonicalDistrict,
-                        country: parsed.country || "India",
+                        city: resolvedCity,
+                        country: parsed.country || "",
                         serviceArea: parsed.sublocality1 || area || undefined,
-                        postalCode: parsed.postalCode || undefined,
+                        postalCode: fallbackPostal,
                         latitude,
                         longitude,
                         formattedAddress: bestResult.formatted_address,
                         precision: locationType,
                         hasMissingDoorNo: Boolean(!doorNo && !buildingName),
+                        nearestRoadName,
+                        snappedRoadPoint,
+                        geocodeStatus: "OK",
                         candidateAreas: validCandidateAreas,
                         addressCandidates,
                         selectedReason: `Selected Candidate #${winner.index} (Score: ${winner.score}, LocationType: ${winner.locationType}, Proximity: ${winner.distanceMeters}m). Reasons: ${winner.reasons.join(", ")}`,
@@ -1117,128 +1176,20 @@ export class ServiceabilityService {
                     logger.warn(`[ServiceabilityService] Google Geocoding API status: ${geoRes.status} - ${geoRes.error || ""}`);
                 }
             } catch (err: any) {
+                geocodeStatus = "ERROR";
+                geocodeError = err?.message || "Reverse geocoding failed.";
                 logger.warn(`[ServiceabilityService] Google reverse geocode error: ${err?.message}`);
             }
         }
 
-        // OpenStreetMap Nominatim Fallback
-        try {
-            const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&addressdetails=1`;
-            const response = await axios.get(url, {
-                timeout: 4000,
-                headers: { "User-Agent": "AtlasBasket/1.0" },
-            });
-
-            if (response.data && response.data.address) {
-                const addr = response.data.address;
-                const doorNo = addr.house_number || "";
-                const buildingName = addr.house_name || addr.building || "";
-                // Strict road mapping: NEVER copy area or city into street. If no road is returned, leave empty and editable.
-                const street = addr.road || addr.pedestrian || addr.footway || addr.path || addr.street || "";
-                const cross =
-                    addr.neighbourhood &&
-                    (addr.neighbourhood.toLowerCase().includes("cross") || addr.neighbourhood.toLowerCase().includes("main"))
-                        ? addr.neighbourhood
-                        : "";
-
-                // Prioritize specific residential/neighbourhood layouts (e.g. "Vivekananda Nagar") over broader suburb ("Sriramapura")
-                const specificLayout =
-                    addr.residential || addr.neighbourhood || addr.quarter || addr.subdivision || addr.city_district || "";
-                const broaderSuburb = addr.suburb || "";
-                const area = specificLayout || broaderSuburb || "";
-
-                const candidateAreas: string[] = [];
-                if (specificLayout && !candidateAreas.includes(specificLayout)) candidateAreas.push(specificLayout);
-                if (broaderSuburb && !candidateAreas.includes(broaderSuburb)) candidateAreas.push(broaderSuburb);
-                if (addr.residential && !candidateAreas.includes(addr.residential)) candidateAreas.push(addr.residential);
-                if (addr.neighbourhood && !candidateAreas.includes(addr.neighbourhood)) candidateAreas.push(addr.neighbourhood);
-                if (addr.suburb && !candidateAreas.includes(addr.suburb)) candidateAreas.push(addr.suburb);
-                if (addr.subdivision && !candidateAreas.includes(addr.subdivision)) candidateAreas.push(addr.subdivision);
-
-                const city = addr.city || addr.town || addr.village || addr.municipality || "";
-                const rawDistrict = addr.state_district || addr.county || addr.district || city || "";
-                const state = addr.state || "";
-                const country = addr.country || "India";
-                const postalCode = addr.postcode || "";
-                const landmark = addr.amenity || addr.landmark || "";
-
-                const line1Components: string[] = [];
-                if (doorNo) line1Components.push(doorNo);
-                if (buildingName) line1Components.push(buildingName);
-                if (street && !line1Components.includes(street)) line1Components.push(street);
-                const addressLine1 = line1Components.length > 0 ? line1Components.join(", ") : undefined;
-
-                const line2Components: string[] = [];
-                if (cross) line2Components.push(cross);
-                if (area && !line2Components.includes(area)) line2Components.push(area);
-                if (landmark && !line2Components.includes(landmark)) line2Components.push(`Near ${landmark}`);
-                if (addr.hamlet && !line2Components.includes(addr.hamlet)) {
-                    line2Components.push(addr.hamlet);
-                }
-                const addressLine2 = line2Components.length > 0 ? line2Components.join(", ") : undefined;
-
-                const cleanPostal = postalCode.replace(/\D/g, "");
-                const validPostal = cleanPostal.length === 6 ? cleanPostal : postalCode;
-
-                const canonicalDistrict = normalizeDistrictName(rawDistrict || city);
-
-                logger.info(`[ServiceabilityService] Nominatim Fallback Coordinates: (${latitude}, ${longitude})`);
-                logger.info(
-                    `[ServiceabilityService] Nominatim Mapped -> Door: "${doorNo}", Street: "${street}", Area: "${area}", Locality: "${city}", District: "${canonicalDistrict}", PIN: "${validPostal}"`
-                );
-                logger.info(`[ServiceabilityService] Nominatim Candidate Areas: [${candidateAreas.join(", ")}]`);
-
-                return {
-                    doorNo: doorNo || undefined,
-                    buildingName: buildingName || undefined,
-                    street: street || undefined,
-                    cross: cross || undefined,
-                    area: area || undefined,
-                    locality: city || area || undefined,
-                    landmark: landmark || undefined,
-                    addressLine1: addressLine1 || undefined,
-                    addressLine2: addressLine2 || undefined,
-                    state,
-                    district: canonicalDistrict,
-                    city: city || canonicalDistrict,
-                    country: country || "India",
-                    serviceArea: area || undefined,
-                    postalCode: validPostal || undefined,
-                    latitude,
-                    longitude,
-                    formattedAddress: response.data.display_name,
-                    precision: doorNo ? "ROOFTOP" : street ? "RANGE_INTERPOLATED" : "APPROXIMATE",
-                    hasMissingDoorNo: Boolean(!doorNo && !buildingName),
-                    candidateAreas,
-                    addressCandidates: [response.data.display_name],
-                    selectedReason: "OpenStreetMap Nominatim Fallback with specific layout priority",
-                    evaluatedCandidatesCount: 1,
-                    candidateScores: [
-                        {
-                            index: 0,
-                            address: response.data.display_name,
-                            locationType: doorNo ? "ROOFTOP" : street ? "RANGE_INTERPOLATED" : "APPROXIMATE",
-                            types: ["osm_reverse"],
-                            distanceMeters: 0,
-                            score: 80,
-                            reasons: ["Nominatim reverse-geocode with specific residential layout extraction"],
-                            extractedNeighborhood: area,
-                            extractedRoute: street,
-                        },
-                    ],
-                };
-            }
-        } catch (err: any) {
-            logger.warn(`[ServiceabilityService] Nominatim reverse geocode error: ${err?.message}`);
-        }
-
-        // Return empty result when resolution fails - never substitute an arbitrary district
+        // Return empty result when Google Geocoding fails or is unavailable - never substitute Nominatim or an arbitrary district
         return {
             doorNo: undefined,
             buildingName: undefined,
             street: undefined,
             cross: undefined,
             area: undefined,
+            sublocality: undefined,
             locality: undefined,
             landmark: undefined,
             addressLine1: undefined,
@@ -1246,13 +1197,15 @@ export class ServiceabilityService {
             state: "",
             district: "",
             city: "",
-            country: "India",
+            country: "",
             latitude,
             longitude,
             formattedAddress: undefined,
             precision: "UNKNOWN",
             hasMissingDoorNo: true,
-            selectedReason: "Reverse geocoding failed or returned no results",
+            geocodeStatus,
+            geocodeError,
+            selectedReason: geocodeError || "Google reverse geocoding failed or returned no results",
             evaluatedCandidatesCount: 0,
             candidateScores: [],
         };
@@ -1271,96 +1224,30 @@ export class ServiceabilityService {
         if (!cleanQuery) return [];
 
         const apiKey = GoogleMapsService.getServerApiKey();
-        const results: AddressSearchResult[] = [];
-
-        if (apiKey) {
-            const { suggestions } = await GoogleMapsService.autocompletePlaces(cleanQuery, {
-                sessionToken: options?.sessionToken,
-                cityHint,
-                latitude: options?.latitude,
-                longitude: options?.longitude,
-            });
-
-            if (suggestions.length > 0) {
-                return suggestions.map((s) => ({
-                    placeId: s.placeId,
-                    formattedAddress: s.formattedAddress,
-                    mainText: s.mainText,
-                    secondaryText: s.secondaryText,
-                    isGooglePlace: true,
-                    types: s.types,
-                    city: "",
-                    district: "",
-                    state: "",
-                    country: "India",
-                    hasMissingDoorNo: true,
-                }));
-            }
-        }
-
-        // OpenStreetMap Nominatim Search Fallback (ONLY when Google key is absent or Places returned no fallback)
         if (!apiKey) {
-            try {
-                const queriesToTry: string[] = [];
-                if (cityHint && !cleanQuery.toLowerCase().includes(cityHint.toLowerCase())) {
-                    queriesToTry.push(`${cleanQuery}, ${cityHint}, India`);
-                    queriesToTry.push(`${cleanQuery} ${cityHint}`);
-                }
-                queriesToTry.push(cleanQuery);
-
-                for (const q of queriesToTry) {
-                    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&addressdetails=1&countrycodes=in&limit=6`;
-                    const response = await axios.get(url, {
-                        timeout: 4000,
-                        headers: { "User-Agent": "AtlasBasket/1.0" }
-                    });
-
-                    if (Array.isArray(response.data) && response.data.length > 0) {
-                        for (const item of response.data) {
-                            const addr = item.address || {};
-                            const doorNo = addr.house_number || "";
-                            const buildingName = addr.house_name || addr.building || "";
-                            const street = addr.road || addr.pedestrian || addr.street || "";
-                            const cross = addr.neighbourhood && (addr.neighbourhood.toLowerCase().includes("cross") || addr.neighbourhood.toLowerCase().includes("main")) ? addr.neighbourhood : "";
-                            const area = addr.residential || addr.neighbourhood || addr.suburb || "";
-                            const city = addr.city || addr.town || addr.village || "";
-                            const rawDistrict = addr.state_district || addr.county || addr.district || city || "";
-                            const state = addr.state || "";
-                            const postalCode = (addr.postcode || "").replace(/\D/g, "");
-                            const landmark = addr.amenity || addr.landmark || "";
-
-                            results.push({
-                                placeId: String(item.place_id || `osm_${item.lat}_${item.lon}`),
-                                formattedAddress: item.display_name,
-                                mainText: street || buildingName || area || city || item.display_name,
-                                secondaryText: [area, city, state, postalCode].filter(Boolean).join(", "),
-                                isGooglePlace: false,
-                                latitude: parseFloat(item.lat),
-                                longitude: parseFloat(item.lon),
-                                doorNo: doorNo || undefined,
-                                buildingName: buildingName || undefined,
-                                street: street || undefined,
-                                cross: cross || undefined,
-                                area: area || undefined,
-                                locality: city || area || undefined,
-                                landmark: landmark || undefined,
-                                city: city || normalizeDistrictName(rawDistrict) || "",
-                                district: normalizeDistrictName(rawDistrict || city),
-                                state: state || "",
-                                postalCode: postalCode.length === 6 ? postalCode : undefined,
-                                country: "India",
-                                hasMissingDoorNo: Boolean(!doorNo && !buildingName),
-                            });
-                        }
-                        if (results.length > 0) break;
-                    }
-                }
-            } catch (err: any) {
-                logger.warn(`[ServiceabilityService] Nominatim search error: ${err?.message}`);
-            }
+            return [];
         }
 
-        return results;
+        const { suggestions } = await GoogleMapsService.autocompletePlaces(cleanQuery, {
+            sessionToken: options?.sessionToken,
+            cityHint,
+            latitude: options?.latitude,
+            longitude: options?.longitude,
+        });
+
+        return suggestions.map((s) => ({
+            placeId: s.placeId,
+            formattedAddress: s.formattedAddress,
+            mainText: s.mainText,
+            secondaryText: s.secondaryText,
+            isGooglePlace: true,
+            types: s.types,
+            city: "",
+            district: "",
+            state: "",
+            country: "",
+            hasMissingDoorNo: true,
+        }));
     }
 
     /**
@@ -1374,8 +1261,8 @@ export class ServiceabilityService {
         return {
             place: {
                 ...place,
-                district: normalizeDistrictName(place.district || place.city),
-                city: place.city || normalizeDistrictName(place.district),
+                district: place.district ? normalizeDistrictName(place.district) : "",
+                city: place.city || "",
             },
             error: undefined,
         };

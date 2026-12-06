@@ -51,18 +51,7 @@ const DEFAULT_CATEGORIES: Category[] = [
   { id: 'cmr9ayowa001lf921babaagsm', name: 'Stationery', slug: 'stationery' },
 ];
 
-const DEFAULT_SHOPS: Shop[] = [
-  {
-    id: 'cmrek8jw7001rcn21mhcpm3gb',
-    name: 'Tester-Shop',
-    slug: 'shoper',
-    description: 'A shop created for testing',
-    defaultPickupAddress: {
-      city: 'Mysuru',
-      state: 'Karnataka',
-    },
-  },
-];
+const DEFAULT_SHOPS: Shop[] = [];
 
 const valueProps = [
   { icon: Users, title: 'Support Local Crafters', desc: 'Every purchase goes directly to independent local makers in your area.' },

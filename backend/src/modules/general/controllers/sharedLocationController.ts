@@ -44,7 +44,10 @@ export const resolveLocation = async (req: Request, res: Response) => {
         let resolvedCross: string | undefined = undefined;
         let resolvedArea: string | undefined = undefined;
         let resolvedLocality: string | undefined = undefined;
+        let resolvedSublocality: string | undefined = undefined;
         let resolvedLandmark: string | undefined = undefined;
+        let resolvedNearestRoadName: string | undefined = undefined;
+        let resolvedSnappedRoadPoint: { lat: number; lng: number } | undefined = undefined;
         let resolvedPrecision: string | undefined = undefined;
         let resolvedHasMissingDoorNo: boolean | undefined = undefined;
         let resolvedCandidateAreas: string[] = [];
@@ -52,30 +55,37 @@ export const resolveLocation = async (req: Request, res: Response) => {
         let resolvedSelectedReason: string | undefined = undefined;
         let resolvedEvaluatedCandidatesCount: number | undefined = undefined;
         let resolvedCandidateScores: any[] | undefined = undefined;
+        let geocodeStatus: string | undefined = undefined;
+        let geocodeError: string | undefined = undefined;
 
         if (latitude !== undefined && longitude !== undefined && !isNaN(Number(latitude)) && !isNaN(Number(longitude))) {
             const geocodeResult = await ServiceabilityService.resolveCoordinates(
                 Number(latitude),
                 Number(longitude)
             );
-            // GPS coordinates are authoritative: geocoded values supersede input fallbacks
-            resolvedState = geocodeResult.state || resolvedState;
-            resolvedDistrict = geocodeResult.district || resolvedDistrict;
-            resolvedCity = geocodeResult.city || resolvedCity;
-            resolvedServiceArea = geocodeResult.serviceArea || resolvedServiceArea;
+            geocodeStatus = geocodeResult.geocodeStatus;
+            geocodeError = geocodeResult.geocodeError;
+            // Selected coordinates are authoritative: do not leak stale input district/city values over Google's result
+            resolvedState = geocodeResult.state || undefined;
+            resolvedDistrict = geocodeResult.district || undefined;
+            resolvedCity = geocodeResult.city || undefined;
+            resolvedServiceArea = geocodeResult.serviceArea || undefined;
             postalCode = geocodeResult.postalCode || postalCode;
             formattedAddress = geocodeResult.formattedAddress;
             resolvedPlaceId = geocodeResult.placeId;
             resolvedAddressLine1 = geocodeResult.addressLine1;
             resolvedAddressLine2 = geocodeResult.addressLine2;
-            resolvedCountry = geocodeResult.country || resolvedCountry || "India";
+            resolvedCountry = geocodeResult.country || "";
             resolvedDoorNo = geocodeResult.doorNo;
             resolvedBuildingName = geocodeResult.buildingName;
             resolvedStreet = geocodeResult.street;
             resolvedCross = geocodeResult.cross;
             resolvedArea = geocodeResult.area;
             resolvedLocality = geocodeResult.locality;
+            resolvedSublocality = geocodeResult.sublocality;
             resolvedLandmark = geocodeResult.landmark;
+            resolvedNearestRoadName = geocodeResult.nearestRoadName;
+            resolvedSnappedRoadPoint = geocodeResult.snappedRoadPoint;
             resolvedPrecision = geocodeResult.precision;
             resolvedHasMissingDoorNo = geocodeResult.hasMissingDoorNo;
             resolvedCandidateAreas = geocodeResult.candidateAreas || [];
@@ -101,7 +111,14 @@ export const resolveLocation = async (req: Request, res: Response) => {
             userRole: effectiveRole
         });
 
-        const hasResolvedLocation = Boolean((resolvedState && (resolvedDistrict || resolvedCity)) || formattedAddress || resolvedAddressLine1);
+        const hasResolvedLocation = Boolean(
+            resolvedState ||
+            resolvedDistrict ||
+            resolvedCity ||
+            formattedAddress ||
+            resolvedAddressLine1 ||
+            resolvedNearestRoadName
+        );
 
         return res.status(200).json({
             resolvedLocation: hasResolvedLocation ? {
@@ -114,16 +131,19 @@ export const resolveLocation = async (req: Request, res: Response) => {
                 cross: resolvedCross,
                 area: resolvedArea,
                 locality: resolvedLocality,
+                sublocality: resolvedSublocality,
                 landmark: resolvedLandmark,
+                nearestRoadName: resolvedNearestRoadName,
+                snappedRoadPoint: resolvedSnappedRoadPoint,
                 addressLine1: resolvedAddressLine1,
                 addressLine2: resolvedAddressLine2,
                 state: resolvedState || "",
-                district: (resolvedDistrict || resolvedCity) || "",
-                city: (resolvedCity || resolvedDistrict) || "",
+                district: resolvedDistrict || "",
+                city: resolvedCity || "",
                 town: resolvedTown,
                 serviceArea: resolvedServiceArea,
                 postalCode,
-                country: resolvedCountry || "India",
+                country: resolvedCountry,
                 latitude: latitude !== undefined ? Number(latitude) : undefined,
                 longitude: longitude !== undefined ? Number(longitude) : undefined,
                 formattedAddress,
@@ -135,7 +155,11 @@ export const resolveLocation = async (req: Request, res: Response) => {
                 selectedReason: resolvedSelectedReason,
                 evaluatedCandidatesCount: resolvedEvaluatedCandidatesCount,
                 candidateScores: resolvedCandidateScores,
+                geocodeStatus,
+                geocodeError,
             } : null,
+            geocodeStatus,
+            geocodeError,
             serviceability
         });
     } catch (error: any) {

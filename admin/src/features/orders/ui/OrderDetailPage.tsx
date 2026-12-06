@@ -348,7 +348,18 @@ export function OrderDetailPage() {
                 </div>
                 <p>{order.shippingAddress.addressLine1}</p>
                 {order.shippingAddress.addressLine2 && <p>{order.shippingAddress.addressLine2}</p>}
-                <p>{order.shippingAddress.city}, {order.shippingAddress.state} - {order.shippingAddress.postalCode}</p>
+                <p>
+                  {[order.shippingAddress.city, order.shippingAddress.district, order.shippingAddress.state].filter(Boolean).join(', ')}
+                  {order.shippingAddress.postalCode ? ` - ${order.shippingAddress.postalCode}` : ''}
+                </p>
+                {order.shippingAddress.formattedAddress && (
+                  <p className="text-[11px] text-white/50">{order.shippingAddress.formattedAddress}</p>
+                )}
+                {(order.shippingAddress.latitude != null && order.shippingAddress.longitude != null) && (
+                  <p className="text-[10px] font-mono text-emerald-300/80">
+                    Coordinates: {Number(order.shippingAddress.latitude).toFixed(6)}, {Number(order.shippingAddress.longitude).toFixed(6)}
+                  </p>
+                )}
                 <p className="text-[10px] text-white/45 mt-2 font-medium">Contact Phone: {order.shippingAddress.phone}</p>
               </CardContent>
             </Card>

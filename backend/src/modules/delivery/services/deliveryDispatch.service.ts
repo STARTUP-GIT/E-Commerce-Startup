@@ -169,6 +169,11 @@ export class DeliveryDispatchService {
           pickupOtpPlainForSeller: pickupOtp,
           deliveryOtpPlainForCustomer: deliveryOtp,
           routeSource: route.source,
+          routeStatus: route.routeStatus,
+          roadDistanceKm: route.roadDistanceKm,
+          isEstimatedFallback: Boolean(route.isEstimatedFallback),
+          routeDescription: route.routeDescription || null,
+          steps: route.steps || [],
         }),
       },
     });
@@ -324,6 +329,11 @@ export class DeliveryDispatchService {
           pickupOtpPlainForShop: pickupOtp,
           deliveryOtpPlainForCustomer: deliveryOtp,
           routeSource: route.source,
+          routeStatus: route.routeStatus,
+          roadDistanceKm: route.roadDistanceKm,
+          isEstimatedFallback: Boolean(route.isEstimatedFallback),
+          routeDescription: route.routeDescription || null,
+          steps: route.steps || [],
         }),
       },
     });
@@ -976,17 +986,58 @@ export class DeliveryDispatchService {
       effectiveDestination.lat === dropoffLat &&
       effectiveDestination.lng === dropoffLng;
 
+    let savedNotes: Record<string, any> = {};
+    if (typeof delivery.notes === "string" && delivery.notes.trim().startsWith("{")) {
+      try {
+        savedNotes = JSON.parse(delivery.notes);
+      } catch {
+        savedNotes = {};
+      }
+    }
+
+    const formatSnapshotSummary = (snap: any): string | null => {
+      if (!snap || typeof snap !== "object") return null;
+      if (typeof snap.formattedAddress === "string" && snap.formattedAddress.trim()) {
+        return snap.formattedAddress.trim();
+      }
+      const parts = [
+        snap.doorNo,
+        snap.buildingName,
+        snap.street,
+        snap.cross,
+        snap.area || snap.addressLine2,
+        snap.addressLine1,
+        snap.city,
+        snap.district,
+        snap.state,
+        snap.postalCode,
+      ]
+        .map((v: any) => (typeof v === "string" ? v.trim() : ""))
+        .filter(Boolean);
+      return parts.length ? Array.from(new Set(parts)).join(", ") : null;
+    };
+
     if (!options?.recalculate && isPickupToDropoff && delivery.routePolyline) {
+      const storedRoadDistanceKm =
+        savedNotes.roadDistanceKm !== undefined
+          ? savedNotes.roadDistanceKm
+          : savedNotes.routeSource === "FALLBACK_CALCULATION"
+            ? null
+            : Number(delivery.distanceKm || 0);
+
       routeResult = {
         distanceKm: Number(delivery.distanceKm || 0),
-        roadDistanceKm: Number(delivery.distanceKm || 0),
+        roadDistanceKm: storedRoadDistanceKm,
         straightLineDistanceKm: 0,
         durationMins: delivery.estimatedDurationMins || 15,
         polyline: delivery.routePolyline,
         travelModeUsed: (delivery.routeTravelMode as any) || "TWO_WHEELER",
-        source: "GOOGLE_MAPS",
+        source: savedNotes.routeSource === "FALLBACK_CALCULATION" ? "FALLBACK_CALCULATION" : "GOOGLE_MAPS",
         providerApi: "ROUTES_API",
-        routeStatus: "OK",
+        routeStatus: savedNotes.routeStatus || "OK",
+        routeDescription: savedNotes.routeDescription || undefined,
+        steps: Array.isArray(savedNotes.steps) ? savedNotes.steps : undefined,
+        isEstimatedFallback: Boolean(savedNotes.isEstimatedFallback),
         navigationUrl: GoogleMapsService.getTurnByTurnUrl(effectiveOrigin!, effectiveDestination!),
         pickupNavigationUrl: GoogleMapsService.getNavigationUrl({ lat: pickupLat!, lng: pickupLng! }),
         dropoffNavigationUrl: GoogleMapsService.getNavigationUrl({ lat: dropoffLat!, lng: dropoffLng! }),
@@ -994,6 +1045,7 @@ export class DeliveryDispatchService {
     } else if (effectiveOrigin && effectiveDestination) {
       routeResult = await GoogleMapsService.calculateRoute(effectiveOrigin, effectiveDestination, {
         vehicleType: delivery.deliveryPartner?.vehicleType || "TWO_WHEELER",
+        includeAlternatives: true,
       });
 
       // Persist pickup->dropoff polyline when absent (without changing pricing/payout)
@@ -1014,9 +1066,18 @@ export class DeliveryDispatchService {
     if (delivery.deliveryPartnerId) {
       const rawBreadcrumbs = await RiderAvailabilityService.getRiderBreadcrumbs(delivery.deliveryPartnerId);
       if (rawBreadcrumbs.length >= 2) {
-        snappedRiderPath = await GoogleMapsService.snapRiderPathToRoads(rawBreadcrumbs);
+        snappedRiderPath = await GoogleMapsService.snapRiderPathToRoads(rawBreadcrumbs, { interpolate: true });
       }
     }
+
+    const fallbackStoredDistance = Number(delivery.distanceKm || 0);
+    const computedSource =
+      routeResult?.source ??
+      (savedNotes.routeSource === "FALLBACK_CALCULATION"
+        ? "FALLBACK_CALCULATION"
+        : delivery.routePolyline
+          ? "GOOGLE_MAPS"
+          : "FALLBACK_CALCULATION");
 
     return {
       deliveryId: delivery.id,
@@ -1027,16 +1088,29 @@ export class DeliveryDispatchService {
       pickupLng,
       dropoffLat,
       dropoffLng,
+      pickupAddress: formatSnapshotSummary(delivery.pickupAddressSnapshot),
+      dropoffAddress: formatSnapshotSummary(delivery.deliveryAddressSnapshot),
       riderLat,
       riderLng,
       riderAccuracyMeters: delivery.deliveryPartner?.lastLocationAccuracyMeters ?? null,
       riderLastUpdatedAt: delivery.deliveryPartner?.lastLocationUpdatedAt ?? null,
-      distanceKm: routeResult?.distanceKm ?? Number(delivery.distanceKm || 0),
+      distanceKm: routeResult?.distanceKm ?? fallbackStoredDistance,
+      roadDistanceKm:
+        routeResult !== null
+          ? routeResult.roadDistanceKm
+          : computedSource === "GOOGLE_MAPS"
+            ? fallbackStoredDistance
+            : null,
+      isEstimatedFallback:
+        routeResult?.isEstimatedFallback ?? (computedSource !== "GOOGLE_MAPS"),
       durationMins: routeResult?.durationMins ?? delivery.estimatedDurationMins ?? null,
       staticDurationMins: routeResult?.staticDurationMins ?? null,
       polyline: routeResult?.polyline ?? delivery.routePolyline ?? null,
+      routeDescription: routeResult?.routeDescription ?? savedNotes.routeDescription ?? null,
+      steps: routeResult?.steps ?? (Array.isArray(savedNotes.steps) ? savedNotes.steps : []),
+      alternativeRoutes: routeResult?.alternativeRoutes ?? [],
       travelModeUsed: routeResult?.travelModeUsed ?? delivery.routeTravelMode ?? null,
-      source: routeResult?.source ?? (delivery.routePolyline ? "GOOGLE_MAPS" : "FALLBACK_CALCULATION"),
+      source: computedSource,
       routeStatus: routeResult?.routeStatus ?? (effectiveOrigin && effectiveDestination ? "OK" : "UNAVAILABLE"),
       warningMessage: routeResult?.warningMessage ?? (!effectiveOrigin || !effectiveDestination ? "Pickup or dropoff coordinates are missing." : undefined),
       navigationUrl: routeResult?.navigationUrl ?? null,

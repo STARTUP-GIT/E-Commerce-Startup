@@ -219,9 +219,11 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
           if (!cross.trim() && loc.cross) setCross(loc.cross);
           if (!area.trim() && (loc.area || loc.addressLine2)) setArea(loc.area || loc.addressLine2);
           if (!landmark.trim() && loc.landmark) setLandmark(loc.landmark);
-          if (!pickupCity.trim() && (loc.city || loc.district)) {
-            setPickupCity(loc.city || loc.district);
-            setPickupDistrict(loc.district || loc.city);
+          if (!pickupCity.trim() && loc.city) {
+            setPickupCity(loc.city);
+          }
+          if (!pickupDistrict.trim() && loc.district) {
+            setPickupDistrict(loc.district);
           }
           if (!pickupState.trim() && loc.state) setPickupState(loc.state);
           if (!pickupPostal.trim() && loc.postalCode) setPickupPostal(loc.postalCode);
@@ -283,10 +285,28 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
         // fallback to prediction text if details lookup fails
       }
     }
+    if (typeof resolved.latitude === 'number' && typeof resolved.longitude === 'number') {
+      const lat = Number(resolved.latitude.toFixed(6));
+      const lng = Number(resolved.longitude.toFixed(6));
+      setPickupLat(String(lat));
+      setPickupLng(String(lng));
+      try {
+        const rev = await axiosInstance.post('/api/locations/resolve', {
+          latitude: lat,
+          longitude: lng,
+          userRole: 'SELLER',
+        });
+        if (rev.data?.resolvedLocation) {
+          resolved = { ...resolved, ...rev.data.resolvedLocation, placeId: resolved.placeId || rev.data.resolvedLocation.placeId };
+        }
+      } catch {
+        // fallback to prediction/place details
+      }
+    }
     if (resolved.placeId) setPlaceId(resolved.placeId);
     if (!doorNo.trim() && resolved.doorNo) setDoorNo(resolved.doorNo);
     if (!buildingName.trim() && resolved.buildingName) setBuildingName(resolved.buildingName);
-    if (!street.trim() && resolved.street) setStreet(resolved.street);
+    if (!street.trim() && (resolved.street || resolved.nearestRoadName)) setStreet(resolved.street || resolved.nearestRoadName);
     if (!cross.trim() && resolved.cross) setCross(resolved.cross);
     if (!area.trim() && resolved.area) setArea(resolved.area);
     if (!landmark.trim() && resolved.landmark) setLandmark(resolved.landmark);
@@ -294,8 +314,6 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
     if (resolved.district) setPickupDistrict(resolved.district);
     if (resolved.state) setPickupState(resolved.state);
     if (resolved.postalCode) setPickupPostal(resolved.postalCode);
-    if (typeof resolved.latitude === 'number') setPickupLat(String(resolved.latitude));
-    if (typeof resolved.longitude === 'number') setPickupLng(String(resolved.longitude));
     setLocationSource('ADDRESS_SEARCHED');
     setAccuracyMeters(typeof resolved.accuracyMeters === 'number' ? resolved.accuracyMeters : null);
     setLastLocationUpdatedAt(new Date().toISOString());
@@ -886,7 +904,7 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
               <View style={{ flex: 1 }}>
                 <Input
                   label="City / Town *"
-                  placeholder="e.g. Mysuru"
+                  placeholder="Enter city or town"
                   value={pickupCity}
                   onChangeText={setPickupCity}
                 />
@@ -894,7 +912,7 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
               <View style={{ flex: 1 }}>
                 <Input
                   label="District *"
-                  placeholder="e.g. Mysuru District"
+                  placeholder="Enter district"
                   value={pickupDistrict}
                   onChangeText={setPickupDistrict}
                 />
@@ -905,7 +923,7 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
               <View style={{ flex: 1 }}>
                 <Input
                   label="State *"
-                  placeholder="e.g. Karnataka"
+                  placeholder="Enter state"
                   value={pickupState}
                   onChangeText={setPickupState}
                 />
@@ -913,7 +931,7 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
               <View style={{ flex: 1 }}>
                 <Input
                   label="PIN Code * (6 digits)"
-                  placeholder="e.g. 570001"
+                  placeholder="6-digit PIN"
                   keyboardType="number-pad"
                   maxLength={6}
                   value={pickupPostal}
@@ -938,7 +956,7 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
                 <View style={{ flex: 1 }}>
                   <Input
                     label="Latitude"
-                    placeholder="12.3000"
+                    placeholder="Latitude"
                     keyboardType="numeric"
                     value={pickupLat}
                     onChangeText={setPickupLat}
@@ -947,7 +965,7 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
                 <View style={{ flex: 1 }}>
                   <Input
                     label="Longitude"
-                    placeholder="76.6500"
+                    placeholder="Longitude"
                     keyboardType="numeric"
                     value={pickupLng}
                     onChangeText={setPickupLng}

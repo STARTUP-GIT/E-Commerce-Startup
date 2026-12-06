@@ -3,6 +3,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Layers, MapPin, Navigation } from "lucide-react";
 import {
+  ATLAS_DARK_MAP_STYLES,
+  decodeEncodedPolyline,
   getBrowserGoogleMapsKey,
   loadGoogleMapsBrowserApi,
   type GoogleMapInstance,
@@ -35,37 +37,6 @@ function isValidCoord(lat?: number | null, lng?: number | null): lat is number {
   );
 }
 
-function decodePolyline(encoded?: string | null): LatLng[] {
-  if (!encoded) return [];
-  const pts: LatLng[] = [];
-  let idx = 0;
-  let lat = 0;
-  let lng = 0;
-  while (idx < encoded.length) {
-    let shift = 0;
-    let res = 0;
-    let b = 0;
-    do {
-      b = encoded.charCodeAt(idx++) - 63;
-      res |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20 && idx < encoded.length);
-    lat += res & 1 ? ~(res >> 1) : res >> 1;
-
-    shift = 0;
-    res = 0;
-    do {
-      b = encoded.charCodeAt(idx++) - 63;
-      res |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20 && idx < encoded.length);
-    lng += res & 1 ? ~(res >> 1) : res >> 1;
-
-    pts.push({ lat: lat / 1e5, lng: lng / 1e5 });
-  }
-  return pts;
-}
-
 export function CustomerDeliveryRouteCard({
   delivery,
 }: CustomerDeliveryRouteCardProps) {
@@ -79,7 +50,7 @@ export function CustomerDeliveryRouteCard({
 
   const rider = delivery.deliveryPartner;
   const decodedPoints = useMemo(
-    () => decodePolyline(delivery.routePolyline),
+    () => (delivery.routePolyline ? decodeEncodedPolyline(delivery.routePolyline) : []),
     [delivery.routePolyline]
   );
 
@@ -106,6 +77,7 @@ export function CustomerDeliveryRouteCard({
             center,
             zoom: 14,
             mapTypeId: mapType,
+            styles: mapType === "roadmap" ? ATLAS_DARK_MAP_STYLES : undefined,
             disableDefaultUI: true,
             zoomControl: true,
           });
@@ -113,6 +85,9 @@ export function CustomerDeliveryRouteCard({
 
         const map = mapRef.current;
         map.setMapTypeId(mapType);
+        map.setOptions?.({
+          styles: mapType === "roadmap" ? ATLAS_DARK_MAP_STYLES : undefined,
+        });
 
         overlaysRef.current.forEach((o) => o.setMap(null));
         overlaysRef.current = [];

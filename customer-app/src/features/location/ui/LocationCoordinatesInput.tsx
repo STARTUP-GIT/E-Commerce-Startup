@@ -19,10 +19,13 @@ import {
 } from 'lucide-react';
 
 import {
+  ATLAS_DARK_MAP_STYLES,
   fetchPlaceDetailsBrowserNew,
   getBrowserGoogleMapsKey,
   loadGoogleMapsBrowserApi,
+  resetGoogleMapsLoader,
   searchPlacesBrowserNew,
+  startAccurateGeolocationWatch,
 } from '@/lib/googleMaps';
 
 export interface CustomerResolvedLocation {
@@ -31,15 +34,20 @@ export interface CustomerResolvedLocation {
   street?: string;
   cross?: string;
   area?: string;
+  sublocality?: string;
   landmark?: string;
+  nearestRoadName?: string;
   addressLine1?: string;
   addressLine2?: string;
   city?: string;
   district?: string;
   state?: string;
   postalCode?: string;
+  country?: string;
   formattedAddress?: string;
   placeId?: string;
+  geocodeStatus?: string;
+  geocodeError?: string;
   locationSource?: 'GPS_DETECTED' | 'GPS_APPROXIMATE' | 'ADDRESS_SEARCHED' | 'MAP_PIN_SELECTED' | 'MANUALLY_ENTERED';
   accuracyMeters?: number | null;
   lastLocationUpdatedAt?: string;
@@ -94,6 +102,7 @@ export function LocationCoordinatesInput({
   const [mapsLoaded, setMapsLoaded] = useState(false);
   const [mapAuthError, setMapAuthError] = useState(false);
   const [mapLoadError, setMapLoadError] = useState(false);
+  const [mapLoadAttempt, setMapLoadAttempt] = useState(0);
   const [mapType, setMapType] = useState<'roadmap' | 'satellite'>('roadmap');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
@@ -104,11 +113,10 @@ export function LocationCoordinatesInput({
   const mapInstanceRef = useRef<any>(null);
   const markerRef = useRef<any>(null);
   const gpsMarkerRef = useRef<any>(null);
-  const circleRef = useRef<any>(null);
   const isInternalMoveRef = useRef(false);
   const searchDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const pinGeocodeDebounceRef = useRef<NodeJS.Timeout | null>(null);
-  const watchIdRef = useRef<number | null>(null);
+  const stopGeoWatchRef = useRef<(() => void) | null>(null);
   const watchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const activeGeocodeReqId = useRef(0);
   const sessionTokenRef = useRef<string>('');
@@ -135,8 +143,9 @@ export function LocationCoordinatesInput({
 
   useEffect(() => {
     return () => {
-      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
+      if (stopGeoWatchRef.current) {
+        stopGeoWatchRef.current();
+        stopGeoWatchRef.current = null;
       }
       if (watchTimeoutRef.current) clearTimeout(watchTimeoutRef.current);
       if (pinGeocodeDebounceRef.current) clearTimeout(pinGeocodeDebounceRef.current);
@@ -186,7 +195,7 @@ export function LocationCoordinatesInput({
     return () => {
       cancelled = true;
     };
-  }, [showMap, googleMapsApiKey]);
+  }, [showMap, googleMapsApiKey, mapLoadAttempt]);
 
   // 2. Initialize Google Map once loaded & shown
   useEffect(() => {
@@ -202,6 +211,7 @@ export function LocationCoordinatesInput({
       center: { lat: centerLat, lng: centerLng },
       zoom: hasValidCoords ? 18 : 5,
       mapTypeId: mapType,
+      styles: mapType === 'roadmap' ? ATLAS_DARK_MAP_STYLES : undefined,
       zoomControl: true,
       streetViewControl: false,
       mapTypeControl: false,
@@ -278,13 +288,15 @@ export function LocationCoordinatesInput({
       mapInstanceRef.current = null;
       markerRef.current = null;
       gpsMarkerRef.current = null;
-      circleRef.current = null;
     }
   }, [showMap]);
 
   useEffect(() => {
     if (mapInstanceRef.current) {
       mapInstanceRef.current.setMapTypeId(mapType);
+      mapInstanceRef.current.setOptions?.({
+        styles: mapType === 'roadmap' ? ATLAS_DARK_MAP_STYLES : undefined,
+      });
     }
   }, [mapType]);
 
@@ -325,7 +337,7 @@ export function LocationCoordinatesInput({
       markerRef.current.setMap(null);
     }
 
-    // Device GPS dot & circle
+    // Device GPS dot (kept visually independent from the user's selected delivery pin)
     if (deviceCoords) {
       if (!gpsMarkerRef.current) {
         gpsMarkerRef.current = new google.maps.Marker({
@@ -346,28 +358,24 @@ export function LocationCoordinatesInput({
         gpsMarkerRef.current.setMap(mapInstanceRef.current);
         gpsMarkerRef.current.setPosition(deviceCoords);
       }
-
-      if (circleRef.current) {
-        circleRef.current.setMap(null);
-        circleRef.current = null;
-      }
-      if (accuracyMeters && accuracyMeters > 0) {
-        const color = accuracyMeters > 30 ? '#EF4444' : accuracyMeters > 15 ? '#F59E0B' : '#10B981';
-        circleRef.current = new google.maps.Circle({
-          map: mapInstanceRef.current,
-          center: deviceCoords,
-          radius: accuracyMeters,
-          strokeColor: color,
-          strokeOpacity: 0.75,
-          strokeWeight: 1.5,
-          fillColor: color,
-          fillOpacity: 0.12,
-        });
-      }
     }
-  }, [numLat, numLng, hasValidCoords, deviceCoords, accuracyMeters, disabled]);
+  }, [numLat, numLng, hasValidCoords, deviceCoords, disabled]);
+
+  const stopGpsWatch = useCallback(() => {
+    if (stopGeoWatchRef.current) {
+      stopGeoWatchRef.current();
+      stopGeoWatchRef.current = null;
+    }
+    if (watchTimeoutRef.current) {
+      clearTimeout(watchTimeoutRef.current);
+      watchTimeoutRef.current = null;
+    }
+    setIsLocating(false);
+  }, []);
 
   const handlePinMoved = (lat: number, lng: number) => {
+    // Preserve manually selected pin independently from live GPS watcher
+    stopGpsWatch();
     const nowIso = new Date().toISOString();
     isInternalMoveRef.current = true;
     setLatInput(String(lat));
@@ -376,23 +384,25 @@ export function LocationCoordinatesInput({
     setAccuracyMeters(null);
     setPlaceId('');
     setLastUpdatedAt(nowIso);
+    setGeoError(null);
     onChangeRef.current({ latitude: lat, longitude: lng });
 
     if (pinGeocodeDebounceRef.current) clearTimeout(pinGeocodeDebounceRef.current);
     const reqId = ++activeGeocodeReqId.current;
     pinGeocodeDebounceRef.current = setTimeout(() => {
       resolveAddress(lat, lng, reqId, 'MAP_PIN_SELECTED', null, nowIso);
-    }, 350);
+    }, 300);
   };
 
-  // Reverse geocodes coordinates via authoritative backend service
+  // Reverse geocodes exact coordinates via authoritative backend Google Geocoding + Roads API service
   const resolveAddress = async (
     lat: number,
     lng: number,
     reqId: number,
     source: CustomerResolvedLocation['locationSource'],
     acc: number | null,
-    updatedIso: string
+    updatedIso: string,
+    placeSupplemental?: Partial<CustomerResolvedLocation>
   ) => {
     try {
       const res = await fetch('/api/locations/resolve', {
@@ -400,163 +410,156 @@ export function LocationCoordinatesInput({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ latitude: lat, longitude: lng, userRole: 'CUSTOMER' }),
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (reqId === activeGeocodeReqId.current) {
+          setGeoError('Unable to resolve address from Google Geocoding right now. Please enter fields manually.');
+        }
+        return;
+      }
       const data = await res.json();
       if (reqId !== activeGeocodeReqId.current) return;
 
       const loc = data?.resolvedLocation;
+      const geocodeStatus = data?.geocodeStatus || loc?.geocodeStatus;
+      const geocodeError = data?.geocodeError || loc?.geocodeError;
+
+      if (geocodeStatus && geocodeStatus !== 'OK' && !loc) {
+        setGeoError(
+          geocodeError ||
+            'Google Geocoding could not resolve an address for these coordinates. Please fill address fields manually.'
+        );
+        return;
+      }
+
       if (loc) {
-        if (loc.placeId) setPlaceId(loc.placeId);
+        const finalPlaceId = placeSupplemental?.placeId || loc.placeId;
+        if (finalPlaceId) setPlaceId(finalPlaceId);
+        setGeoError(null);
         if (onAddressResolvedRef.current) {
           onAddressResolvedRef.current({
-            doorNo: loc.doorNo,
-            buildingName: loc.buildingName,
-            street: loc.street,
-            cross: loc.cross,
-            area: loc.area || loc.serviceArea,
-            landmark: loc.landmark,
-            addressLine1: loc.addressLine1 || loc.street,
-            addressLine2: loc.addressLine2 || loc.area,
-            city: loc.city || loc.district,
-            district: loc.district || loc.city,
-            state: loc.state,
-            postalCode: loc.postalCode,
-            formattedAddress: loc.formattedAddress,
-            placeId: loc.placeId,
+            doorNo: loc.doorNo || placeSupplemental?.doorNo,
+            buildingName: loc.buildingName || placeSupplemental?.buildingName,
+            street: loc.street || loc.nearestRoadName || placeSupplemental?.street,
+            cross: loc.cross || placeSupplemental?.cross,
+            area: loc.area || loc.serviceArea || placeSupplemental?.area,
+            sublocality: loc.sublocality || placeSupplemental?.sublocality,
+            landmark: loc.landmark || placeSupplemental?.landmark,
+            nearestRoadName: loc.nearestRoadName,
+            addressLine1: loc.addressLine1 || loc.street || placeSupplemental?.addressLine1,
+            addressLine2: loc.addressLine2 || loc.area || placeSupplemental?.addressLine2,
+            city: loc.city || placeSupplemental?.city,
+            district: loc.district || placeSupplemental?.district,
+            state: loc.state || placeSupplemental?.state,
+            postalCode: loc.postalCode || placeSupplemental?.postalCode,
+            country: loc.country || placeSupplemental?.country,
+            formattedAddress: loc.formattedAddress || placeSupplemental?.formattedAddress,
+            placeId: finalPlaceId,
+            geocodeStatus,
+            geocodeError,
             locationSource: source,
             accuracyMeters: acc,
             lastLocationUpdatedAt: updatedIso,
-            forceReplace: false,
+            forceReplace: placeSupplemental?.forceReplace ?? false,
           });
         }
-        setGeoSuccess('Pin coordinates updated. Review address fields below before saving.');
+        setGeoSuccess(
+          source === 'ADDRESS_SEARCHED'
+            ? 'Place located and reverse-geocoded. Drag pin to fine-tune entrance or edit fields below.'
+            : 'Pin coordinates updated. Review address fields below before saving.'
+        );
       }
     } catch {
-      // Keep selected coordinates on network failure
+      if (reqId === activeGeocodeReqId.current) {
+        setGeoError('Network error while resolving coordinates. Selected pin coordinates are preserved.');
+      }
     }
   };
 
-  // High-accuracy GPS acquisition with stale-reading rejection and poor-accuracy retry
+  // High-accuracy GPS acquisition using watchPosition + getCurrentPosition with timestamp & accuracy checks
   const handleUseCurrentLocation = () => {
     setGeoError(null);
     setGeoSuccess(null);
+    stopGpsWatch();
 
     if (typeof window === 'undefined' || !navigator.geolocation) {
       setGeoError('Geolocation is not supported in this browser. Please search or enter your address manually.');
       return;
     }
 
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
-    }
-    if (watchTimeoutRef.current) clearTimeout(watchTimeoutRef.current);
-
     setIsLocating(true);
     let bestAcc = Infinity;
-    let hasFresh = false;
+    let hasCentredOnce = false;
+    let lastGeocodedKey = '';
 
-    const processPosition = (pos: GeolocationPosition) => {
-      if (pos.timestamp && Date.now() - pos.timestamp > 30000) {
-        return; // Reject stale GPS reading
-      }
-      hasFresh = true;
-      const lat = Number(pos.coords.latitude.toFixed(6));
-      const lng = Number(pos.coords.longitude.toFixed(6));
-      const rawAcc = pos.coords.accuracy;
-      const acc = typeof rawAcc === 'number' && Number.isFinite(rawAcc) && rawAcc > 0 ? Math.round(rawAcc) : null;
-      const nowIso = new Date(pos.timestamp || Date.now()).toISOString();
+    const stopWatch = startAccurateGeolocationWatch({
+      enableHighAccuracy: true,
+      timeoutMs: 15000,
+      maxCacheAgeMs: 15000,
+      onFix: (fix) => {
+        const { latitude: lat, longitude: lng, accuracyMeters: acc, timestamp } = fix;
+        const nowIso = new Date(timestamp || Date.now()).toISOString();
+        setDeviceCoords({ lat, lng });
 
-      setDeviceCoords({ lat, lng });
+        const improved = (acc ?? Infinity) < bestAcc || !hasCentredOnce;
+        if (improved) {
+          if (acc !== null) bestAcc = acc;
+          const src = acc !== null && acc <= 20 ? 'GPS_DETECTED' : 'GPS_APPROXIMATE';
+          setAccuracyMeters(acc);
+          setLocationSource(src);
+          setLastUpdatedAt(nowIso);
+          setPlaceId('');
+          isInternalMoveRef.current = true;
+          setLatInput(String(lat));
+          setLngInput(String(lng));
+          onChangeRef.current({ latitude: lat, longitude: lng });
 
-      if ((acc ?? Infinity) < bestAcc || !hasValidCoords) {
-        bestAcc = acc ?? Infinity;
-        const src = acc !== null && acc <= 15 ? 'GPS_DETECTED' : 'GPS_APPROXIMATE';
-        setAccuracyMeters(acc);
-        setLocationSource(src);
-        setLastUpdatedAt(nowIso);
-        setPlaceId('');
-        setLatInput(String(lat));
-        setLngInput(String(lng));
-        onChangeRef.current({ latitude: lat, longitude: lng });
+          if (mapInstanceRef.current) {
+            mapInstanceRef.current.panTo({ lat, lng });
+            if (!hasCentredOnce || (mapInstanceRef.current.getZoom?.() ?? 0) < 16) {
+              mapInstanceRef.current.setZoom(18);
+            }
+            if (markerRef.current) {
+              markerRef.current.setMap(mapInstanceRef.current);
+              markerRef.current.setPosition({ lat, lng });
+            }
+          }
+          hasCentredOnce = true;
 
-        if (mapInstanceRef.current) {
-          mapInstanceRef.current.panTo({ lat, lng });
-          mapInstanceRef.current.setZoom(18);
-          if (markerRef.current) {
-            markerRef.current.setMap(mapInstanceRef.current);
-            markerRef.current.setPosition({ lat, lng });
+          const coordKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+          if (coordKey !== lastGeocodedKey) {
+            lastGeocodedKey = coordKey;
+            const reqId = ++activeGeocodeReqId.current;
+            resolveAddress(lat, lng, reqId, src, acc, nowIso);
+          }
+
+          if (acc !== null && acc > 30) {
+            setGeoSuccess(
+              `Device reported ±${acc}m GPS accuracy (coarse signal). Drag the pin or search to set your exact entrance.`
+            );
+          } else if (acc !== null) {
+            setGeoSuccess(`GPS fix acquired (reported accuracy ±${acc}m). Drag pin if you need to adjust.`);
+          } else {
+            setGeoSuccess('Device GPS location acquired. Confirm pin position on the map.');
           }
         }
 
-        const reqId = ++activeGeocodeReqId.current;
-        resolveAddress(lat, lng, reqId, src, acc, nowIso);
-
-        if (acc !== null && acc > 30) {
-          setGeoSuccess(`Device reported ±${acc}m GPS accuracy. Drag the pin or search to adjust to your exact entrance.`);
-        } else if (acc !== null) {
-          setGeoSuccess(`Device GPS acquired (±${acc}m). Confirm entrance pin on the map.`);
-        } else {
-          setGeoSuccess('Device GPS location acquired. Confirm entrance pin on the map.');
-        }
-      }
-
-      if (acc !== null && acc <= 15 && watchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-        if (watchTimeoutRef.current) clearTimeout(watchTimeoutRef.current);
-        setIsLocating(false);
-      }
-    };
-
-    const handleGpsError = (err: GeolocationPositionError) => {
-      setIsLocating(false);
-      if (watchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-      }
-      if (err.code === err.PERMISSION_DENIED) {
-        setGeoError('Location permission denied. Search your address above or place the pin manually on the map.');
-      } else if (err.code === err.POSITION_UNAVAILABLE) {
-        setGeoError('GPS signal unavailable on this device. Please search or place the pin manually.');
-      } else if (err.code === err.TIMEOUT) {
-        setGeoError('Location request timed out. Please retry GPS or search your address manually.');
-      } else {
-        setGeoError('Failed to retrieve current location.');
-      }
-    };
-
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        processPosition(pos);
-        const rawAcc = pos.coords.accuracy;
-        const isStale = Boolean(pos.timestamp && Date.now() - pos.timestamp > 30000);
-        if (isStale || !rawAcc || rawAcc > 30) {
-          watchIdRef.current = navigator.geolocation.watchPosition(processPosition, () => {}, {
-            enableHighAccuracy: true,
-            maximumAge: 0,
-          });
-          watchTimeoutRef.current = setTimeout(() => {
-            if (watchIdRef.current !== null) {
-              navigator.geolocation.clearWatch(watchIdRef.current);
-              watchIdRef.current = null;
-            }
-            setIsLocating(false);
-            if (!hasFresh) {
-              setGeoError('Only stale GPS readings were received. Please retry or search your address manually.');
-            }
-          }, 12000);
-        } else {
-          setIsLocating(false);
+        if (acc !== null && acc <= 15) {
+          stopGpsWatch();
         }
       },
-      handleGpsError,
-      {
-        enableHighAccuracy: true,
-        timeout: 15000,
-        maximumAge: 0,
+      onError: (message) => {
+        stopGpsWatch();
+        setGeoError(message);
+      },
+    });
+
+    stopGeoWatchRef.current = stopWatch;
+    watchTimeoutRef.current = setTimeout(() => {
+      stopGpsWatch();
+      if (!hasCentredOnce) {
+        setGeoError('Timed out waiting for a fresh GPS reading. Retry GPS or place your pin manually.');
       }
-    );
+    }, 20000);
   };
 
   // Places Autocomplete (New) search with session token
@@ -605,6 +608,7 @@ export function LocationCoordinatesInput({
   };
 
   const handleSelectSearchResult = async (r: any) => {
+    stopGpsWatch();
     setShowSearchResults(false);
     setSearchQuery(r.formattedAddress || r.mainText || r.street || '');
     const nowIso = new Date().toISOString();
@@ -629,6 +633,7 @@ export function LocationCoordinatesInput({
         if (place && typeof place.latitude === 'number' && typeof place.longitude === 'number') {
           const lat = Number(place.latitude.toFixed(6));
           const lng = Number(place.longitude.toFixed(6));
+          isInternalMoveRef.current = true;
           setLatInput(String(lat));
           setLngInput(String(lng));
           setAccuracyMeters(null);
@@ -646,29 +651,27 @@ export function LocationCoordinatesInput({
             }
           }
 
-          if (onAddressResolvedRef.current) {
-            onAddressResolvedRef.current({
-              doorNo: place.doorNo,
-              buildingName: place.buildingName,
-              street: place.street,
-              cross: place.cross,
-              area: place.area,
-              landmark: place.landmark,
-              addressLine1: place.addressLine1 || place.street,
-              addressLine2: place.addressLine2 || place.area,
-              city: place.city || place.district,
-              district: place.district || place.city,
-              state: place.state,
-              postalCode: place.postalCode,
-              formattedAddress: place.formattedAddress,
-              placeId: place.placeId || r.placeId,
-              locationSource: 'ADDRESS_SEARCHED',
-              accuracyMeters: null,
-              lastLocationUpdatedAt: nowIso,
-              forceReplace: true,
-            });
-          }
-          setGeoSuccess('Place selected. Drag the pin if needed to fine-tune your entrance.');
+          // Always reverse-geocode the selected coordinates via backend Geocoding API + Roads API
+          const reqId = ++activeGeocodeReqId.current;
+          await resolveAddress(lat, lng, reqId, 'ADDRESS_SEARCHED', null, nowIso, {
+            doorNo: place.doorNo,
+            buildingName: place.buildingName,
+            street: place.street,
+            cross: place.cross,
+            area: place.area,
+            sublocality: place.sublocality,
+            landmark: place.landmark,
+            addressLine1: place.addressLine1 || place.street,
+            addressLine2: place.addressLine2 || place.area,
+            city: place.city,
+            district: place.district,
+            state: place.state,
+            postalCode: place.postalCode,
+            country: place.country,
+            formattedAddress: place.formattedAddress,
+            placeId: place.placeId || r.placeId,
+            forceReplace: true,
+          });
           return;
         }
       } catch {
@@ -679,6 +682,7 @@ export function LocationCoordinatesInput({
     if (r.latitude && r.longitude) {
       const lat = Number(Number(r.latitude).toFixed(6));
       const lng = Number(Number(r.longitude).toFixed(6));
+      isInternalMoveRef.current = true;
       setLatInput(String(lat));
       setLngInput(String(lng));
       setLocationSource('ADDRESS_SEARCHED');
@@ -687,28 +691,31 @@ export function LocationCoordinatesInput({
       setLastUpdatedAt(nowIso);
       onChangeRef.current({ latitude: lat, longitude: lng });
 
-      if (onAddressResolvedRef.current) {
-        onAddressResolvedRef.current({
-          doorNo: r.doorNo,
-          buildingName: r.buildingName,
-          street: r.street,
-          cross: r.cross,
-          area: r.area,
-          landmark: r.landmark,
-          addressLine1: r.addressLine1 || r.street,
-          addressLine2: r.addressLine2 || r.area,
-          city: r.city || r.district,
-          district: r.district || r.city,
-          state: r.state,
-          postalCode: r.postalCode,
-          formattedAddress: r.formattedAddress,
-          placeId: r.placeId,
-          locationSource: 'ADDRESS_SEARCHED',
-          accuracyMeters: null,
-          lastLocationUpdatedAt: nowIso,
-          forceReplace: true,
-        });
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.panTo({ lat, lng });
+        mapInstanceRef.current.setZoom(18);
       }
+
+      const reqId = ++activeGeocodeReqId.current;
+      await resolveAddress(lat, lng, reqId, 'ADDRESS_SEARCHED', null, nowIso, {
+        doorNo: r.doorNo,
+        buildingName: r.buildingName,
+        street: r.street,
+        cross: r.cross,
+        area: r.area,
+        sublocality: r.sublocality,
+        landmark: r.landmark,
+        addressLine1: r.addressLine1 || r.street,
+        addressLine2: r.addressLine2 || r.area,
+        city: r.city,
+        district: r.district,
+        state: r.state,
+        postalCode: r.postalCode,
+        country: r.country,
+        formattedAddress: r.formattedAddress,
+        placeId: r.placeId,
+        forceReplace: true,
+      });
     }
   };
 
@@ -755,14 +762,14 @@ export function LocationCoordinatesInput({
             type="button"
             variant="outline"
             size="sm"
-            onClick={handleUseCurrentLocation}
-            disabled={disabled || isLocating}
+            onClick={isLocating ? stopGpsWatch : handleUseCurrentLocation}
+            disabled={disabled}
             className="h-8 text-[11px] border-purple-500/30 hover:border-purple-500/50 text-purple-300 hover:text-purple-200 bg-purple-500/10 hover:bg-purple-500/20 gap-1.5 cursor-pointer"
           >
             {isLocating ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Locating...</span>
+                <span>Stop GPS</span>
               </>
             ) : (
               <>
@@ -851,7 +858,7 @@ export function LocationCoordinatesInput({
           <div ref={mapContainerRef} style={{ width: '100%', height: '250px', minHeight: '250px' }} />
 
           {(!googleMapsApiKey || mapAuthError || mapLoadError) && (
-            <div className="absolute inset-0 bg-zinc-950/90 p-4 flex flex-col items-center justify-center text-center z-20 space-y-2">
+            <div className="absolute inset-0 bg-zinc-950/90 p-4 flex flex-col items-center justify-center text-center z-20 space-y-2.5">
               <AlertTriangle className="h-5 w-5 text-amber-400" />
               <p className="text-xs font-semibold text-white">
                 {!googleMapsApiKey
@@ -863,6 +870,21 @@ export function LocationCoordinatesInput({
               <p className="text-[11px] text-white/60 max-w-sm">
                 You can still search above, use GPS, or enter coordinates and address fields manually.
               </p>
+              {googleMapsApiKey && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetGoogleMapsLoader();
+                    setMapAuthError(false);
+                    setMapLoadError(false);
+                    setMapsLoaded(false);
+                    setMapLoadAttempt((n) => n + 1);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-purple-600/80 hover:bg-purple-600 text-[11px] font-semibold text-white cursor-pointer"
+                >
+                  Retry Loading Map
+                </button>
+              )}
             </div>
           )}
 
@@ -880,28 +902,16 @@ export function LocationCoordinatesInput({
             </div>
           )}
 
-          {/* Compact Bottom-left Accuracy / Pin Status */}
+          {/* Compact Bottom-left Pin Status */}
           <div className="absolute bottom-2.5 left-2.5 z-10 pointer-events-none">
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/80 backdrop-blur-md text-[10px] text-white/90 border border-white/10">
-              {accuracyMeters !== null && accuracyMeters > 0 ? (
-                <>
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      accuracyMeters <= 15 ? 'bg-emerald-400' : accuracyMeters <= 30 ? 'bg-amber-400' : 'bg-rose-400'
-                    }`}
-                  />
-                  <span>
-                    Device GPS: ±{Math.round(accuracyMeters)}m
-                    {accuracyMeters > 30 ? ' · drag pin to exact entrance' : ''}
-                  </span>
-                </>
-              ) : (
-                <span>
-                  {hasValidCoords
-                    ? 'Drag pin or tap map to set exact building entrance'
-                    : 'Search address, use GPS, or tap map to drop pin'}
-                </span>
-              )}
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/80 backdrop-blur-md text-[10px] text-white/85 border border-white/10">
+              <span>
+                {accuracyMeters !== null && accuracyMeters > 0
+                  ? `GPS ±${Math.round(accuracyMeters)}m${accuracyMeters > 30 ? ' — drag pin to exact entrance' : ''}`
+                  : hasValidCoords
+                  ? 'Drag pin or tap map to adjust entrance'
+                  : 'Search address, use GPS, or tap map to place pin'}
+              </span>
             </div>
           </div>
         </div>

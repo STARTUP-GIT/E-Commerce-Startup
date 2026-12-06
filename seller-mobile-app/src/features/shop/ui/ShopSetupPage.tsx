@@ -143,8 +143,10 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
               setSelectedState(loc.state);
             }
           }
-          if (loc.city || loc.district) {
-            setSelectedCity(loc.city || loc.district);
+          if (loc.district) {
+            setSelectedCity(loc.district);
+          } else if (loc.city) {
+            setSelectedCity(loc.city);
           }
 
           if (loc.hasMissingDoorNo || !loc.doorNo) {

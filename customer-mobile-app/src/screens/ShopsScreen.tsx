@@ -20,18 +20,7 @@ import { shopService, Shop } from '../services/shop.service';
 import { RootStackParamList } from '../navigation/types';
 import { colors } from '../theme/colors';
 
-const DEFAULT_SHOPS: Shop[] = [
-  {
-    id: 'cmrek8jw7001rcn21mhcpm3gb',
-    name: 'Tester-Shop',
-    slug: 'shoper',
-    description: 'A shop created for testing',
-    defaultPickupAddress: {
-      city: 'Mysuru',
-      state: 'Karnataka',
-    },
-  },
-];
+const DEFAULT_SHOPS: Shop[] = [];
 
 export const ShopsScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();

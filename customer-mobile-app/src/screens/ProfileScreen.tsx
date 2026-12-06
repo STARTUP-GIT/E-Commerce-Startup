@@ -54,9 +54,18 @@ export const ProfileScreen: React.FC = () => {
   // Address Form State
   const [addrFullName, setAddrFullName] = useState('');
   const [addrPhone, setAddrPhone] = useState('');
+  const [addrDoorNo, setAddrDoorNo] = useState('');
+  const [addrBuildingName, setAddrBuildingName] = useState('');
+  const [addrStreet, setAddrStreet] = useState('');
+  const [addrCross, setAddrCross] = useState('');
+  const [addrArea, setAddrArea] = useState('');
+  const [addrSublocality, setAddrSublocality] = useState('');
+  const [addrLandmark, setAddrLandmark] = useState('');
   const [addrLine1, setAddrLine1] = useState('');
+  const [addrFormattedAddress, setAddrFormattedAddress] = useState('');
   const [addrCity, setAddrCity] = useState('');
-  const [addrState, setAddrState] = useState('Karnataka');
+  const [addrDistrict, setAddrDistrict] = useState('');
+  const [addrState, setAddrState] = useState('');
   const [addrPostalCode, setAddrPostalCode] = useState('');
   const [addrLatitude, setAddrLatitude] = useState<number | null>(null);
   const [addrLongitude, setAddrLongitude] = useState<number | null>(null);
@@ -77,18 +86,32 @@ export const ProfileScreen: React.FC = () => {
     if (!loc) return;
     if (loc.placeId) setAddrPlaceId(loc.placeId);
     setAddrLocationSource(source);
-    const hasManualEdits = Boolean(addrLine1.trim() || addrPostalCode.trim());
+    const hasManualEdits = Boolean(addrStreet.trim() || addrLine1.trim() || addrPostalCode.trim());
 
     const applyFields = (overwrite: boolean) => {
-      const composed = [loc.doorNo, loc.buildingName, loc.street, loc.cross, loc.area]
+      if ((overwrite || !addrDoorNo.trim()) && loc.doorNo) setAddrDoorNo(loc.doorNo);
+      if ((overwrite || !addrBuildingName.trim()) && loc.buildingName) setAddrBuildingName(loc.buildingName);
+      if ((overwrite || !addrStreet.trim()) && (loc.street || loc.nearestRoadName)) {
+        setAddrStreet(loc.street || loc.nearestRoadName);
+      }
+      if ((overwrite || !addrCross.trim()) && loc.cross) setAddrCross(loc.cross);
+      if ((overwrite || !addrArea.trim()) && loc.area) setAddrArea(loc.area);
+      if ((overwrite || !addrSublocality.trim()) && loc.sublocality) setAddrSublocality(loc.sublocality);
+      if ((overwrite || !addrLandmark.trim()) && loc.landmark) setAddrLandmark(loc.landmark);
+      if ((overwrite || !addrFormattedAddress.trim()) && loc.formattedAddress) setAddrFormattedAddress(loc.formattedAddress);
+
+      const composed = [loc.doorNo, loc.buildingName, loc.street || loc.nearestRoadName, loc.cross, loc.area]
         .filter(Boolean)
         .join(', ');
       const lineValue = composed || loc.addressLine1 || loc.formattedAddress || '';
       if ((overwrite || !addrLine1.trim()) && lineValue) {
         setAddrLine1(lineValue);
       }
-      if ((overwrite || !addrCity.trim()) && (loc.city || loc.district)) {
-        setAddrCity(loc.city || loc.district);
+      if ((overwrite || !addrCity.trim()) && loc.city) {
+        setAddrCity(loc.city);
+      }
+      if ((overwrite || !addrDistrict.trim()) && loc.district) {
+        setAddrDistrict(loc.district);
       }
       if ((overwrite || !addrState.trim()) && loc.state) {
         setAddrState(loc.state);
@@ -142,8 +165,18 @@ export const ProfileScreen: React.FC = () => {
       if (fetched) details = fetched;
     }
     if (typeof details.latitude === 'number' && typeof details.longitude === 'number') {
-      setAddrLatitude(parseFloat(details.latitude.toFixed(6)));
-      setAddrLongitude(parseFloat(details.longitude.toFixed(6)));
+      const lat = parseFloat(details.latitude.toFixed(6));
+      const lng = parseFloat(details.longitude.toFixed(6));
+      setAddrLatitude(lat);
+      setAddrLongitude(lng);
+      try {
+        const rev = await locationService.resolveCoordinates(lat, lng);
+        if (rev?.resolvedLocation) {
+          details = { ...details, ...rev.resolvedLocation, placeId: details.placeId || rev.resolvedLocation.placeId };
+        }
+      } catch {
+        // fallback to place details returned
+      }
     }
     setAddrAccuracy(null);
     setAddrLastUpdatedAt(new Date().toISOString());
@@ -239,8 +272,11 @@ export const ProfileScreen: React.FC = () => {
   };
 
   const handleCreateAddress = async () => {
-    if (!addrFullName.trim() || !addrPhone.trim() || !addrLine1.trim() || !addrCity.trim() || !addrPostalCode.trim()) {
-      Alert.alert('Required Fields', 'Please complete all address fields.');
+    const composedLine1 =
+      addrLine1.trim() ||
+      [addrDoorNo, addrBuildingName, addrStreet].map((v) => v.trim()).filter(Boolean).join(', ');
+    if (!addrFullName.trim() || !addrPhone.trim() || !composedLine1 || (!addrCity.trim() && !addrDistrict.trim()) || !addrPostalCode.trim()) {
+      Alert.alert('Required Fields', 'Please complete Recipient Name, Phone, Address/Street, City/District, and Postal Code.');
       return;
     }
 
@@ -249,8 +285,16 @@ export const ProfileScreen: React.FC = () => {
       await locationService.createAddress({
         fullName: addrFullName.trim(),
         phone: addrPhone.trim(),
-        addressLine1: addrLine1.trim(),
-        city: addrCity.trim(),
+        addressLine1: composedLine1,
+        doorNo: addrDoorNo.trim() || undefined,
+        buildingName: addrBuildingName.trim() || undefined,
+        street: addrStreet.trim() || undefined,
+        cross: addrCross.trim() || undefined,
+        area: addrArea.trim() || undefined,
+        landmark: addrLandmark.trim() || undefined,
+        formattedAddress: addrFormattedAddress.trim() || undefined,
+        city: addrCity.trim() || addrDistrict.trim(),
+        district: addrDistrict.trim() || undefined,
         state: addrState.trim(),
         postalCode: addrPostalCode.trim(),
         latitude: addrLatitude ?? undefined,
@@ -264,8 +308,18 @@ export const ProfileScreen: React.FC = () => {
       setShowAddAddressModal(false);
       setAddrFullName('');
       setAddrPhone('');
+      setAddrDoorNo('');
+      setAddrBuildingName('');
+      setAddrStreet('');
+      setAddrCross('');
+      setAddrArea('');
+      setAddrSublocality('');
+      setAddrLandmark('');
+      setAddrFormattedAddress('');
       setAddrLine1('');
       setAddrCity('');
+      setAddrDistrict('');
+      setAddrState('');
       setAddrPostalCode('');
       setAddrLatitude(null);
       setAddrLongitude(null);
@@ -663,20 +717,65 @@ export const ProfileScreen: React.FC = () => {
                 style={styles.input}
               />
 
-              <Text style={styles.fieldLabel}>Street Address / House No.</Text>
+              <Text style={styles.fieldLabel}>Door / House No.</Text>
               <TextInput
-                value={addrLine1}
-                onChangeText={setAddrLine1}
-                placeholder="Flat / Building / Area"
+                value={addrDoorNo}
+                onChangeText={setAddrDoorNo}
+                placeholder="Door / Flat No."
                 placeholderTextColor={colors.foregroundDim}
                 style={styles.input}
               />
 
-              <Text style={styles.fieldLabel}>City / District</Text>
+              <Text style={styles.fieldLabel}>Building / Apartment</Text>
+              <TextInput
+                value={addrBuildingName}
+                onChangeText={setAddrBuildingName}
+                placeholder="Building / Complex"
+                placeholderTextColor={colors.foregroundDim}
+                style={styles.input}
+              />
+
+              <Text style={styles.fieldLabel}>Street / Road Name</Text>
+              <TextInput
+                value={addrStreet}
+                onChangeText={setAddrStreet}
+                placeholder="Street or road name"
+                placeholderTextColor={colors.foregroundDim}
+                style={styles.input}
+              />
+
+              <Text style={styles.fieldLabel}>Area / Sublocality / Cross</Text>
+              <TextInput
+                value={addrArea}
+                onChangeText={setAddrArea}
+                placeholder="Area / Locality"
+                placeholderTextColor={colors.foregroundDim}
+                style={styles.input}
+              />
+
+              <Text style={styles.fieldLabel}>Street Address Line 1</Text>
+              <TextInput
+                value={addrLine1}
+                onChangeText={setAddrLine1}
+                placeholder="Flat / Building / Street"
+                placeholderTextColor={colors.foregroundDim}
+                style={styles.input}
+              />
+
+              <Text style={styles.fieldLabel}>City / Town</Text>
               <TextInput
                 value={addrCity}
                 onChangeText={setAddrCity}
-                placeholder="e.g. Mysuru"
+                placeholder="City / Town"
+                placeholderTextColor={colors.foregroundDim}
+                style={styles.input}
+              />
+
+              <Text style={styles.fieldLabel}>District</Text>
+              <TextInput
+                value={addrDistrict}
+                onChangeText={setAddrDistrict}
+                placeholder="District"
                 placeholderTextColor={colors.foregroundDim}
                 style={styles.input}
               />

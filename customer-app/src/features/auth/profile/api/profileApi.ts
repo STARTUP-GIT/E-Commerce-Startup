@@ -23,6 +23,7 @@ export interface Address {
   street?: string;
   cross?: string;
   area?: string;
+  sublocality?: string;
   landmark?: string;
   locationSource?: string;
   accuracyMeters?: number | null;
@@ -75,6 +76,7 @@ export interface UpdateProfilePayload {
   street?: string;
   cross?: string;
   area?: string;
+  sublocality?: string;
   landmark?: string;
   locationSource?: string;
   accuracyMeters?: number | null;
@@ -103,6 +105,7 @@ export interface CreateAddressPayload {
   street?: string;
   cross?: string;
   area?: string;
+  sublocality?: string;
   landmark?: string;
   locationSource?: string;
   accuracyMeters?: number | null;

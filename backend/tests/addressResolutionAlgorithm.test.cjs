@@ -189,33 +189,89 @@ async function runTests() {
     });
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // TEST 5: Nominatim Fallback Layout Priority
+    // TEST 5: Google Geocoding API Layout Priority (No Nominatim Fallback)
     // ─────────────────────────────────────────────────────────────────────────────
-    await testAsync("5. Nominatim fallback prioritizes specific residential layout over suburb", async () => {
-        const result = await ServiceabilityService.resolveCoordinates(targetLat, targetLng);
+    await testAsync("5. Google Geocoding prioritizes specific residential layout and fails honestly without Nominatim", async () => {
+        const axios = (await import("axios")).default;
+        const { GoogleMapsService } = await import("../dist/src/modules/delivery/services/googleMaps.service.js");
+        const origGet = axios.get;
+        const origServerKey = process.env.GOOGLE_MAPS_SERVER_API_KEY;
+        const origLegacyKey = process.env.GOOGLE_MAPS_API_KEY;
 
-        console.log("\nResolved Result for (" + targetLat + ", " + targetLng + "):");
-        console.log(`  Door No:     ${result.doorNo || "(manual required)"}`);
-        console.log(`  Street:      ${result.street || "(empty)"}`);
-        console.log(`  Area:        ${result.area}`);
-        console.log(`  Locality:    ${result.locality || result.city}`);
-        console.log(`  District:    ${result.district}`);
-        console.log(`  State:       ${result.state}`);
-        console.log(`  Postal Code: ${result.postalCode}`);
-        console.log(`  Candidate Areas: [${(result.candidateAreas || []).join(", ")}]`);
-        console.log(`  Selected Reason: ${result.selectedReason}`);
+        try {
+            process.env.GOOGLE_MAPS_SERVER_API_KEY = "";
+            process.env.GOOGLE_MAPS_API_KEY = "";
+            GoogleMapsService.clearCaches();
+            const unconfigured = await ServiceabilityService.resolveCoordinates(targetLat, targetLng);
+            assert.strictEqual(unconfigured.state, "", "Must NOT fabricate State via Nominatim when Google key is missing");
+            assert.strictEqual(unconfigured.area, undefined, "Must NOT fabricate Area via Nominatim when Google key is missing");
+            assert.strictEqual(unconfigured.geocodeStatus, "DISABLED");
 
-        assert.strictEqual(result.latitude, targetLat, "Resolved latitude must match pin");
-        assert.strictEqual(result.longitude, targetLng, "Resolved longitude must match pin");
-        assert.ok(result.state === "Karnataka" || result.state.includes("Karnataka"), "State must be Karnataka");
-        assert.ok(result.district === "Mysuru" || result.city === "Mysuru", "District/City must be Mysuru");
+            process.env.GOOGLE_MAPS_SERVER_API_KEY = "AIzaSyMockAddressResolutionTestKey123";
+            GoogleMapsService.clearCaches();
+            axios.get = async (url) => {
+                if (String(url).includes("geocode/json")) {
+                    return {
+                        status: 200,
+                        data: {
+                            status: "OK",
+                            results: [
+                                {
+                                    place_id: "ChIJSrirampuraFallback",
+                                    formatted_address: "Sriramapura, Mysuru, Karnataka 570023, India",
+                                    geometry: {
+                                        location_type: "APPROXIMATE",
+                                        location: { lat: 12.275, lng: 76.620 },
+                                    },
+                                    address_components: [
+                                        { long_name: "Sriramapura", types: ["sublocality_level_1", "sublocality", "political"] },
+                                        { long_name: "Mysuru", types: ["locality", "political"] },
+                                        { long_name: "Mysuru", types: ["administrative_area_level_2", "political"] },
+                                        { long_name: "Karnataka", types: ["administrative_area_level_1", "political"] },
+                                        { long_name: "570023", types: ["postal_code"] },
+                                        { long_name: "India", types: ["country", "political"] },
+                                    ],
+                                },
+                                {
+                                    place_id: "ChIJVivekanandaLayout",
+                                    formatted_address: "Vishwashanti Road, Vivekananda Nagar, Mysuru, Karnataka 570023, India",
+                                    geometry: {
+                                        location_type: "ROOFTOP",
+                                        location: { lat: 12.28822, lng: 76.62642 },
+                                    },
+                                    address_components: [
+                                        { long_name: "Vishwashanti Road", types: ["route"] },
+                                        { long_name: "Vivekananda Nagar", types: ["neighborhood", "political"] },
+                                        { long_name: "Mysuru", types: ["locality", "political"] },
+                                        { long_name: "Mysuru", types: ["administrative_area_level_2", "political"] },
+                                        { long_name: "Karnataka", types: ["administrative_area_level_1", "political"] },
+                                        { long_name: "570023", types: ["postal_code"] },
+                                        { long_name: "India", types: ["country", "political"] },
+                                    ],
+                                },
+                            ],
+                        },
+                    };
+                }
+                return { status: 200, data: { snappedPoints: [] } };
+            };
 
-        // Either Vivekananda Nagar or Kuvempunagar (genuine South Mysuru layout) should be selected, NOT Sriramapura
-        const hasGenuineLayout =
-            (result.area && (result.area.toLowerCase().includes("vivekananda") || result.area.toLowerCase().includes("kuvempu"))) ||
-            (result.candidateAreas && result.candidateAreas.some((a) => a.toLowerCase().includes("vivekananda") || a.toLowerCase().includes("kuvempu")));
-        assert.ok(hasGenuineLayout, "Candidate areas must include Vivekananda Nagar or Kuvempunagar layout for these coordinates");
-        assert.notStrictEqual(result.area?.toLowerCase(), "sriramapura", "Must NOT resolve to broader suburb Sriramapura when genuine layout is available");
+            const result = await ServiceabilityService.resolveCoordinates(targetLat, targetLng);
+            assert.strictEqual(result.latitude, targetLat, "Resolved latitude must match pin");
+            assert.strictEqual(result.longitude, targetLng, "Resolved longitude must match pin");
+            assert.strictEqual(result.state, "Karnataka", "State must be Karnataka");
+            assert.strictEqual(result.district, "Mysuru", "District must be Mysuru");
+            assert.strictEqual(result.street, "Vishwashanti Road", "Street must be Vishwashanti Road");
+            assert.strictEqual(result.area, "Vivekananda Nagar", "Area must be Vivekananda Nagar");
+            assert.notStrictEqual(result.area?.toLowerCase(), "sriramapura");
+        } finally {
+            axios.get = origGet;
+            if (origServerKey === undefined) delete process.env.GOOGLE_MAPS_SERVER_API_KEY;
+            else process.env.GOOGLE_MAPS_SERVER_API_KEY = origServerKey;
+            if (origLegacyKey === undefined) delete process.env.GOOGLE_MAPS_API_KEY;
+            else process.env.GOOGLE_MAPS_API_KEY = origLegacyKey;
+            GoogleMapsService.clearCaches();
+        }
     });
 
     // ─────────────────────────────────────────────────────────────────────────────

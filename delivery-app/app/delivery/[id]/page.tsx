@@ -74,8 +74,12 @@ interface DeliveryRouteState {
   riderAccuracyMeters?: number | null;
   riderLastUpdatedAt?: string | null;
   distanceKm?: number;
+  roadDistanceKm?: number | null;
+  isEstimatedFallback?: boolean;
   durationMins?: number;
   polyline?: string | null;
+  routeDescription?: string | null;
+  steps?: Array<{ instruction?: string; roadName?: string; distanceMeters?: number; durationMins?: number }>;
   travelModeUsed?: string | null;
   routeStatus?: string | null;
   warningMessage?: string | null;
@@ -577,12 +581,16 @@ export default function DeliveryExecutionPage({
           currentLat={routeState?.riderLat}
           currentLng={routeState?.riderLng}
           distanceKm={routeState?.distanceKm ?? delivery.distanceKm}
+          roadDistanceKm={routeState?.roadDistanceKm}
+          isEstimatedFallback={routeState?.isEstimatedFallback}
           durationMins={routeState?.durationMins ?? delivery.durationMins}
           navigationUrl={routeState?.navigationUrl ?? delivery.navigationUrl}
           stepName={
             routeState?.stage ?? (isPickupStage ? "TO_PICKUP" : "TO_DROPOFF")
           }
           polyline={routeState?.polyline ?? delivery.routePolyline}
+          routeDescription={routeState?.routeDescription}
+          steps={routeState?.steps}
           snappedRiderPath={routeState?.snappedRiderPath}
           travelModeUsed={
             routeState?.travelModeUsed ?? delivery.routeTravelMode

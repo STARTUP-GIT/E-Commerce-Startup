@@ -497,6 +497,8 @@ async function runTests() {
           { vehicleType: "BIKE" }
         );
         assert.strictEqual(rt.source, "FALLBACK_CALCULATION");
+        assert.strictEqual(rt.roadDistanceKm, null);
+        assert.strictEqual(rt.isEstimatedFallback, true);
 
         const pts = [
           { lat: 12.2882, lng: 76.6264 },
@@ -509,6 +511,140 @@ async function runTests() {
         delete process.env.GOOGLE_MAPS_ROUTES_ENABLED;
         delete process.env.GOOGLE_MAPS_ROADS_ENABLED;
       }
+    });
+
+    await test("12. Strict address parsing extracts sublocality and NEVER copies city into district or invents values", () => {
+      const parsed = parseGoogleAddressComponents([
+        { long_name: "14th Cross Road", types: ["route"] },
+        { long_name: "2nd Stage", types: ["sublocality_level_2", "sublocality", "political"] },
+        { long_name: "Jayanagar", types: ["sublocality_level_1", "sublocality", "political"] },
+        { long_name: "Bengaluru", types: ["locality", "political"] },
+        { long_name: "Karnataka", types: ["administrative_area_level_1", "political"] },
+        { long_name: "560011", types: ["postal_code"] },
+      ]);
+
+      assert.strictEqual(parsed.street, "14th Cross Road");
+      assert.strictEqual(parsed.city, "Bengaluru");
+      assert.ok(!parsed.district, "Must NEVER copy locality into district when administrative_area_level_2 is absent");
+      assert.strictEqual(parsed.sublocality, "Jayanagar");
+      assert.ok(!parsed.doorNo);
+      assert.ok(!parsed.country);
+    });
+
+    await test("13. Nearest Roads API + snapToRoads interpolation + original pin preservation", async () => {
+      process.env.GOOGLE_MAPS_SERVER_API_KEY = "AIzaSyValidMockKeyForRoadsNearest987654";
+      GoogleMapsService.clearCaches();
+
+      let capturedNearestUrl = "";
+      let capturedSnapParams = null;
+      axios.get = async (url, config) => {
+        if (String(url).includes("nearestRoads")) {
+          capturedNearestUrl = String(url);
+          return {
+            status: 200,
+            data: {
+              snappedPoints: [
+                {
+                  location: { latitude: 12.28824, longitude: 76.62645 },
+                  originalIndex: 0,
+                  placeId: "ChIJNearestRoad1",
+                },
+              ],
+            },
+          };
+        }
+        capturedSnapParams = config?.params;
+        return {
+          status: 200,
+          data: {
+            snappedPoints: [
+              { location: { latitude: 12.28821, longitude: 76.62641 } },
+              { location: { latitude: 12.28890, longitude: 76.62675 } },
+              { location: { latitude: 12.28951, longitude: 76.62712 } },
+            ],
+          },
+        };
+      };
+
+      const nearest = await GoogleMapsService.getNearestRoads({ lat: 12.2882, lng: 76.6264 });
+      assert.strictEqual(capturedNearestUrl, "https://roads.googleapis.com/v1/nearestRoads");
+      assert.strictEqual(nearest.status, "OK");
+      assert.strictEqual(nearest.placeId, "ChIJNearestRoad1");
+
+      const snapped = await GoogleMapsService.snapRiderPathToRoads(
+        [
+          { lat: 12.2882, lng: 76.6264 },
+          { lat: 12.2895, lng: 76.6271 },
+        ],
+        { interpolate: true }
+      );
+      assert.strictEqual(capturedSnapParams.interpolate, true);
+      assert.strictEqual(snapped.length, 3);
+    });
+
+    await test("14. Routes API returns steps, alternative routes & key redaction on INVALID_KEY", async () => {
+      process.env.GOOGLE_MAPS_SERVER_API_KEY = "AIzaSySecretKeyShouldBeRedacted123";
+      GoogleMapsService.clearCaches();
+
+      axios.post = async (_url, _body, config) => {
+        assert.ok(String(config?.headers?.["X-Goog-FieldMask"] || "").includes("routes.legs.steps"));
+        return {
+          status: 200,
+          data: {
+            routes: [
+              {
+                distanceMeters: 4200,
+                duration: "600s",
+                staticDuration: "540s",
+                description: "Vishwashanti Rd",
+                polyline: { encodedPolyline: "abcd_efgh_step" },
+                legs: [
+                  {
+                    steps: [
+                      {
+                        distanceMeters: 1200,
+                        staticDuration: "180s",
+                        navigationInstruction: { instructions: "Head north on Vishwashanti Rd" },
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                distanceMeters: 4800,
+                duration: "720s",
+                description: "Outer Ring Rd",
+                polyline: { encodedPolyline: "alt_poly" },
+              },
+            ],
+          },
+        };
+      };
+
+      const route = await GoogleMapsService.calculateRoute(
+        { lat: 12.2882, lng: 76.6264 },
+        { lat: 12.3100, lng: 76.6400 },
+        { includeAlternatives: true, bypassCache: true }
+      );
+      assert.strictEqual(route.roadDistanceKm, 4.2);
+      assert.strictEqual(route.routeDescription, "Vishwashanti Rd");
+      assert.strictEqual(route.steps.length, 1);
+      assert.strictEqual(route.alternativeRoutes.length, 1);
+      assert.strictEqual(route.alternativeRoutes[0].description, "Outer Ring Rd");
+
+      axios.post = async () => ({
+        status: 403,
+        data: { error: { message: "API key invalid for AIzaSySecretKeyShouldBeRedacted123" } },
+      });
+      const denied = await GoogleMapsService.calculateRoute(
+        { lat: 12.2882, lng: 76.6264 },
+        { lat: 12.3100, lng: 76.6400 },
+        { bypassCache: true }
+      );
+      assert.strictEqual(denied.routeStatus, "INVALID_KEY");
+      assert.strictEqual(denied.roadDistanceKm, null);
+      assert.strictEqual(denied.isEstimatedFallback, true);
+      assert.ok(!String(denied.warningMessage).includes("AIzaSySecretKeyShouldBeRedacted123"));
     });
   } finally {
     axios.post = origAxiosPost;

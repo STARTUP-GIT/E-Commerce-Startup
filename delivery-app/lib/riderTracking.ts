@@ -84,9 +84,29 @@ export interface RiderLocationSyncResult {
   offlineError?: string;
 }
 
+let lastAcceptedGpsTimestamp = 0;
+
+export function resetRiderGpsTimestampGuard(): void {
+  lastAcceptedGpsTimestamp = 0;
+}
+
 export async function reportRiderGpsPosition(
   pos: GeolocationPosition
 ): Promise<RiderLocationSyncResult> {
+  const posTimestamp =
+    typeof pos.timestamp === "number" && Number.isFinite(pos.timestamp)
+      ? pos.timestamp
+      : Date.now();
+  if (posTimestamp < lastAcceptedGpsTimestamp) {
+    return {
+      synced: false,
+      accuracyMeters: null,
+      lastUpdatedAt: null,
+      rejectedReason: "OUT_OF_ORDER",
+      message: "Ignored older GPS fix behind a newer reading.",
+    };
+  }
+
   const checked = validateGpsPosition(pos);
   if (!checked.valid) {
     return {
@@ -97,6 +117,7 @@ export async function reportRiderGpsPosition(
       message: checked.message,
     };
   }
+  lastAcceptedGpsTimestamp = posTimestamp;
 
   try {
     const res = await apiClient.post("/api/delivery/location", {

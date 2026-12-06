@@ -145,7 +145,7 @@ export function LocationRequestModal() {
                     type="text"
                     value={form.district}
                     onChange={(e) => setForm({ ...form, district: e.target.value })}
-                    placeholder="e.g. Mysuru"
+                    placeholder="Enter district or city"
                     className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-white/30"
                   />
                 </div>
@@ -155,7 +155,7 @@ export function LocationRequestModal() {
                     type="text"
                     value={form.area}
                     onChange={(e) => setForm({ ...form, area: e.target.value })}
-                    placeholder="e.g. Vijayanagar"
+                    placeholder="Enter area or locality"
                     className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-white/30"
                   />
                 </div>

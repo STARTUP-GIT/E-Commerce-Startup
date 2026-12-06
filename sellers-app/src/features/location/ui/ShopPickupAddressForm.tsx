@@ -26,6 +26,7 @@ import { ShopInteractiveMap } from './ShopInteractiveMap';
 import {
   fetchPlaceDetailsBrowserNew,
   searchPlacesBrowserNew,
+  startAccurateGeolocationWatch,
 } from '@/lib/googleMaps';
 import { Input } from '@/shared/components/Input';
 import { Button } from '@/shared/components/Button';
@@ -38,6 +39,7 @@ export interface StructuredShopAddress {
   street: string;
   cross: string;
   area: string;
+  sublocality?: string;
   landmark: string;
   city: string;
   district: string;
@@ -96,10 +98,12 @@ export function ShopPickupAddressForm({
   const [street, setStreet] = useState(initialAddress?.street || '');
   const [cross, setCross] = useState(initialAddress?.cross || '');
   const [area, setArea] = useState(initialAddress?.area || '');
+  const [sublocality, setSublocality] = useState(initialAddress?.sublocality || '');
   const [landmark, setLandmark] = useState(initialAddress?.landmark || '');
   const [city, setCity] = useState(initialAddress?.city || '');
   const [postalCode, setPostalCode] = useState(initialAddress?.postalCode || '');
   const [country, setCountry] = useState(initialAddress?.country || 'India');
+  const [formattedAddressOverride, setFormattedAddressOverride] = useState(initialAddress?.formattedAddress || '');
   const [directionsForRider, setDirectionsForRider] = useState(initialAddress?.directionsForRider || '');
 
   // Confirmed Entrance Pin coordinates
@@ -136,6 +140,7 @@ export function ShopPickupAddressForm({
   const [isSearching, setIsSearching] = useState(false);
   const [showSearchResults, setShowSearchResults] = useState(false);
   const [gpsWarning, setGpsWarning] = useState<string | null>(null);
+  const [streetMissingWarning, setStreetMissingWarning] = useState(false);
   const [pinCodeError, setPinCodeError] = useState<string | null>(null);
   const [candidateAreas, setCandidateAreas] = useState<string[]>([]);
   const [isConfirmed, setIsConfirmed] = useState(Boolean(initialAddress?.latitude && initialAddress?.longitude));
@@ -145,12 +150,15 @@ export function ShopPickupAddressForm({
     street?: string;
     cross?: string;
     area?: string;
+    sublocality?: string;
     candidateAreas?: string[];
     landmark?: string;
     city?: string;
     district?: string;
     state?: string;
     postalCode?: string;
+    country?: string;
+    formattedAddress?: string;
     placeId?: string;
   } | null>(null);
 
@@ -159,7 +167,7 @@ export function ShopPickupAddressForm({
   const initialLoadedRef = useRef(false);
   const activeGeocodeReqId = useRef(0);
   const isManuallyEditedRef = useRef<{ [field: string]: boolean }>({});
-  const watchIdRef = useRef<number | null>(null);
+  const stopGeoWatchRef = useRef<(() => void) | null>(null);
   const watchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const sessionTokenRef = useRef<string>('');
 
@@ -180,11 +188,18 @@ export function ShopPickupAddressForm({
   // Clean up GPS watch on unmount
   useEffect(() => {
     return () => {
-      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
+      if (stopGeoWatchRef.current) {
+        stopGeoWatchRef.current();
+        stopGeoWatchRef.current = null;
       }
       if (watchTimeoutRef.current) {
         clearTimeout(watchTimeoutRef.current);
+      }
+      if (mapGeocodeDebounceRef.current) {
+        clearTimeout(mapGeocodeDebounceRef.current);
+      }
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
       }
     };
   }, []);
@@ -198,9 +213,12 @@ export function ShopPickupAddressForm({
       if (initialAddress.street !== undefined) setStreet(initialAddress.street || '');
       if (initialAddress.cross !== undefined) setCross(initialAddress.cross || '');
       if (initialAddress.area !== undefined) setArea(initialAddress.area || '');
+      if (initialAddress.sublocality !== undefined) setSublocality(initialAddress.sublocality || '');
       if (initialAddress.landmark !== undefined) setLandmark(initialAddress.landmark || '');
       if (initialAddress.city !== undefined) setCity(initialAddress.city || '');
       if (initialAddress.postalCode !== undefined) setPostalCode(initialAddress.postalCode || '');
+      if (initialAddress.country !== undefined) setCountry(initialAddress.country || 'India');
+      if (initialAddress.formattedAddress !== undefined) setFormattedAddressOverride(initialAddress.formattedAddress || '');
       if (initialAddress.latitude !== undefined && initialAddress.latitude !== null) {
         setLatitude(Number(initialAddress.latitude));
       }
@@ -244,6 +262,9 @@ export function ShopPickupAddressForm({
 
     const line2Parts: string[] = [];
     if (cross.trim()) line2Parts.push(cross.trim());
+    if (sublocality.trim() && sublocality.trim().toLowerCase() !== area.trim().toLowerCase()) {
+      line2Parts.push(sublocality.trim());
+    }
     if (area.trim() && !addressLine1.includes(area.trim())) line2Parts.push(area.trim());
     if (landmark.trim() && !addressLine1.includes(landmark.trim())) line2Parts.push(`Near ${landmark.trim()}`);
     if (directionsForRider.trim()) line2Parts.push(`Note: ${directionsForRider.trim()}`);
@@ -261,11 +282,12 @@ export function ShopPickupAddressForm({
     } else if (selectedState.trim()) {
       fullParts.push(selectedState.trim());
     }
-    fullParts.push(country.trim() || 'India');
-    const formattedAddress = fullParts.join(', ');
+    if (country.trim()) fullParts.push(country.trim());
+    const composedFormattedAddress = fullParts.join(', ');
+    const formattedAddress = formattedAddressOverride.trim() || composedFormattedAddress;
 
     return { addressLine1, addressLine2, formattedAddress };
-  }, [doorNo, buildingName, street, cross, area, landmark, directionsForRider, city, selectedDistrict, selectedState, postalCode, country]);
+  }, [doorNo, buildingName, street, cross, sublocality, area, landmark, directionsForRider, city, selectedDistrict, selectedState, postalCode, country, formattedAddressOverride]);
 
   // Emit changes to parent
   useEffect(() => {
@@ -276,9 +298,10 @@ export function ShopPickupAddressForm({
       street,
       cross,
       area,
+      sublocality,
       landmark,
-      city: city || selectedDistrict,
-      district: selectedDistrict || city,
+      city,
+      district: selectedDistrict,
       state: selectedState,
       postalCode,
       country,
@@ -300,6 +323,7 @@ export function ShopPickupAddressForm({
     buildingName,
     street,
     cross,
+    sublocality,
     area,
     landmark,
     city,
@@ -307,6 +331,7 @@ export function ShopPickupAddressForm({
     selectedState,
     postalCode,
     country,
+    formattedAddressOverride,
     latitude,
     longitude,
     deviceCoords,
@@ -340,12 +365,15 @@ export function ShopPickupAddressForm({
       street?: string;
       cross?: string;
       area?: string;
+      sublocality?: string;
       candidateAreas?: string[];
       landmark?: string;
       city?: string;
       district?: string;
       state?: string;
       postalCode?: string;
+      country?: string;
+      formattedAddress?: string;
       placeId?: string;
     },
     forceOverwrite = false
@@ -369,7 +397,7 @@ export function ShopPickupAddressForm({
     if (canUpdate('buildingName', buildingName, data.buildingName) && data.buildingName) {
       setBuildingName(data.buildingName);
     }
-    // STRICT: ONLY set street if an actual route exists - NEVER fallback to locality or area!
+    // STRICT: ONLY set street if an actual route/road exists - NEVER fallback to locality or area!
     if (canUpdate('street', street, data.street) && data.street) {
       setStreet(data.street);
     }
@@ -378,6 +406,9 @@ export function ShopPickupAddressForm({
     }
     if (canUpdate('area', area, data.area) && data.area) {
       setArea(data.area);
+    }
+    if (canUpdate('sublocality', sublocality, data.sublocality) && data.sublocality) {
+      setSublocality(data.sublocality);
     }
     if (data.candidateAreas && Array.isArray(data.candidateAreas) && data.candidateAreas.length > 0) {
       setCandidateAreas(data.candidateAreas);
@@ -388,13 +419,17 @@ export function ShopPickupAddressForm({
     if (canUpdate('city', city, data.city) && data.city) {
       setCity(data.city);
     }
+    if (canUpdate('formattedAddress', formattedAddressOverride, data.formattedAddress) && data.formattedAddress) {
+      setFormattedAddressOverride(data.formattedAddress);
+    }
+    if (canUpdate('country', country, data.country) && data.country) {
+      setCountry(data.country);
+    }
     if (data.state && (forceOverwrite || !selectedState)) {
       onStateChange(data.state);
     }
     if (data.district && (forceOverwrite || !selectedDistrict)) {
       onDistrictChange(data.district);
-    } else if (data.city && (forceOverwrite || !selectedDistrict)) {
-      onDistrictChange(data.city);
     }
     if (canUpdate('postalCode', postalCode, data.postalCode) && data.postalCode) {
       setPostalCode(data.postalCode);
@@ -402,6 +437,7 @@ export function ShopPickupAddressForm({
     if (data.placeId) {
       setPlaceId(data.placeId);
     }
+    setStreetMissingWarning(!data.street && !street.trim());
 
     if (!forceOverwrite && preservedManualEdit) {
       setPendingPinAddress(data);
@@ -410,8 +446,41 @@ export function ShopPickupAddressForm({
     }
   };
 
-  // Reverse geocodes coordinates via authoritative backend Geocoding API service with race-condition & manual-edit protection
-  const reverseGeocode = async (lat: number, lng: number, reqId: number, forceOverwrite = false) => {
+  const stopGpsWatch = useCallback(() => {
+    if (stopGeoWatchRef.current) {
+      stopGeoWatchRef.current();
+      stopGeoWatchRef.current = null;
+    }
+    if (watchTimeoutRef.current) {
+      clearTimeout(watchTimeoutRef.current);
+      watchTimeoutRef.current = null;
+    }
+    setIsLocating(false);
+  }, []);
+
+  // Reverse geocodes coordinates via authoritative backend Geocoding API + Roads API with race-condition & manual-edit protection
+  const reverseGeocode = async (
+    lat: number,
+    lng: number,
+    reqId: number,
+    forceOverwrite = false,
+    placeSupplemental?: {
+      doorNo?: string;
+      buildingName?: string;
+      street?: string;
+      cross?: string;
+      area?: string;
+      sublocality?: string;
+      landmark?: string;
+      city?: string;
+      district?: string;
+      state?: string;
+      postalCode?: string;
+      country?: string;
+      formattedAddress?: string;
+      placeId?: string;
+    }
+  ) => {
     try {
       const res = await fetch('/api/locations/resolve', {
         method: 'POST',
@@ -419,160 +488,126 @@ export function ShopPickupAddressForm({
         body: JSON.stringify({ latitude: lat, longitude: lng, userRole: 'SELLER' }),
       });
 
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (reqId === activeGeocodeReqId.current) {
+          setGpsWarning('Google Geocoding failed for these coordinates. Please fill or verify fields manually.');
+        }
+        return;
+      }
       const data = await res.json();
       if (reqId !== activeGeocodeReqId.current) return;
 
       const loc = data?.resolvedLocation;
-      if (loc) {
+      const geocodeStatus = data?.geocodeStatus || loc?.geocodeStatus;
+      const geocodeError = data?.geocodeError || loc?.geocodeError;
+
+      if (geocodeStatus && geocodeStatus !== 'OK' && !loc && !placeSupplemental) {
+        setGpsWarning(geocodeError || 'Google Geocoding could not resolve address components here. Enter fields manually.');
+        return;
+      }
+
+      if (loc || placeSupplemental) {
         applyAddressData(
           {
-            doorNo: loc.doorNo,
-            buildingName: loc.buildingName,
-            street: loc.street,
-            cross: loc.cross,
-            area: loc.area || loc.serviceArea,
-            candidateAreas: loc.candidateAreas,
-            landmark: loc.landmark,
-            city: loc.city,
-            district: loc.district,
-            state: loc.state,
-            postalCode: loc.postalCode,
-            placeId: loc.placeId,
+            doorNo: loc?.doorNo || placeSupplemental?.doorNo,
+            buildingName: loc?.buildingName || placeSupplemental?.buildingName,
+            street: loc?.street || loc?.nearestRoadName || placeSupplemental?.street,
+            cross: loc?.cross || placeSupplemental?.cross,
+            area: loc?.area || loc?.serviceArea || placeSupplemental?.area,
+            sublocality: loc?.sublocality || placeSupplemental?.sublocality,
+            candidateAreas: loc?.candidateAreas,
+            landmark: loc?.landmark || placeSupplemental?.landmark,
+            city: loc?.city || placeSupplemental?.city,
+            district: loc?.district || placeSupplemental?.district,
+            state: loc?.state || placeSupplemental?.state,
+            postalCode: loc?.postalCode || placeSupplemental?.postalCode,
+            country: loc?.country || placeSupplemental?.country,
+            formattedAddress: loc?.formattedAddress || placeSupplemental?.formattedAddress,
+            placeId: placeSupplemental?.placeId || loc?.placeId,
           },
           forceOverwrite
         );
       }
     } catch {
-      // Keep selected coordinates on network failure
+      if (reqId === activeGeocodeReqId.current) {
+        setGpsWarning('Network error while reverse-geocoding pin coordinates. Selected coordinates are kept.');
+      }
     }
   };
 
-  // 1. "Use Current Location" (Fresh High-Accuracy GPS with stale reading rejection & poor-accuracy retry)
+  // 1. "Use Current Location" (Fresh High-Accuracy GPS via getCurrentPosition + watchPosition)
   const handleUseCurrentLocation = () => {
     if (typeof window === 'undefined' || !navigator.geolocation) {
       showToast('Geolocation is not supported by your browser. Please search or enter address manually.', 'error');
       return;
     }
 
+    stopGpsWatch();
     setIsLocating(true);
     setGpsWarning(null);
 
-    // Cancel any running watch
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
-    }
-    if (watchTimeoutRef.current) {
-      clearTimeout(watchTimeoutRef.current);
-    }
-
     let bestAcc = Infinity;
     let hasCapturedFreshFix = false;
+    let lastGeocodedKey = '';
 
-    const processPosition = (pos: GeolocationPosition) => {
-      // Reject stale readings older than 30 seconds
-      if (pos.timestamp && Date.now() - pos.timestamp > 30000) {
-        return;
-      }
+    const stopWatch = startAccurateGeolocationWatch({
+      enableHighAccuracy: true,
+      timeoutMs: 15000,
+      maxCacheAgeMs: 15000,
+      onFix: (fix) => {
+        const { latitude: lat, longitude: lng, accuracyMeters: acc, timestamp } = fix;
+        hasCapturedFreshFix = true;
+        setDeviceCoords({ latitude: lat, longitude: lng });
+        setLastLocationUpdatedAt(new Date(timestamp || Date.now()).toISOString());
 
-      hasCapturedFreshFix = true;
-      const lat = Number(pos.coords.latitude.toFixed(6));
-      const lng = Number(pos.coords.longitude.toFixed(6));
-      const rawAcc = pos.coords.accuracy;
-      const acc = typeof rawAcc === 'number' && Number.isFinite(rawAcc) && rawAcc > 0 ? Math.round(rawAcc) : null;
+        const accRank = acc ?? Infinity;
+        if (accRank < bestAcc || !latitude) {
+          bestAcc = accRank;
+          setLatitude(lat);
+          setLongitude(lng);
+          setAccuracyMeters(acc);
+          setPlaceId('');
+          setIsConfirmed(false);
 
-      setDeviceCoords({ latitude: lat, longitude: lng });
-      setLastLocationUpdatedAt(new Date(pos.timestamp || Date.now()).toISOString());
+          if (acc !== null && acc <= 20) {
+            setLocationSource('GPS_DETECTED');
+            setGpsWarning(null);
+          } else {
+            setLocationSource('GPS_APPROXIMATE');
+            if (acc !== null && acc > 30) {
+              setGpsWarning(
+                `Device reported ±${acc}m GPS accuracy (coarse signal). You can retry GPS, search, or drag the pin to your exact shop entrance.`
+              );
+            }
+          }
 
-      const accRank = acc ?? Infinity;
-      if (accRank < bestAcc || !latitude) {
-        bestAcc = accRank;
-        setLatitude(lat);
-        setLongitude(lng);
-        setAccuracyMeters(acc);
-        setPlaceId('');
-        setIsConfirmed(false);
-
-        if (acc !== null && acc <= 15) {
-          setLocationSource('GPS_DETECTED');
-          setGpsWarning(null);
-        } else {
-          setLocationSource('GPS_APPROXIMATE');
-          if (acc !== null && acc > 30) {
-            setGpsWarning(
-              `Device reported ±${acc}m GPS accuracy. You can retry GPS, search your address, or drag the green pin to your exact shop entrance.`
-            );
+          const coordKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+          if (coordKey !== lastGeocodedKey) {
+            lastGeocodedKey = coordKey;
+            const reqId = ++activeGeocodeReqId.current;
+            reverseGeocode(lat, lng, reqId, false);
           }
         }
 
-        const reqId = ++activeGeocodeReqId.current;
-        reverseGeocode(lat, lng, reqId, false);
-      }
-
-      // If we achieved good accuracy (<= 15m), stop watching
-      if (acc !== null && acc <= 15 && watchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-        setIsLocating(false);
-        if (watchTimeoutRef.current) clearTimeout(watchTimeoutRef.current);
-        showToast(`GPS location captured (±${acc}m). Please confirm your shop entrance on the map.`, 'success');
-      }
-    };
-
-    const handleGpsError = (err: GeolocationPositionError) => {
-      setIsLocating(false);
-      if (watchIdRef.current !== null) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-      }
-      let msg = 'Failed to retrieve GPS location.';
-      if (err.code === err.PERMISSION_DENIED) {
-        msg = 'Location permission was denied. Please allow location access, or search/pin your shop address manually.';
-      } else if (err.code === err.POSITION_UNAVAILABLE) {
-        msg = 'GPS signal unavailable on this device. Please search your address or place the pin manually.';
-      } else if (err.code === err.TIMEOUT) {
-        msg = 'Location request timed out. Please retry GPS or search your address.';
-      }
-      setGpsWarning(msg);
-      showToast(msg, 'error');
-    };
-
-    // Fresh fix request with enableHighAccuracy: true, maximumAge: 0
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        processPosition(pos);
-        const rawAcc = pos.coords.accuracy;
-        const isStale = Boolean(pos.timestamp && Date.now() - pos.timestamp > 30000);
-        // If initial fix was stale or poor (> 30m), watch for tighter fresh fix for up to 12s
-        if (isStale || !rawAcc || rawAcc > 30) {
-          watchIdRef.current = navigator.geolocation.watchPosition(processPosition, () => {}, {
-            enableHighAccuracy: true,
-            maximumAge: 0,
-          });
-
-          watchTimeoutRef.current = setTimeout(() => {
-            if (watchIdRef.current !== null) {
-              navigator.geolocation.clearWatch(watchIdRef.current);
-              watchIdRef.current = null;
-            }
-            setIsLocating(false);
-            if (!hasCapturedFreshFix) {
-              setGpsWarning('Only stale GPS readings were available. Please retry or search/pin your location manually.');
-            }
-          }, 12000);
-        } else {
-          setIsLocating(false);
-          showToast(`GPS location captured (±${Math.round(rawAcc)}m).`, 'success');
+        if (acc !== null && acc <= 15) {
+          stopGpsWatch();
+          showToast(`GPS location captured (±${acc}m). Please confirm your shop entrance on the map.`, 'success');
         }
       },
-      handleGpsError,
-      {
-        enableHighAccuracy: true,
-        timeout: 15000,
-        maximumAge: 0,
+      onError: (msg) => {
+        stopGpsWatch();
+        setGpsWarning(msg);
+        showToast(msg, 'error');
+      },
+    });
+
+    stopGeoWatchRef.current = stopWatch;
+    watchTimeoutRef.current = setTimeout(() => {
+      stopGpsWatch();
+      if (!hasCapturedFreshFix) {
+        setGpsWarning('Timed out waiting for fresh GPS readings. Please retry or place your pin manually.');
       }
-    );
+    }, 20000);
   };
 
   // 2. Google Places Autocomplete (New) via Backend Proxy with Session Tokens & Field Masks
@@ -638,8 +673,9 @@ export function ShopPickupAddressForm({
     }
   };
 
-  // When user clicks a suggestion: resolve Place Details (New) consuming the session token
+  // When user clicks a suggestion: resolve Place Details (New), then reverse-geocode exact coordinates
   const handleSelectSearchResult = async (result: any) => {
+    stopGpsWatch();
     setShowSearchResults(false);
     setSearchQuery(result.formattedAddress || result.mainText || '');
 
@@ -672,35 +708,35 @@ export function ShopPickupAddressForm({
           setGpsWarning(null);
           setIsConfirmed(false);
 
-          applyAddressData(
-            {
-              doorNo: place.doorNo,
-              buildingName: place.buildingName,
-              street: place.street,
-              cross: place.cross,
-                area: place.area,
-                candidateAreas: place.candidateAreas,
-                landmark: place.landmark,
-                city: place.city,
-                district: place.district,
-                state: place.state,
-                postalCode: place.postalCode,
-                placeId: place.placeId || result.placeId,
-              },
-              true
-            );
-              showToast('Location selected from Google Places. Fine-tune entrance pin on map if needed.', 'success');
-              return;
-            }
+          const reqId = ++activeGeocodeReqId.current;
+          await reverseGeocode(lat, lng, reqId, true, {
+            doorNo: place.doorNo,
+            buildingName: place.buildingName,
+            street: place.street,
+            cross: place.cross,
+            area: place.area,
+            sublocality: place.sublocality,
+            landmark: place.landmark,
+            city: place.city,
+            district: place.district,
+            state: place.state,
+            postalCode: place.postalCode,
+            country: place.country,
+            formattedAddress: place.formattedAddress,
+            placeId: place.placeId || result.placeId,
+          });
+          showToast('Place located and reverse-geocoded. Fine-tune entrance pin on map if needed.', 'success');
+          return;
+        }
       } catch {
         rotateSessionToken();
       }
     }
 
-    fallbackSelect(result);
+    await fallbackSelect(result);
   };
 
-  const fallbackSelect = (result: any) => {
+  const fallbackSelect = async (result: any) => {
     if (result.latitude && result.longitude) {
       const lat = Number(Number(result.latitude).toFixed(6));
       const lng = Number(Number(result.longitude).toFixed(6));
@@ -713,29 +749,31 @@ export function ShopPickupAddressForm({
       setGpsWarning(null);
       setIsConfirmed(false);
 
-      applyAddressData(
-        {
-          doorNo: result.doorNo,
-          buildingName: result.buildingName,
-          street: result.street,
-          cross: result.cross,
-          area: result.area,
-          landmark: result.landmark,
-          city: result.city,
-          district: result.district,
-          state: result.state,
-          postalCode: result.postalCode,
-          placeId: result.placeId,
-        },
-        true
-      );
+      const reqId = ++activeGeocodeReqId.current;
+      await reverseGeocode(lat, lng, reqId, true, {
+        doorNo: result.doorNo,
+        buildingName: result.buildingName,
+        street: result.street,
+        cross: result.cross,
+        area: result.area,
+        sublocality: result.sublocality,
+        landmark: result.landmark,
+        city: result.city,
+        district: result.district,
+        state: result.state,
+        postalCode: result.postalCode,
+        country: result.country,
+        formattedAddress: result.formattedAddress,
+        placeId: result.placeId,
+      });
 
       showToast('Address selected. Fine-tune entrance pin on the map if needed.', 'info');
     }
   };
 
-  // 3. User moved pin on map (Authoritative Entrance Pin with 350ms debounce, preserving user-entered edits)
+  // 3. User moved pin on map (Authoritative Entrance Pin with 300ms debounce, preserving user-entered edits)
   const handleMapPinSelected = (lat: number, lng: number) => {
+    stopGpsWatch();
     setLatitude(lat);
     setLongitude(lng);
     setPlaceId('');
@@ -752,7 +790,7 @@ export function ShopPickupAddressForm({
     const reqId = ++activeGeocodeReqId.current;
     mapGeocodeDebounceRef.current = setTimeout(() => {
       reverseGeocode(lat, lng, reqId, false);
-    }, 350);
+    }, 300);
   };
 
   // 4. Confirm Location Handler
@@ -787,9 +825,10 @@ export function ShopPickupAddressForm({
       street,
       cross,
       area,
+      sublocality,
       landmark,
-      city: city || selectedDistrict,
-      district: selectedDistrict || city,
+      city,
+      district: selectedDistrict,
       state: selectedState,
       postalCode,
       country,
@@ -829,18 +868,18 @@ export function ShopPickupAddressForm({
             </p>
           </div>
 
-          {/* Use Current Location Action Button */}
+          {/* Use / Stop Current Location Action Button */}
           <Button
             type="button"
             size="sm"
-            onClick={handleUseCurrentLocation}
-            disabled={disabled || isLocating}
+            onClick={isLocating ? stopGpsWatch : handleUseCurrentLocation}
+            disabled={disabled}
             className="h-9 px-3.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold text-xs gap-2 shrink-0 cursor-pointer transition-all shadow-lg"
           >
             {isLocating ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-                <span>Acquiring GPS Fix...</span>
+                <span>Stop GPS Tracking</span>
               </>
             ) : (
               <>
@@ -1108,7 +1147,7 @@ export function ShopPickupAddressForm({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
           <div className="space-y-1.5">
             <label className="block text-[11px] font-semibold text-white/80">
               Area / Locality <span className="text-rose-400">*</span>
@@ -1129,6 +1168,22 @@ export function ShopPickupAddressForm({
 
           <div className="space-y-1.5">
             <label className="block text-[11px] font-semibold text-white/80">
+              Sub-locality (Optional)
+            </label>
+            <Input
+              placeholder="e.g. Block A / Stage 1"
+              value={sublocality}
+              onChange={(e) => {
+                isManuallyEditedRef.current.sublocality = true;
+                setSublocality(e.target.value);
+              }}
+              className="h-9 text-xs"
+              disabled={disabled}
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-semibold text-white/80">
               Landmark (Optional)
             </label>
             <Input
@@ -1143,6 +1198,12 @@ export function ShopPickupAddressForm({
             />
           </div>
         </div>
+
+        {streetMissingWarning && (
+          <div className="p-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 text-[11px] text-amber-200">
+            Google could not identify a street/road name at this pin. Enter the Street / Road Name manually above.
+          </div>
+        )}
 
         {/* City / District / State / PIN Code */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
@@ -1263,11 +1324,52 @@ export function ShopPickupAddressForm({
           />
         </div>
 
-        {/* Live Formatted Address Preview */}
-        <div className="rounded-xl border border-white/10 bg-zinc-900/80 p-3 space-y-1">
-          <span className="text-[10px] font-bold text-white/40 uppercase tracking-wider">
-            Live Dispatch Address Preview
-          </span>
+        {/* Formatted Address & Country */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="sm:col-span-2 space-y-1.5">
+            <label className="block text-[11px] font-semibold text-white/80">
+              Formatted Dispatch Address (Editable)
+            </label>
+            <Input
+              placeholder="Full formatted shop address (auto-composed if empty)"
+              value={formattedAddressOverride}
+              onChange={(e) => {
+                isManuallyEditedRef.current.formattedAddress = true;
+                setFormattedAddressOverride(e.target.value);
+              }}
+              className="h-9 text-xs"
+              disabled={disabled}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-semibold text-white/80">
+              Country <span className="text-rose-400">*</span>
+            </label>
+            <Input
+              placeholder="India"
+              value={country}
+              onChange={(e) => {
+                isManuallyEditedRef.current.country = true;
+                setCountry(e.target.value);
+              }}
+              className="h-9 text-xs"
+              disabled={disabled}
+            />
+          </div>
+        </div>
+
+        {/* Live Formatted Address Preview & Coordinates Confirmation */}
+        <div className="rounded-xl border border-white/10 bg-zinc-900/80 p-3 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold text-white/40 uppercase tracking-wider">
+              Live Dispatch Address Preview
+            </span>
+            {latitude !== null && longitude !== null && (
+              <span className="text-[10px] font-mono text-white/60">
+                {latitude}, {longitude}
+              </span>
+            )}
+          </div>
           <p className="text-xs text-emerald-300 font-medium leading-relaxed">
             {formattedAddress || 'Complete required address fields to view formatted preview'}
           </p>

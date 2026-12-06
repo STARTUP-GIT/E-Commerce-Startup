@@ -302,7 +302,7 @@ export class RiderAuthService {
           status: "ACTIVE",
           verificationStatus: "PENDING",
           isAvailable: false,
-          city: "Mysuru",
+          city: null,
         },
       });
     }

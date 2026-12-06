@@ -126,6 +126,14 @@ export function ShopListPage() {
     if (typeof window !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (position) => {
+          if (position.timestamp && Date.now() - position.timestamp > 30000) {
+            showAlert({
+              title: 'Stale GPS Fix',
+              message: 'Your browser returned a cached location reading. Please retry near open sky.',
+            });
+            setGeoLoading(false);
+            return;
+          }
           setCoords({ lat: position.coords.latitude, lng: position.coords.longitude });
           setGeoLoading(false);
         },
@@ -136,7 +144,8 @@ export function ShopListPage() {
             message: 'Could not retrieve your location. Please check your browser permissions.',
           });
           setGeoLoading(false);
-        }
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
       );
     } else {
       showAlert({

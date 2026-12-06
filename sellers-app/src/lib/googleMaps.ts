@@ -117,6 +117,7 @@ export interface BrowserPlaceDetails {
   street?: string;
   cross?: string;
   area?: string;
+  sublocality?: string;
   landmark?: string;
   addressLine1?: string;
   addressLine2?: string;
@@ -134,6 +135,200 @@ declare global {
     __atlasMapsAuthFailed?: boolean;
     gm_authFailure?: () => void;
   }
+}
+
+export const ATLAS_DARK_MAP_STYLES: Array<Record<string, unknown>> = [
+  { elementType: 'geometry', stylers: [{ color: '#0f172a' }] },
+  { elementType: 'labels.text.stroke', stylers: [{ color: '#020617' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#cbd5e1' }] },
+  {
+    featureType: 'administrative.locality',
+    elementType: 'labels.text.fill',
+    stylers: [{ color: '#e2e8f0' }],
+  },
+  {
+    featureType: 'administrative.neighborhood',
+    elementType: 'labels.text.fill',
+    stylers: [{ color: '#94a3b8' }],
+  },
+  {
+    featureType: 'poi',
+    elementType: 'labels.text.fill',
+    stylers: [{ color: '#94a3b8' }],
+  },
+  {
+    featureType: 'poi.park',
+    elementType: 'geometry',
+    stylers: [{ color: '#0b2520' }],
+  },
+  {
+    featureType: 'road',
+    elementType: 'geometry',
+    stylers: [{ color: '#1e293b' }],
+  },
+  {
+    featureType: 'road',
+    elementType: 'geometry.stroke',
+    stylers: [{ color: '#334155' }],
+  },
+  {
+    featureType: 'road',
+    elementType: 'labels.text.fill',
+    stylers: [{ color: '#e2e8f0' }],
+  },
+  {
+    featureType: 'road.arterial',
+    elementType: 'geometry',
+    stylers: [{ color: '#334155' }],
+  },
+  {
+    featureType: 'road.highway',
+    elementType: 'geometry',
+    stylers: [{ color: '#38bdf8' }, { lightness: -45 }],
+  },
+  {
+    featureType: 'road.highway',
+    elementType: 'labels.text.fill',
+    stylers: [{ color: '#f8fafc' }],
+  },
+  {
+    featureType: 'water',
+    elementType: 'geometry',
+    stylers: [{ color: '#082f49' }],
+  },
+];
+
+export function decodeEncodedPolyline(encoded: string): Array<{ lat: number; lng: number }> {
+  const path: Array<{ lat: number; lng: number }> = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+
+  while (index < encoded.length) {
+    let result = 0;
+    let shift = 0;
+    let b: number;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    const dlat = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lat += dlat;
+
+    result = 0;
+    shift = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < encoded.length);
+    const dlng = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lng += dlng;
+
+    path.push({ lat: lat / 1e5, lng: lng / 1e5 });
+  }
+
+  return path;
+}
+
+export function resetGoogleMapsLoader(): void {
+  if (typeof window === 'undefined') return;
+  window.__atlasMapsLoadPromise = undefined;
+  window.__atlasMapsAuthFailed = false;
+  const existing = document.querySelector<HTMLScriptElement>(
+    'script[data-atlas-google-maps="true"], script[src*="maps.googleapis.com/maps/api/js"]'
+  );
+  if (existing && !window.google?.maps?.Map) {
+    existing.remove();
+  }
+}
+
+export interface GeolocationFix {
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+  timestamp: number;
+}
+
+export interface AccurateGeolocationWatchOptions {
+  onFix: (fix: GeolocationFix) => void;
+  onError?: (message: string, code?: number) => void;
+  enableHighAccuracy?: boolean;
+  timeoutMs?: number;
+  maxCacheAgeMs?: number;
+}
+
+/**
+ * Starts accurate browser location detection using getCurrentPosition + watchPosition.
+ * Rejects stale/older cached readings and out-of-order timestamps, and cleans up cleanly.
+ */
+export function startAccurateGeolocationWatch(options: AccurateGeolocationWatchOptions): () => void {
+  if (typeof window === 'undefined' || !('geolocation' in navigator)) {
+    options.onError?.('Browser geolocation is not supported on this device.');
+    return () => {};
+  }
+
+  let stopped = false;
+  let lastAcceptedTimestamp = 0;
+  let lastAcceptedAccuracy = Number.POSITIVE_INFINITY;
+  const maxCacheAgeMs = options.maxCacheAgeMs ?? 15000;
+  const timeoutMs = options.timeoutMs ?? 15000;
+
+  const handlePosition = (pos: GeolocationPosition) => {
+    if (stopped) return;
+    const { latitude, longitude, accuracy } = pos.coords;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+
+    const ts = Number.isFinite(pos.timestamp) ? pos.timestamp : Date.now();
+    if (ts < lastAcceptedTimestamp) return;
+    if (lastAcceptedTimestamp > 0 && Date.now() - ts > maxCacheAgeMs && ts <= lastAcceptedTimestamp) {
+      return;
+    }
+    const acc = typeof accuracy === 'number' && Number.isFinite(accuracy) ? Math.round(accuracy) : null;
+    if (ts === lastAcceptedTimestamp && acc !== null && acc >= lastAcceptedAccuracy) return;
+
+    lastAcceptedTimestamp = ts;
+    if (acc !== null) lastAcceptedAccuracy = acc;
+
+    options.onFix({
+      latitude: Number(latitude.toFixed(6)),
+      longitude: Number(longitude.toFixed(6)),
+      accuracyMeters: acc,
+      timestamp: ts,
+    });
+  };
+
+  const handleError = (err: GeolocationPositionError) => {
+    if (stopped) return;
+    if (err.code === err.PERMISSION_DENIED) {
+      options.onError?.('Location permission was denied. Enable GPS/location access and retry.', err.code);
+    } else if (err.code === err.POSITION_UNAVAILABLE) {
+      options.onError?.('GPS signal is unavailable right now. Move near a window/open sky or drag the pin manually.', err.code);
+    } else if (err.code === err.TIMEOUT) {
+      options.onError?.('Location request timed out before acquiring a fresh GPS fix. You can retry or drag the pin.', err.code);
+    } else {
+      options.onError?.(err.message || 'Unable to read GPS location.', err.code);
+    }
+  };
+
+  const geoOpts: PositionOptions = {
+    enableHighAccuracy: options.enableHighAccuracy ?? true,
+    timeout: timeoutMs,
+    maximumAge: 0,
+  };
+
+  navigator.geolocation.getCurrentPosition(handlePosition, handleError, geoOpts);
+  const watchId = navigator.geolocation.watchPosition(handlePosition, handleError, geoOpts);
+
+  return () => {
+    stopped = true;
+    try {
+      navigator.geolocation.clearWatch(watchId);
+    } catch {
+      // ignore cleanup failures
+    }
+  };
 }
 
 export function getBrowserGoogleMapsKey(): string {
@@ -250,19 +445,20 @@ export function parseBrowserPlaceComponents(
     if (!val) continue;
 
     if (compTypes.includes('street_number') && !streetNumber) streetNumber = val;
-    else if (compTypes.includes('subpremise') && !subpremise) subpremise = val;
-    else if ((compTypes.includes('premise') || compTypes.includes('apartment_building')) && !premise) premise = val;
-    else if (compTypes.includes('route') && !route) route = val;
-    else if (compTypes.includes('neighborhood') && !neighborhood) neighborhood = val;
-    else if (compTypes.includes('sublocality_level_3') && !sublocality3) sublocality3 = val;
-    else if (compTypes.includes('sublocality_level_2') && !sublocality2) sublocality2 = val;
-    else if (compTypes.includes('sublocality_level_1') && !sublocality1) sublocality1 = val;
-    else if (compTypes.includes('locality') && !locality) locality = val;
-    else if (compTypes.includes('administrative_area_level_2') && !admin2) admin2 = val;
-    else if (compTypes.includes('administrative_area_level_1') && !admin1) admin1 = val;
-    else if (compTypes.includes('postal_code') && !postalCode) postalCode = val;
-    else if (compTypes.includes('country') && !country) country = val;
-    else if ((compTypes.includes('point_of_interest') || compTypes.includes('establishment')) && !landmark) landmark = val;
+    if (compTypes.includes('subpremise') && !subpremise) subpremise = val;
+    if ((compTypes.includes('premise') || compTypes.includes('apartment_building')) && !premise) premise = val;
+    if (compTypes.includes('route') && !route) route = val;
+    if (compTypes.includes('neighborhood') && !neighborhood) neighborhood = val;
+    if (compTypes.includes('sublocality_level_3') && !sublocality3) sublocality3 = val;
+    if (compTypes.includes('sublocality_level_2') && !sublocality2) sublocality2 = val;
+    if (compTypes.includes('sublocality_level_1') && !sublocality1) sublocality1 = val;
+    if (compTypes.includes('sublocality') && !sublocality1 && !sublocality2) sublocality1 = val;
+    if (compTypes.includes('locality') && !locality) locality = val;
+    if (compTypes.includes('administrative_area_level_2') && !admin2) admin2 = val;
+    if (compTypes.includes('administrative_area_level_1') && !admin1) admin1 = val;
+    if (compTypes.includes('postal_code') && !postalCode) postalCode = val;
+    if (compTypes.includes('country') && !country) country = val;
+    if ((compTypes.includes('point_of_interest') || compTypes.includes('establishment')) && !landmark) landmark = val;
   }
 
   const doorNo = subpremise && streetNumber && subpremise !== streetNumber
@@ -274,6 +470,11 @@ export function parseBrowserPlaceComponents(
   }
 
   const area = neighborhood || sublocality2 || sublocality1 || undefined;
+  const sublocality =
+    [sublocality1, sublocality2].find((candidate) => candidate && candidate !== area) ||
+    sublocality1 ||
+    sublocality2 ||
+    undefined;
   const cross =
     sublocality3 && sublocality3 !== area && /\b(cross|main|stage|block|phase)\b/i.test(sublocality3)
       ? sublocality3
@@ -282,7 +483,7 @@ export function parseBrowserPlaceComponents(
         : undefined;
 
   const line1Parts = [doorNo, buildingName, route].filter(Boolean);
-  const line2Parts = [cross, area].filter(Boolean);
+  const line2Parts = [cross, area, sublocality !== area ? sublocality : undefined].filter(Boolean);
 
   return {
     displayName,
@@ -291,11 +492,12 @@ export function parseBrowserPlaceComponents(
     street: route || undefined,
     cross,
     area,
+    sublocality,
     landmark: landmark || undefined,
     addressLine1: line1Parts.join(', ') || undefined,
     addressLine2: line2Parts.join(', ') || undefined,
-    city: locality || admin2 || undefined,
-    district: admin2 || locality || undefined,
+    city: locality || undefined,
+    district: admin2 || undefined,
     state: admin1 || undefined,
     postalCode: postalCode || undefined,
     country: country || undefined,

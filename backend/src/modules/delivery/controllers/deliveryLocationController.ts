@@ -148,24 +148,47 @@ export const getDeliveryQuote = async (req: Request, res: Response) => {
       }
     }
 
-    // AtlasBasket / Standard Distance Calculation
+    // AtlasBasket / Standard Distance Calculation via Google Routes API
     let distance = Number(distanceKm);
-    if ((!distance || isNaN(distance) || distance <= 0) && pickupLat && pickupLng && dropoffLat && dropoffLng) {
-      const R = 6371; // Earth radius in km
-      const dLat = ((Number(dropoffLat) - Number(pickupLat)) * Math.PI) / 180;
-      const dLon = ((Number(dropoffLng) - Number(pickupLng)) * Math.PI) / 180;
-      const a =
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos((Number(pickupLat) * Math.PI) / 180) *
-          Math.cos((Number(dropoffLat) * Math.PI) / 180) *
-          Math.sin(dLon / 2) *
-          Math.sin(dLon / 2);
-      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-      distance = Number((R * c).toFixed(2));
+    let routeMeta: {
+      roadDistanceKm: number | null;
+      straightLineDistanceKm: number | null;
+      durationMins: number | null;
+      routeSource: string;
+      routeStatus: string;
+      isEstimatedFallback: boolean;
+      warningMessage?: string;
+    } | null = null;
+
+    if ((!distance || isNaN(distance) || distance <= 0) && pickupLat != null && pickupLng != null && dropoffLat != null && dropoffLng != null) {
+      const origin = { lat: Number(pickupLat), lng: Number(pickupLng) };
+      const dest = { lat: Number(dropoffLat), lng: Number(dropoffLng) };
+      if (
+        Number.isFinite(origin.lat) &&
+        Number.isFinite(origin.lng) &&
+        Number.isFinite(dest.lat) &&
+        Number.isFinite(dest.lng)
+      ) {
+        const { GoogleMapsService } = await import("../services/googleMaps.service.js");
+        const route = await GoogleMapsService.calculateRoute(origin, dest);
+        distance = route.distanceKm;
+        routeMeta = {
+          roadDistanceKm: route.roadDistanceKm,
+          straightLineDistanceKm: route.straightLineDistanceKm,
+          durationMins: route.durationMins,
+          routeSource: route.source,
+          routeStatus: route.routeStatus,
+          isEstimatedFallback: Boolean(route.isEstimatedFallback),
+          warningMessage: route.warningMessage,
+        };
+      }
     }
 
-    if (isNaN(distance) || distance <= 0) {
-      distance = 3.5; // standard city dispatch baseline
+    if (!Number.isFinite(distance) || distance <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Pickup and drop-off coordinates (or a valid route distance) are required to calculate a delivery quote.",
+      });
     }
 
     const { DeliverySettingsService } = await import("../services/deliverySettings.service.js");
@@ -176,6 +199,13 @@ export const getDeliveryQuote = async (req: Request, res: Response) => {
       method: selectedMethod,
       quote: {
         distanceKm: quote.distanceKm,
+        roadDistanceKm: routeMeta ? routeMeta.roadDistanceKm : quote.distanceKm,
+        straightLineDistanceKm: routeMeta?.straightLineDistanceKm ?? null,
+        durationMins: routeMeta?.durationMins ?? null,
+        routeSource: routeMeta?.routeSource ?? "PROVIDED_DISTANCE",
+        routeStatus: routeMeta?.routeStatus ?? "OK",
+        isEstimatedFallback: routeMeta?.isEstimatedFallback ?? false,
+        warningMessage: routeMeta?.warningMessage,
         deliveryFeePaise: quote.deliveryFeePaise,
         deliveryFeeRupees: Number((quote.deliveryFeePaise / 100).toFixed(2)),
         baseChargePaise: quote.baseChargePaise,

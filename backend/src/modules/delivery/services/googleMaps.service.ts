@@ -8,21 +8,54 @@ export interface LatLng {
 
 export type GoogleTravelMode = "TWO_WHEELER" | "DRIVE" | "BICYCLE";
 
+export interface RouteStep {
+  instruction: string;
+  maneuver?: string;
+  roadName?: string;
+  distanceMeters: number;
+  durationSeconds: number;
+  distanceText?: string;
+  durationText?: string;
+}
+
+export interface AlternativeRouteSummary {
+  routeIndex: number;
+  description?: string;
+  distanceKm: number;
+  durationMins: number;
+  polyline?: string;
+  routeLabels?: string[];
+}
+
 export interface RouteResult {
   distanceKm: number;
-  roadDistanceKm: number;
+  roadDistanceKm: number | null;
   straightLineDistanceKm: number;
   durationMins: number;
   staticDurationMins?: number;
   polyline?: string;
+  steps?: RouteStep[];
+  alternativeRoutes?: AlternativeRouteSummary[];
+  routeDescription?: string;
+  routeLabels?: string[];
+  isEstimatedFallback?: boolean;
   travelModeUsed: GoogleTravelMode | "FALLBACK";
   source: "GOOGLE_MAPS" | "FALLBACK_CALCULATION";
   providerApi: "ROUTES_API" | "FALLBACK";
-  routeStatus: "OK" | "REGIONAL_FALLBACK" | "UNAVAILABLE" | "QUOTA_EXCEEDED" | "ERROR";
+  routeStatus: "OK" | "REGIONAL_FALLBACK" | "UNAVAILABLE" | "QUOTA_EXCEEDED" | "INVALID_KEY" | "ERROR";
   warningMessage?: string;
   navigationUrl: string;
   pickupNavigationUrl: string;
   dropoffNavigationUrl: string;
+}
+
+export interface NearestRoadResult {
+  snappedPoint?: LatLng;
+  placeId?: string;
+  roadName?: string;
+  distanceMeters?: number;
+  status: "OK" | "ZERO_RESULTS" | "QUOTA_EXCEEDED" | "INVALID_KEY" | "DISABLED" | "ERROR";
+  error?: string;
 }
 
 export interface RouteMatrixEntry {
@@ -40,6 +73,7 @@ export interface ParsedGoogleAddress {
   street?: string;
   cross?: string;
   area?: string;
+  sublocality?: string;
   locality?: string;
   landmark?: string;
   sublocality1?: string;
@@ -163,44 +197,30 @@ export function parseGoogleAddressComponents(
   let pointOfInterest = "";
 
   for (const comp of rawComponents || []) {
-    const types: string[] = comp.types || [];
+    const types: string[] = Array.isArray(comp.types) ? comp.types : [];
     const name: string = (comp.longText ?? comp.long_name ?? "").trim();
     if (!name) continue;
 
-    if (types.includes("street_number") && !streetNumber) {
-      streetNumber = name;
-    } else if (types.includes("subpremise") && !subpremise) {
-      subpremise = name;
-    } else if (types.includes("premise") && !premise) {
+    if (types.includes("street_number") && !streetNumber) streetNumber = name;
+    if (types.includes("subpremise") && !subpremise) subpremise = name;
+    if ((types.includes("premise") || types.includes("apartment_building") || types.includes("apartment_complex")) && !premise) {
       premise = name;
-    } else if (types.includes("route") && !route) {
-      route = name;
-    } else if (types.includes("intersection") && !intersection) {
-      intersection = name;
-    } else if (types.includes("sublocality_level_3") && !sublocality3) {
-      sublocality3 = name;
-    } else if (types.includes("neighborhood") && !neighborhood) {
-      neighborhood = name;
-    } else if (types.includes("sublocality_level_2") && !sublocality2) {
-      sublocality2 = name;
-    } else if ((types.includes("sublocality_level_1") || types.includes("sublocality")) && !sublocality1) {
+    }
+    if (types.includes("route") && !route) route = name;
+    if (types.includes("intersection") && !intersection) intersection = name;
+    if (types.includes("sublocality_level_3") && !sublocality3) sublocality3 = name;
+    if (types.includes("neighborhood") && !neighborhood) neighborhood = name;
+    if (types.includes("sublocality_level_2") && !sublocality2) sublocality2 = name;
+    if ((types.includes("sublocality_level_1") || (types.includes("sublocality") && !types.includes("sublocality_level_2") && !types.includes("sublocality_level_3"))) && !sublocality1) {
       sublocality1 = name;
-    } else if (types.includes("locality") && !locality) {
-      locality = name;
-    } else if (types.includes("administrative_area_level_3") && !adminArea3) {
-      adminArea3 = name;
-    } else if (types.includes("administrative_area_level_2") && !adminArea2) {
-      adminArea2 = name;
-    } else if (types.includes("administrative_area_level_1") && !adminArea1) {
-      adminArea1 = name;
-    } else if (types.includes("postal_code") && !postalCode) {
-      postalCode = name;
-    } else if (types.includes("country") && !country) {
-      country = name;
-    } else if (
-      (types.includes("point_of_interest") || types.includes("establishment") || types.includes("landmark")) &&
-      !pointOfInterest
-    ) {
+    }
+    if (types.includes("locality") && !locality) locality = name;
+    if (types.includes("administrative_area_level_3") && !adminArea3) adminArea3 = name;
+    if (types.includes("administrative_area_level_2") && !adminArea2) adminArea2 = name;
+    if (types.includes("administrative_area_level_1") && !adminArea1) adminArea1 = name;
+    if (types.includes("postal_code") && !postalCode) postalCode = name;
+    if (types.includes("country") && !country) country = name;
+    if ((types.includes("point_of_interest") || types.includes("establishment") || types.includes("landmark")) && !pointOfInterest) {
       pointOfInterest = name;
     }
   }
@@ -234,9 +254,9 @@ export function parseGoogleAddressComponents(
     return /\b(cross|main|stage|block|phase|sector)\b/i.test(lower);
   };
 
-  // Area: prefer specific layout (neighborhood or sublocality_level_2) over broad sublocality_level_1
+  // City strictly from locality; District strictly from administrative_area_level_2 / level_3 (never copy city into district)
   const city = locality || "";
-  const district = adminArea2 || adminArea3 || locality || "";
+  const district = adminArea2 || adminArea3 || "";
 
   const candidateAreas: string[] = [];
   for (const cand of [neighborhood, sublocality2, sublocality1, sublocality3]) {
@@ -245,11 +265,22 @@ export function parseGoogleAddressComponents(
     }
   }
 
+  // Area: prefer specific layout (neighborhood or sublocality_level_2) over broad sublocality_level_1
   const area =
     (neighborhood && neighborhood !== city && neighborhood !== district ? neighborhood : "") ||
     (sublocality2 && sublocality2 !== city && sublocality2 !== district ? sublocality2 : "") ||
     (sublocality1 && sublocality1 !== city && sublocality1 !== district ? sublocality1 : "") ||
     candidateAreas[0] ||
+    "";
+
+  // Sub-locality: preserve distinct sublocality hierarchy (sublocality_level_2 / sublocality_level_1 / sublocality_level_3)
+  const sublocality =
+    (sublocality2 && sublocality2 !== area ? sublocality2 : "") ||
+    (sublocality1 && sublocality1 !== area ? sublocality1 : "") ||
+    (sublocality3 && sublocality3 !== area ? sublocality3 : "") ||
+    sublocality2 ||
+    sublocality1 ||
+    sublocality3 ||
     "";
 
   let cross = intersection || "";
@@ -278,6 +309,9 @@ export function parseGoogleAddressComponents(
 
   const line2Parts: string[] = [];
   if (cross) line2Parts.push(cross);
+  if (sublocality && sublocality !== area && !line2Parts.includes(sublocality) && (!addressLine1 || !addressLine1.includes(sublocality))) {
+    line2Parts.push(sublocality);
+  }
   if (area && !line2Parts.includes(area) && (!addressLine1 || !addressLine1.includes(area))) line2Parts.push(area);
   if (landmark && !line2Parts.includes(landmark) && (!addressLine1 || !addressLine1.includes(landmark))) {
     line2Parts.push(`Near ${landmark}`);
@@ -290,6 +324,7 @@ export function parseGoogleAddressComponents(
     street: street || undefined,
     cross: cross || undefined,
     area: area || undefined,
+    sublocality: sublocality || undefined,
     locality: locality || sublocality1 || area || undefined,
     landmark: landmark || undefined,
     sublocality1: sublocality1 || undefined,
@@ -300,7 +335,7 @@ export function parseGoogleAddressComponents(
     district,
     state: adminArea1 || "",
     postalCode: validPostal,
-    country: country || "India",
+    country: country || "",
     addressLine1,
     addressLine2,
     candidateAreas,
@@ -313,7 +348,112 @@ const isPlaceholderKey = (val: string): boolean => {
   return !lower || lower.startsWith("your_") || lower.includes("replace_with") || lower === "changeme";
 };
 
+function redactKeyFromMessage(msg: string, apiKey?: string): string {
+  let cleaned = String(msg || "");
+  if (apiKey) {
+    cleaned = cleaned.split(apiKey).join("[REDACTED]");
+  }
+  return cleaned.replace(/key=[^&\s]+/gi, "key=[REDACTED]");
+}
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+class BoundedTtlCache<T> {
+  private map = new Map<string, CacheEntry<T>>();
+  constructor(private readonly maxEntries: number, private readonly defaultTtlMs: number) {}
+
+  get(key: string): T | undefined {
+    const entry = this.map.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.map.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  set(key: string, value: T, ttlMs = this.defaultTtlMs) {
+    if (this.map.size >= this.maxEntries) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey !== undefined) this.map.delete(oldestKey);
+    }
+    this.map.set(key, { value, expiresAt: Date.now() + ttlMs });
+  }
+
+  clear() {
+    this.map.clear();
+  }
+}
+
+const reverseGeocodeCache = new BoundedTtlCache<{ results: any[]; status: string }>(400, 10 * 60 * 1000);
+const nearestRoadsCache = new BoundedTtlCache<NearestRoadResult>(300, 10 * 60 * 1000);
+const routeCache = new BoundedTtlCache<RouteResult>(300, 2 * 60 * 1000);
+
+async function withTransientRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
+  let lastError: any;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      lastError = err;
+      const status = err?.response?.status;
+      const code = err?.code;
+      const isTransient =
+        status === 500 ||
+        status === 502 ||
+        status === 503 ||
+        status === 504 ||
+        code === "ECONNRESET" ||
+        code === "ETIMEDOUT";
+      if (!isTransient || attempt === maxRetries) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
+function extractRouteSteps(legs: any[] = []): RouteStep[] {
+  const steps: RouteStep[] = [];
+  for (const leg of legs || []) {
+    for (const st of leg?.steps || []) {
+      const instruction = st?.navigationInstruction?.instructions || "";
+      const maneuver = st?.navigationInstruction?.maneuver || undefined;
+      const distanceMeters = Number(st?.distanceMeters || 0);
+      const durationSeconds = parseDurationSeconds(st?.staticDuration || st?.duration);
+      const distanceText = st?.localizedValues?.distance?.text || undefined;
+      const durationText = st?.localizedValues?.staticDuration?.text || st?.localizedValues?.duration?.text || undefined;
+      // Extract road name heuristically from navigation instruction ("Turn right onto Vishwashanti Rd")
+      let roadName: string | undefined;
+      const ontoMatch = instruction.match(/\b(?:onto|on|along|toward|via)\s+([^,\n]+)/i);
+      if (ontoMatch?.[1]) {
+        roadName = ontoMatch[1].trim();
+      }
+      steps.push({
+        instruction: instruction || (maneuver ? maneuver.replace(/_/g, " ").toLowerCase() : "Continue"),
+        maneuver,
+        roadName,
+        distanceMeters,
+        durationSeconds,
+        distanceText,
+        durationText,
+      });
+    }
+  }
+  return steps;
+}
+
 export class GoogleMapsService {
+  static clearCaches() {
+    reverseGeocodeCache.clear();
+    nearestRoadsCache.clear();
+    routeCache.clear();
+  }
+
   static getServerApiKey(): string {
     const raw = (
       process.env.GOOGLE_MAPS_SERVER_API_KEY ||
@@ -372,12 +512,12 @@ export class GoogleMapsService {
 
   /**
    * Routes API (v2:computeRoutes) with TWO_WHEELER preference, traffic-aware routing,
-   * regional availability verification, and graceful DRIVE / fallback handling.
+   * route steps, alternative routes, and honest failure reporting (never pretends straight-line is driving distance).
    */
   static async calculateRoute(
     origin: LatLng,
     destination: LatLng,
-    options?: { vehicleType?: string | null; avoidTolls?: boolean }
+    options?: { vehicleType?: string | null; avoidTolls?: boolean; includeAlternatives?: boolean; bypassCache?: boolean }
   ): Promise<RouteResult> {
     const straightLineDistanceKm = haversineStraightLineKm(origin, destination);
     const apiKey = this.getServerApiKey();
@@ -391,13 +531,18 @@ export class GoogleMapsService {
       !Number.isFinite(origin.lat) ||
       !Number.isFinite(origin.lng) ||
       !Number.isFinite(destination.lat) ||
-      !Number.isFinite(destination.lng)
+      !Number.isFinite(destination.lng) ||
+      Math.abs(origin.lat) > 90 ||
+      Math.abs(origin.lng) > 180 ||
+      Math.abs(destination.lat) > 90 ||
+      Math.abs(destination.lng) > 180
     ) {
       return {
         distanceKm: 0,
-        roadDistanceKm: 0,
+        roadDistanceKm: null,
         straightLineDistanceKm: 0,
         durationMins: 0,
+        isEstimatedFallback: true,
         travelModeUsed: "FALLBACK",
         source: "FALLBACK_CALCULATION",
         providerApi: "FALLBACK",
@@ -409,7 +554,14 @@ export class GoogleMapsService {
       };
     }
 
+    const cacheKey = `${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}->${destination.lat.toFixed(4)},${destination.lng.toFixed(4)}:${desiredMode}:${Boolean(options?.avoidTolls)}:${Boolean(options?.includeAlternatives)}`;
+
     if (apiKey && this.isRoutesEnabled()) {
+      if (!options?.bypassCache) {
+        const cached = routeCache.get(cacheKey);
+        if (cached) return cached;
+      }
+
       // Ordered attempts: requested travel mode (e.g. TWO_WHEELER) with traffic, then DRIVE with traffic, then DRIVE without traffic
       const attempts: Array<{ mode: GoogleTravelMode; traffic: "TRAFFIC_AWARE" | "TRAFFIC_UNAWARE" }> = [
         { mode: desiredMode, traffic: "TRAFFIC_AWARE" },
@@ -438,7 +590,7 @@ export class GoogleMapsService {
             },
             travelMode: attempt.mode,
             units: "METRIC",
-            computeAlternativeRoutes: false,
+            computeAlternativeRoutes: Boolean(options?.includeAlternatives),
           };
 
           if (attempt.mode !== "BICYCLE") {
@@ -448,34 +600,66 @@ export class GoogleMapsService {
             body.routeModifiers = { avoidTolls: true };
           }
 
-          const response = await axios.post(
-            "https://routes.googleapis.com/directions/v2:computeRoutes",
-            body,
-            {
-              timeout: 5000,
-              headers: {
-                "Content-Type": "application/json",
-                "X-Goog-Api-Key": apiKey,
-                "X-Goog-FieldMask":
-                  "routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.duration,routes.legs.distanceMeters,routes.travelAdvisory",
-              },
-            }
+          const response = await withTransientRetry(() =>
+            axios.post(
+              "https://routes.googleapis.com/directions/v2:computeRoutes",
+              body,
+              {
+                timeout: 5500,
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Goog-Api-Key": apiKey,
+                  "X-Goog-FieldMask":
+                    "routes.duration,routes.staticDuration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.description,routes.routeLabels,routes.legs.duration,routes.legs.distanceMeters,routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration,routes.legs.steps.navigationInstruction,routes.legs.steps.localizedValues,routes.travelAdvisory",
+                },
+              }
+            )
           );
 
-          const route = response.data?.routes?.[0];
+          const resStatus = response?.status;
+          if (resStatus === 429) {
+            lastStatus = "QUOTA_EXCEEDED";
+            lastErrorMsg = redactKeyFromMessage(
+              response?.data?.error?.message || "Google Routes API quota exceeded.",
+              apiKey
+            );
+            break;
+          }
+          if (resStatus === 401 || resStatus === 403) {
+            lastStatus = "INVALID_KEY";
+            lastErrorMsg = "Google Routes API key is invalid or unauthorized.";
+            break;
+          }
+
+          const routesList = Array.isArray(response.data?.routes) ? response.data.routes : [];
+          const route = routesList[0];
           if (route && typeof route.distanceMeters === "number") {
             const roadDistKm = Math.max(0.1, Math.round((route.distanceMeters / 1000) * 100) / 100);
             const durationSec = parseDurationSeconds(route.duration);
             const staticDurationSec = parseDurationSeconds(route.staticDuration);
             const usedFallbackMode = attempt.mode !== desiredMode;
+            const steps = extractRouteSteps(route.legs);
+            const alternativeRoutes: AlternativeRouteSummary[] = routesList.slice(1).map((alt: any, idx: number) => ({
+              routeIndex: idx + 1,
+              description: alt?.description || undefined,
+              distanceKm: Math.max(0.1, Math.round((Number(alt?.distanceMeters || 0) / 1000) * 100) / 100),
+              durationMins: Math.max(1, Math.round(parseDurationSeconds(alt?.duration) / 60)),
+              polyline: alt?.polyline?.encodedPolyline || undefined,
+              routeLabels: Array.isArray(alt?.routeLabels) ? alt.routeLabels : undefined,
+            }));
 
-            return {
+            const result: RouteResult = {
               distanceKm: roadDistKm,
               roadDistanceKm: roadDistKm,
               straightLineDistanceKm,
               durationMins: Math.max(1, Math.round(durationSec / 60)),
               staticDurationMins: staticDurationSec > 0 ? Math.max(1, Math.round(staticDurationSec / 60)) : undefined,
               polyline: route.polyline?.encodedPolyline,
+              steps: steps.length > 0 ? steps : undefined,
+              alternativeRoutes: alternativeRoutes.length > 0 ? alternativeRoutes : undefined,
+              routeDescription: route.description || undefined,
+              routeLabels: Array.isArray(route.routeLabels) ? route.routeLabels : undefined,
+              isEstimatedFallback: false,
               travelModeUsed: attempt.mode,
               source: "GOOGLE_MAPS",
               providerApi: "ROUTES_API",
@@ -487,17 +671,29 @@ export class GoogleMapsService {
               pickupNavigationUrl: this.getNavigationUrl(origin, attempt.mode),
               dropoffNavigationUrl: this.getNavigationUrl(destination, attempt.mode),
             };
+
+            routeCache.set(cacheKey, result);
+            return result;
           }
 
           lastStatus = "UNAVAILABLE";
           lastErrorMsg = `Routes API returned no routes for ${attempt.mode}.`;
         } catch (err: any) {
           const httpStatus = err?.response?.status;
-          const apiErrMsg = err?.response?.data?.error?.message || err?.message || "Unknown Routes API error";
+          const apiErrMsg = redactKeyFromMessage(
+            err?.response?.data?.error?.message || err?.message || "Unknown Routes API error",
+            apiKey
+          );
           if (httpStatus === 429 || String(apiErrMsg).toLowerCase().includes("quota")) {
             lastStatus = "QUOTA_EXCEEDED";
             lastErrorMsg = "Google Routes API quota exceeded.";
             logger.warn(`[GoogleMapsService] Routes API quota exceeded: ${apiErrMsg}`);
+            break;
+          }
+          if (httpStatus === 401 || httpStatus === 403 || String(apiErrMsg).toLowerCase().includes("api key")) {
+            lastStatus = "INVALID_KEY";
+            lastErrorMsg = "Google Routes API key is invalid or unauthorized.";
+            logger.warn(`[GoogleMapsService] Routes API auth error: ${apiErrMsg}`);
             break;
           }
           lastStatus = "ERROR";
@@ -508,20 +704,21 @@ export class GoogleMapsService {
         }
       }
 
-      // If all API attempts failed, return honest fallback with error metadata
+      // If all API attempts failed, return honest fallback: roadDistanceKm is null (not straight-line)
       const distKm = haversineDistanceKm(origin, destination);
       const estimatedMinutes = Math.max(5, Math.round((distKm / 25) * 60));
 
       return {
         distanceKm: Math.max(0.5, distKm),
-        roadDistanceKm: Math.max(0.5, distKm),
+        roadDistanceKm: null,
         straightLineDistanceKm,
         durationMins: estimatedMinutes,
+        isEstimatedFallback: true,
         travelModeUsed: "FALLBACK",
         source: "FALLBACK_CALCULATION",
         providerApi: "FALLBACK",
         routeStatus: lastStatus,
-        warningMessage: lastErrorMsg || "Routes API unavailable; using estimated road distance.",
+        warningMessage: lastErrorMsg || "Routes API unavailable; driving route could not be computed.",
         navigationUrl: fullRouteNav,
         pickupNavigationUrl: pickupNav,
         dropoffNavigationUrl: dropoffNav,
@@ -534,14 +731,15 @@ export class GoogleMapsService {
 
     return {
       distanceKm: Math.max(0.5, distKm),
-      roadDistanceKm: Math.max(0.5, distKm),
+      roadDistanceKm: null,
       straightLineDistanceKm,
       durationMins: estimatedMinutes,
+      isEstimatedFallback: true,
       travelModeUsed: "FALLBACK",
       source: "FALLBACK_CALCULATION",
       providerApi: "FALLBACK",
       routeStatus: "UNAVAILABLE",
-      warningMessage: "Google Maps server key not configured; using estimated road distance.",
+      warningMessage: "Google Maps server key not configured; driving route unavailable.",
       navigationUrl: fullRouteNav,
       pickupNavigationUrl: pickupNav,
       dropoffNavigationUrl: dropoffNav,
@@ -832,11 +1030,93 @@ export class GoogleMapsService {
   }
 
   /**
+   * Roads API (v1/nearestRoads):
+   * Identifies the nearest road segment for a coordinate WITHOUT moving the user's selected pin.
+   * Only used for road-name identification when Geocoding API lacks a `route` component.
+   */
+  static async getNearestRoads(point: LatLng): Promise<NearestRoadResult> {
+    if (
+      !Number.isFinite(point.lat) ||
+      !Number.isFinite(point.lng) ||
+      Math.abs(point.lat) > 90 ||
+      Math.abs(point.lng) > 180
+    ) {
+      return { status: "ERROR", error: "Invalid GPS coordinates." };
+    }
+
+    const apiKey = this.getServerApiKey();
+    if (!apiKey || !this.isRoadsEnabled()) {
+      return { status: "DISABLED", error: "Google Roads API is unavailable or disabled." };
+    }
+
+    const cacheKey = `${Number(point.lat).toFixed(5)},${Number(point.lng).toFixed(5)}`;
+    const cached = nearestRoadsCache.get(cacheKey);
+    if (cached) return cached;
+
+    try {
+      const response = await withTransientRetry(() =>
+        axios.get("https://roads.googleapis.com/v1/nearestRoads", {
+          timeout: 3500,
+          params: {
+            points: `${Number(point.lat).toFixed(6)},${Number(point.lng).toFixed(6)}`,
+            key: apiKey,
+          },
+        })
+      );
+
+      const snappedPoints = Array.isArray(response.data?.snappedPoints) ? response.data.snappedPoints : [];
+      if (snappedPoints.length === 0) {
+        return { status: "ZERO_RESULTS" };
+      }
+
+      const first = snappedPoints[0];
+      const snappedLat = first?.location?.latitude;
+      const snappedLng = first?.location?.longitude;
+      const snappedPoint =
+        typeof snappedLat === "number" && typeof snappedLng === "number"
+          ? { lat: Number(snappedLat.toFixed(6)), lng: Number(snappedLng.toFixed(6)) }
+          : undefined;
+      const placeId = first?.placeId ? String(first.placeId) : undefined;
+      const distanceMeters = snappedPoint ? haversineDistanceMeters(point, snappedPoint) : undefined;
+
+      let roadName: string | undefined;
+      if (placeId) {
+        const placeRes = await this.getPlaceDetails(placeId);
+        roadName = placeRes.place?.street || placeRes.place?.displayName || undefined;
+      }
+
+      const result: NearestRoadResult = {
+        status: "OK",
+        snappedPoint,
+        placeId,
+        roadName,
+        distanceMeters,
+      };
+      nearestRoadsCache.set(cacheKey, result);
+      return result;
+    } catch (err: any) {
+      const httpStatus = err?.response?.status;
+      const msg = redactKeyFromMessage(err?.response?.data?.error?.message || err?.message || "Nearest Roads error", apiKey);
+      if (httpStatus === 429 || msg.toLowerCase().includes("quota")) {
+        return { status: "QUOTA_EXCEEDED", error: "Google Roads API quota exceeded." };
+      }
+      if (httpStatus === 401 || httpStatus === 403) {
+        return { status: "INVALID_KEY", error: "Google Roads API key is invalid or unauthorized." };
+      }
+      logger.debug(`[GoogleMapsService] Roads API getNearestRoads failed: ${msg}`);
+      return { status: "ERROR", error: msg };
+    }
+  }
+
+  /**
    * Roads API (v1/snapToRoads):
-   * Strictly for snapping recorded moving rider GPS paths to roads.
+   * Strictly for snapping recorded moving rider GPS paths to roads with optional interpolation.
    * NEVER use on stationary pickup or drop-off entrance pins.
    */
-  static async snapRiderPathToRoads(points: LatLng[]): Promise<LatLng[]> {
+  static async snapRiderPathToRoads(
+    points: LatLng[],
+    options?: { interpolate?: boolean }
+  ): Promise<LatLng[]> {
     if (!Array.isArray(points) || points.length < 2) return points;
     const apiKey = this.getServerApiKey();
     if (!apiKey || !this.isRoadsEnabled()) return points;
@@ -846,14 +1126,16 @@ export class GoogleMapsService {
     const pathParam = bounded.map((p) => `${Number(p.lat).toFixed(6)},${Number(p.lng).toFixed(6)}`).join("|");
 
     try {
-      const response = await axios.get("https://roads.googleapis.com/v1/snapToRoads", {
-        timeout: 3500,
-        params: {
-          path: pathParam,
-          interpolate: true,
-          key: apiKey,
-        },
-      });
+      const response = await withTransientRetry(() =>
+        axios.get("https://roads.googleapis.com/v1/snapToRoads", {
+          timeout: 3500,
+          params: {
+            path: pathParam,
+            interpolate: options?.interpolate ?? true,
+            key: apiKey,
+          },
+        })
+      );
 
       const snapped = response.data?.snappedPoints;
       if (Array.isArray(snapped) && snapped.length > 0) {
@@ -865,7 +1147,8 @@ export class GoogleMapsService {
           }));
       }
     } catch (err: any) {
-      logger.debug(`[GoogleMapsService] Roads API snapRiderPathToRoads skipped: ${err?.message}`);
+      const msg = redactKeyFromMessage(err?.message || "Snap to roads error", apiKey);
+      logger.debug(`[GoogleMapsService] Roads API snapRiderPathToRoads skipped: ${msg}`);
     }
 
     return points;
@@ -876,13 +1159,15 @@ export class GoogleMapsService {
    */
   static async reverseGeocode(
     latitude: number,
-    longitude: number
+    longitude: number,
+    options?: { bypassCache?: boolean }
   ): Promise<{ results: any[]; status: string; error?: string }> {
     if (
       !Number.isFinite(latitude) ||
       !Number.isFinite(longitude) ||
       Math.abs(latitude) > 90 ||
-      Math.abs(longitude) > 180
+      Math.abs(longitude) > 180 ||
+      (latitude === 0 && longitude === 0)
     ) {
       return { results: [], status: "INVALID_COORDINATES", error: "Invalid GPS coordinates." };
     }
@@ -892,31 +1177,47 @@ export class GoogleMapsService {
       return { results: [], status: "DISABLED", error: "Google Geocoding API is unavailable or disabled." };
     }
 
+    const cacheKey = `${Number(latitude).toFixed(5)},${Number(longitude).toFixed(5)}`;
+    if (!options?.bypassCache) {
+      const cached = reverseGeocodeCache.get(cacheKey);
+      if (cached) return cached;
+    }
+
     try {
-      const response = await axios.get("https://maps.googleapis.com/maps/api/geocode/json", {
-        timeout: 4500,
-        params: {
-          latlng: `${latitude},${longitude}`,
-          language: "en",
-          key: apiKey,
-        },
-      });
+      const response = await withTransientRetry(() =>
+        axios.get("https://maps.googleapis.com/maps/api/geocode/json", {
+          timeout: 4500,
+          params: {
+            latlng: `${latitude},${longitude}`,
+            language: "en",
+            key: apiKey,
+          },
+        })
+      );
       const data = response.data || {};
       if (data.status === "OK" && Array.isArray(data.results)) {
-        return { results: data.results, status: "OK" };
+        const result = { results: data.results, status: "OK" };
+        reverseGeocodeCache.set(cacheKey, result);
+        return result;
       }
       if (data.status === "OVER_QUERY_LIMIT") {
         logger.warn("[GoogleMapsService] Geocoding API quota exceeded.");
         return { results: [], status: "OVER_QUERY_LIMIT", error: "Geocoding API quota exceeded." };
       }
+      if (data.status === "REQUEST_DENIED") {
+        const msg = redactKeyFromMessage(data.error_message || "Geocoding API request denied.", apiKey);
+        logger.warn(`[GoogleMapsService] Geocoding API request denied: ${msg}`);
+        return { results: [], status: "REQUEST_DENIED", error: msg };
+      }
       return { results: [], status: String(data.status || "ZERO_RESULTS"), error: data.error_message };
     } catch (err: any) {
       const httpStatus = err?.response?.status;
-      logger.warn(`[GoogleMapsService] Reverse geocode request failed (${httpStatus || "ERR"}): ${err?.message}`);
+      const safeMsg = redactKeyFromMessage(err?.message || "Reverse geocode error", apiKey);
+      logger.warn(`[GoogleMapsService] Reverse geocode request failed (${httpStatus || "ERR"}): ${safeMsg}`);
       return {
         results: [],
-        status: httpStatus === 429 ? "QUOTA_EXCEEDED" : "ERROR",
-        error: err?.message,
+        status: httpStatus === 429 ? "QUOTA_EXCEEDED" : httpStatus === 401 || httpStatus === 403 ? "REQUEST_DENIED" : "ERROR",
+        error: safeMsg,
       };
     }
   }
@@ -937,10 +1238,17 @@ export class GoogleMapsService {
       }
       parts.push("India");
 
-      const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
-        parts.join(", ")
-      )}&components=country:IN&language=en&key=${apiKey}`;
-      const response = await axios.get(url, { timeout: 4000 });
+      const response = await withTransientRetry(() =>
+        axios.get("https://maps.googleapis.com/maps/api/geocode/json", {
+          timeout: 4000,
+          params: {
+            address: parts.join(", "),
+            components: "country:IN",
+            language: "en",
+            key: apiKey,
+          },
+        })
+      );
 
       if (
         response.data &&
@@ -954,7 +1262,7 @@ export class GoogleMapsService {
         };
       }
     } catch (err: any) {
-      logger.warn(`[GoogleMapsService] Geocode error: ${err?.message}`);
+      logger.warn(`[GoogleMapsService] Geocode error: ${redactKeyFromMessage(err?.message || "", apiKey)}`);
     }
 
     return null;

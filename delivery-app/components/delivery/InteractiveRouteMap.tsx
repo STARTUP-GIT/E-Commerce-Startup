@@ -9,10 +9,24 @@ import {
   Navigation,
   RefreshCw,
 } from "lucide-react";
+import {
+  ATLAS_DARK_MAP_STYLES,
+  decodeEncodedPolyline,
+  getBrowserGoogleMapsKey,
+  loadGoogleMapsBrowserApi,
+  resetGoogleMapsLoader,
+} from "@/lib/googleMaps";
 
 export interface RouteLatLng {
   lat: number;
   lng: number;
+}
+
+export interface RouteStepSummary {
+  instruction?: string;
+  roadName?: string;
+  distanceMeters?: number;
+  durationMins?: number;
 }
 
 export interface InteractiveRouteMapProps {
@@ -25,6 +39,8 @@ export interface InteractiveRouteMapProps {
   pickupAddress?: string;
   dropoffAddress?: string;
   distanceKm?: number;
+  roadDistanceKm?: number | null;
+  isEstimatedFallback?: boolean;
   durationMins?: number;
   navigationUrl?: string;
   stepName?: "TO_PICKUP" | "TO_DROPOFF" | "COMPLETED";
@@ -32,28 +48,14 @@ export interface InteractiveRouteMapProps {
   snappedRiderPath?: RouteLatLng[] | null;
   travelModeUsed?: string | null;
   routeStatus?: string | null;
+  routeDescription?: string | null;
+  steps?: RouteStepSummary[];
   warningMessage?: string | null;
   riderAccuracyMeters?: number | null;
   riderLastUpdatedAt?: string | null;
 }
 
-declare global {
-  interface Window {
-    google?: any;
-    __atlasGoogleMapsLoaderPromise?: Promise<any>;
-  }
-}
-
-const RAW_BROWSER_MAPS_KEY = (
-  process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || ""
-).trim();
-const GOOGLE_MAPS_BROWSER_KEY =
-  !RAW_BROWSER_MAPS_KEY ||
-  RAW_BROWSER_MAPS_KEY.toLowerCase().startsWith("your_") ||
-  RAW_BROWSER_MAPS_KEY.toLowerCase().includes("your_website_api_key") ||
-  RAW_BROWSER_MAPS_KEY.toLowerCase().includes("replace_with")
-    ? ""
-    : RAW_BROWSER_MAPS_KEY;
+const GOOGLE_MAPS_BROWSER_KEY = getBrowserGoogleMapsKey();
 
 function isValidCoord(lat?: number | null, lng?: number | null): lat is number {
   return (
@@ -65,100 +67,6 @@ function isValidCoord(lat?: number | null, lng?: number | null): lat is number {
     Math.abs(lng) <= 180 &&
     !(lat === 0 && lng === 0)
   );
-}
-
-/**
- * Decodes a Google Encoded Polyline string into lat/lng coordinates.
- */
-export function decodeEncodedPolyline(encoded: string): RouteLatLng[] {
-  if (!encoded || typeof encoded !== "string") return [];
-  const points: RouteLatLng[] = [];
-  let index = 0;
-  let lat = 0;
-  let lng = 0;
-
-  while (index < encoded.length) {
-    let shift = 0;
-    let result = 0;
-    let byte = 0;
-
-    do {
-      byte = encoded.charCodeAt(index++) - 63;
-      result |= (byte & 0x1f) << shift;
-      shift += 5;
-    } while (byte >= 0x20 && index < encoded.length);
-
-    const deltaLat = result & 1 ? ~(result >> 1) : result >> 1;
-    lat += deltaLat;
-
-    shift = 0;
-    result = 0;
-    do {
-      byte = encoded.charCodeAt(index++) - 63;
-      result |= (byte & 0x1f) << shift;
-      shift += 5;
-    } while (byte >= 0x20 && index < encoded.length);
-
-    const deltaLng = result & 1 ? ~(result >> 1) : result >> 1;
-    lng += deltaLng;
-
-    points.push({ lat: lat / 1e5, lng: lng / 1e5 });
-  }
-
-  return points;
-}
-
-function loadGoogleMapsBrowserApi(apiKey: string): Promise<any> {
-  if (typeof window === "undefined") {
-    return Promise.reject(new Error("Window unavailable"));
-  }
-  if (window.google?.maps) {
-    return Promise.resolve(window.google);
-  }
-  if (window.__atlasGoogleMapsLoaderPromise) {
-    return window.__atlasGoogleMapsLoaderPromise;
-  }
-
-  window.__atlasGoogleMapsLoaderPromise = new Promise<any>(
-    (resolve, reject) => {
-      const existingScript = document.querySelector<HTMLScriptElement>(
-        'script[data-atlas-google-maps="true"]'
-      );
-      if (existingScript) {
-        existingScript.addEventListener("load", () => {
-          if (window.google?.maps) resolve(window.google);
-          else reject(new Error("Google Maps loaded without maps namespace"));
-        });
-        existingScript.addEventListener("error", () =>
-          reject(new Error("Failed to load Google Maps JavaScript API"))
-        );
-        return;
-      }
-
-      const script = document.createElement("script");
-      script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(
-        apiKey
-      )}&v=weekly`;
-      script.async = true;
-      script.defer = true;
-      script.dataset.atlasGoogleMaps = "true";
-      script.onload = () => {
-        if (window.google?.maps) {
-          resolve(window.google);
-        } else {
-          window.__atlasGoogleMapsLoaderPromise = undefined;
-          reject(new Error("Google Maps JavaScript API unavailable after load"));
-        }
-      };
-      script.onerror = () => {
-        window.__atlasGoogleMapsLoaderPromise = undefined;
-        reject(new Error("Failed to load Google Maps JavaScript API"));
-      };
-      document.head.appendChild(script);
-    }
-  );
-
-  return window.__atlasGoogleMapsLoaderPromise;
 }
 
 function formatUpdatedAge(timestamp?: string | null): string | null {
@@ -185,6 +93,8 @@ export function InteractiveRouteMap({
   pickupAddress,
   dropoffAddress,
   distanceKm,
+  roadDistanceKm,
+  isEstimatedFallback = false,
   durationMins,
   navigationUrl,
   stepName = "TO_PICKUP",
@@ -192,6 +102,8 @@ export function InteractiveRouteMap({
   snappedRiderPath,
   travelModeUsed,
   routeStatus,
+  routeDescription,
+  steps,
   warningMessage,
   riderAccuracyMeters,
   riderLastUpdatedAt,
@@ -207,6 +119,7 @@ export function InteractiveRouteMap({
 
   const [mapType, setMapType] = useState<"roadmap" | "hybrid">("roadmap");
   const [mapReady, setMapReady] = useState(false);
+  const [mapLoadAttempt, setMapLoadAttempt] = useState(0);
   const [mapError, setMapError] = useState<string | null>(
     GOOGLE_MAPS_BROWSER_KEY
       ? null
@@ -284,7 +197,7 @@ export function InteractiveRouteMap({
     let cancelled = false;
     let resizeObserver: ResizeObserver | null = null;
 
-    loadGoogleMapsBrowserApi(GOOGLE_MAPS_BROWSER_KEY)
+    loadGoogleMapsBrowserApi()
       .then((g) => {
         if (cancelled || !containerRef.current) return;
 
@@ -302,6 +215,7 @@ export function InteractiveRouteMap({
             center: initialCenter,
             zoom: hasAnyPoint ? 14 : 5,
             mapTypeId: mapType,
+            styles: mapType === "roadmap" ? ATLAS_DARK_MAP_STYLES : undefined,
             disableDefaultUI: true,
             zoomControl: true,
             fullscreenControl: false,
@@ -332,13 +246,16 @@ export function InteractiveRouteMap({
       cancelled = true;
       resizeObserver?.disconnect();
     };
-    // Initialize map container once when key is present
+    // Initialize map container once when key is present or retried
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [mapLoadAttempt]);
 
   useEffect(() => {
     if (!mapReady || !mapRef.current) return;
     mapRef.current.setMapTypeId(mapType);
+    mapRef.current.setOptions?.({
+      styles: mapType === "roadmap" ? ATLAS_DARK_MAP_STYLES : undefined,
+    });
   }, [mapType, mapReady]);
 
   useEffect(() => {
@@ -475,6 +392,15 @@ export function InteractiveRouteMap({
           ? "Estimated Distance"
           : null;
 
+  const effectiveRoadDistance =
+    roadDistanceKm !== undefined
+      ? roadDistanceKm
+      : isEstimatedFallback || travelModeUsed === "STRAIGHT_LINE_FALLBACK"
+        ? null
+        : typeof distanceKm === "number"
+          ? distanceKm
+          : null;
+
   return (
     <div className="bg-slate-900 rounded-2xl overflow-hidden shadow-lg border border-slate-700/60 text-white">
       {/* Compact Route Summary Header */}
@@ -495,15 +421,22 @@ export function InteractiveRouteMap({
               {modeLabel}
             </span>
           )}
-          {typeof distanceKm === "number" && (
+          {effectiveRoadDistance !== null ? (
             <span className="text-xs font-semibold text-white bg-slate-800 px-2 py-0.5 rounded-md">
-              {distanceKm.toFixed(1)} km
+              {effectiveRoadDistance.toFixed(1)} km (road)
+            </span>
+          ) : (
+            <span className="text-[11px] font-medium text-amber-300 bg-amber-950/60 px-2 py-0.5 rounded-md border border-amber-700/40">
+              Road route unavailable
             </span>
           )}
           {typeof durationMins === "number" && (
             <span className="text-xs font-semibold text-emerald-300 bg-emerald-950/60 px-2 py-0.5 rounded-md border border-emerald-800/60">
               ~{Math.max(1, Math.round(durationMins))} mins ETA
             </span>
+          )}
+          {routeDescription && (
+            <span className="text-[11px] text-slate-400">via {routeDescription}</span>
           )}
         </div>
 
@@ -567,6 +500,20 @@ export function InteractiveRouteMap({
           <div className="w-full h-full flex flex-col items-center justify-center p-5 text-center space-y-3 bg-slate-900/95">
             <MapPin className="h-8 w-8 text-emerald-400" />
             <p className="text-xs text-slate-300 max-w-md">{mapError}</p>
+            {GOOGLE_MAPS_BROWSER_KEY && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetGoogleMapsLoader();
+                  setMapError(null);
+                  setMapReady(false);
+                  setMapLoadAttempt((n) => n + 1);
+                }}
+                className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-white border border-slate-700 cursor-pointer"
+              >
+                Retry Map
+              </button>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-400 w-full max-w-md">
               {hasPickup && (
                 <div className="bg-slate-800/80 rounded-lg p-2 text-left">
@@ -616,6 +563,31 @@ export function InteractiveRouteMap({
                 ? `${dropoffLat!.toFixed(5)}, ${dropoffLng!.toFixed(5)}`
                 : "Dropoff coordinates pending")}
           </div>
+        </div>
+      )}
+
+      {/* Route Navigation Steps (Routes API) */}
+      {Array.isArray(steps) && steps.length > 0 && (
+        <div className="px-4 py-2.5 bg-slate-950 border-t border-slate-800 space-y-1.5 max-h-36 overflow-y-auto">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Turn-by-Turn Route Guidance ({steps.length} steps)
+          </div>
+          <ol className="space-y-1 text-[11px] text-slate-300">
+            {steps.slice(0, 8).map((s, idx) => (
+              <li key={idx} className="flex items-center justify-between gap-2">
+                <span className="truncate">
+                  {idx + 1}. {s.instruction || s.roadName || "Continue"}
+                </span>
+                {typeof s.distanceMeters === "number" && (
+                  <span className="text-[10px] text-slate-500 shrink-0 font-mono">
+                    {s.distanceMeters >= 1000
+                      ? `${(s.distanceMeters / 1000).toFixed(1)} km`
+                      : `${s.distanceMeters} m`}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ol>
         </div>
       )}
     </div>

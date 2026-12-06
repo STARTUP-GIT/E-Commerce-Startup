@@ -32,7 +32,9 @@ export interface Address {
   street?: string;
   cross?: string;
   area?: string;
+  sublocality?: string;
   landmark?: string;
+  formattedAddress?: string;
   placeId?: string;
   locationSource?: string;
   accuracyMeters?: number | null;

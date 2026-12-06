@@ -158,6 +158,7 @@ export function DeliveryPage() {
   const [shopOwner, setShopOwner] = useState("");
   const [shopPhone, setShopPhone] = useState("");
   const [shopAddress, setShopAddress] = useState("");
+  const [shopCity, setShopCity] = useState("");
 
   const [showPayoutModal, setShowPayoutModal] = useState(false);
   const [payoutRiderId, setPayoutRiderId] = useState("");
@@ -614,7 +615,7 @@ export function DeliveryPage() {
 
         <div className="flex items-center gap-2">
           <Badge variant="outline" className="text-emerald-400 border-emerald-500/30 font-mono text-xs">
-            Mysuru Fleet Active
+            Fleet Dispatch Active
           </Badge>
         </div>
       </div>
@@ -709,7 +710,7 @@ export function DeliveryPage() {
               <CardTitle className="text-xs font-bold text-white/90">
                 Recent Active Dispatches
               </CardTitle>
-              <CardDescription>Real-time delivery status in Mysuru zone</CardDescription>
+              <CardDescription>Real-time delivery status across operational dispatch zones</CardDescription>
             </CardHeader>
             <CardContent className="p-0">
               {jobs.slice(0, 5).length === 0 ? (
@@ -1400,7 +1401,7 @@ export function DeliveryPage() {
                     className="w-4 h-4 rounded text-emerald-500"
                   />
                   <label htmlFor="enableDelivery" className="text-xs text-white/80 font-medium">
-                    Enable AtlasBasket Delivery Service across Mysuru
+                    Enable AtlasBasket Delivery Service across active service zones
                   </label>
                 </div>
 
@@ -1546,7 +1547,7 @@ export function DeliveryPage() {
                           onClick={() => {
                             const recipientName = prompt("Recipient Name:");
                             const recipientPhone = prompt("Recipient Phone:");
-                            const dropoffAddress = prompt("Customer Dropoff Address in Mysuru:");
+                            const dropoffAddress = prompt("Customer Dropoff Address:");
                             if (recipientName && recipientPhone && dropoffAddress) {
                               deliveryApi.requestShopDelivery(s.id, {
                                 dropoffContactName: recipientName,
@@ -2281,7 +2282,7 @@ export function DeliveryPage() {
                       </div>
                       <div>
                         <span className="text-white/40 text-[10px] block">Active District</span>
-                        <p className="font-semibold text-white/90">{activeRider.city || "Mysuru"}</p>
+                        <p className="font-semibold text-white/90">{activeRider.city || "Unassigned"}</p>
                       </div>
                       <div>
                         <span className="text-white/40 text-[10px] block">Phone Number</span>
@@ -3003,7 +3004,7 @@ export function DeliveryPage() {
         isOpen={showAssignModal}
         onClose={() => setShowAssignModal(false)}
         title="Manual Rider Assignment"
-        description="Select an active approved rider in Mysuru to manually assign this job"
+        description="Select an active approved rider in the delivery zone to manually assign this job"
       >
         <div className="space-y-4 text-xs">
           <div>
@@ -3052,7 +3053,7 @@ export function DeliveryPage() {
         isOpen={showShopModal}
         onClose={() => setShowShopModal(false)}
         title="Register External Local Shop"
-        description="Enable local pharmacies, bakeries, and stores in Mysuru to request on-demand delivery"
+        description="Enable local pharmacies, bakeries, and stores to request on-demand delivery"
       >
         <div className="space-y-3 text-xs">
           <div>
@@ -3061,7 +3062,7 @@ export function DeliveryPage() {
               type="text"
               value={shopName}
               onChange={(e) => setShopName(e.target.value)}
-              placeholder="e.g. Mysuru Central Bakery"
+              placeholder="e.g. Central Bakery"
               className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded-xl text-white text-xs"
             />
           </div>
@@ -3108,12 +3109,23 @@ export function DeliveryPage() {
           </div>
 
           <div>
-            <label className="text-white/60 block mb-1">Store Address in Mysuru:</label>
+            <label className="text-white/60 block mb-1">Store Address:</label>
             <input
               type="text"
               value={shopAddress}
               onChange={(e) => setShopAddress(e.target.value)}
-              placeholder="e.g. #42, Sayyaji Rao Road, Mysuru"
+              placeholder="Street, building, area, landmark"
+              className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded-xl text-white text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="text-white/60 block mb-1">City / District:</label>
+            <input
+              type="text"
+              value={shopCity}
+              onChange={(e) => setShopCity(e.target.value)}
+              placeholder="Enter city or district"
               className="w-full px-3 py-2 bg-white/5 border border-white/10 rounded-xl text-white text-xs"
             />
           </div>
@@ -3124,7 +3136,7 @@ export function DeliveryPage() {
             </Button>
             <Button
               size="sm"
-              disabled={!shopName || !shopPhone || !shopAddress}
+              disabled={!shopName || !shopPhone || !shopAddress || !shopCity}
               isLoading={createShopMutation.isPending}
               onClick={() =>
                 createShopMutation.mutate({
@@ -3133,7 +3145,7 @@ export function DeliveryPage() {
                   contactPerson: shopOwner,
                   contactPhone: shopPhone,
                   address: shopAddress,
-                  city: "Mysuru",
+                  city: shopCity.trim(),
                 })
               }
               className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
