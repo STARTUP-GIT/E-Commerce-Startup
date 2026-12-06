@@ -29,6 +29,9 @@ export function AddressSelectorDialog() {
 
   const [customState, setCustomState] = useState('');
   const [customDistrict, setCustomDistrict] = useState('');
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [placeResults, setPlaceResults] = useState<any[]>([]);
+  const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
 
   // Fetch customer profile for saved addresses
   const { data: session } = useSession();
@@ -60,34 +63,110 @@ export function AddressSelectorDialog() {
     if (addressSelectorOpen) {
       setCustomState('');
       setCustomDistrict('');
+      setPlaceQuery('');
+      setPlaceResults([]);
     }
   }, [addressSelectorOpen]);
+
+  // Places search inside address selector
+  useEffect(() => {
+    const q = placeQuery.trim();
+    if (q.length < 2) {
+      setPlaceResults([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setIsSearchingPlaces(true);
+      try {
+        const res = await fetch(`/api/locations/search?q=${encodeURIComponent(q)}`);
+        if (res.ok) {
+          const data = await res.json();
+          setPlaceResults(data?.results || []);
+        }
+      } catch {
+        setPlaceResults([]);
+      } finally {
+        setIsSearchingPlaces(false);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [placeQuery]);
 
   const handleClose = () => {
     setAddressSelectorOpen(false);
   };
 
-  const handleSelectAddress = async (addr: any) => {
-    // Check if the address belongs to an operational location
-    const isStateActive = activeStates.some(
-      (s) => s.name.toLowerCase() === addr.state.toLowerCase()
-    );
-
-    if (!isStateActive) {
-      setComingSoon(true, addr.state, addr.city);
-      return;
-    }
-
-    await setLocation(addr.id, addr.state, addr.city, true);
-    
-    // Invalidate queries immediately
+  const invalidateLocationQueries = () => {
     queryClient.invalidateQueries({ queryKey: ['shops'] });
     queryClient.invalidateQueries({ queryKey: ['products'] });
     queryClient.invalidateQueries({ queryKey: ['nearby-shops'] });
     queryClient.invalidateQueries({ queryKey: ['recommendations'] });
     queryClient.invalidateQueries({ queryKey: ['delivery-availability'] });
+  };
+
+  const handleSelectAddress = async (addr: any) => {
+    const serviceable = await setLocation(
+      addr.id,
+      addr.state,
+      addr.district || addr.city,
+      true,
+      null,
+      null,
+      null,
+      {
+        city: addr.city,
+        locality: addr.area || addr.sublocality || '',
+        postalCode: addr.postalCode,
+        latitude: addr.latitude !== undefined && addr.latitude !== null ? Number(addr.latitude) : undefined,
+        longitude: addr.longitude !== undefined && addr.longitude !== null ? Number(addr.longitude) : undefined,
+        formattedAddress: addr.formattedAddress || undefined,
+      }
+    );
+
+    invalidateLocationQueries();
+    if (!serviceable) {
+      setComingSoon(true, addr.state, addr.district || addr.city);
+      return;
+    }
 
     handleClose();
+  };
+
+  const handleSelectPlacePrediction = async (place: any) => {
+    try {
+      let resolved = place;
+      if (place.placeId) {
+        const detRes = await fetch(`/api/locations/place-details?placeId=${encodeURIComponent(place.placeId)}`);
+        if (detRes.ok) {
+          resolved = await detRes.json();
+        }
+      }
+      const serviceable = await setLocation(
+        null,
+        resolved.state || '',
+        resolved.district || resolved.city || '',
+        true,
+        null,
+        null,
+        null,
+        {
+          city: resolved.city,
+          locality: resolved.area || resolved.locality || '',
+          postalCode: resolved.postalCode,
+          latitude: resolved.latitude,
+          longitude: resolved.longitude,
+          formattedAddress: resolved.formattedAddress || place.formattedAddress,
+        }
+      );
+      invalidateLocationQueries();
+      if (!serviceable) {
+        setComingSoon(true, resolved.state || '', resolved.district || resolved.city || '');
+        return;
+      }
+      handleClose();
+    } catch {
+      // Ignore error cleanly
+    }
   };
 
   const handleDetectLocation = async () => {
@@ -212,6 +291,38 @@ export function AddressSelectorDialog() {
                           </div>
                           <ChevronRight className="h-4 w-4 text-white/40 group-hover:text-white transition-colors" />
                         </button>
+
+                        {/* Places Search Input */}
+                        <div className="space-y-2 relative">
+                          <label className="text-[10px] font-bold text-white/40 uppercase tracking-wider block">
+                            Search Street, Locality, or PIN Code
+                          </label>
+                          <input
+                            type="text"
+                            value={placeQuery}
+                            onChange={(e) => setPlaceQuery(e.target.value)}
+                            placeholder="Search area, road, landmark, or 6-digit PIN..."
+                            className="w-full rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-xs text-white placeholder-white/35 outline-none focus:border-purple-400/50"
+                          />
+                          {isSearchingPlaces && (
+                            <p className="text-[10px] text-white/45">Searching places...</p>
+                          )}
+                          {placeResults.length > 0 && (
+                            <div className="rounded-xl border border-white/15 bg-[#12121a] divide-y divide-white/5 max-h-48 overflow-y-auto shadow-xl">
+                              {placeResults.map((p: any, i: number) => (
+                                <button
+                                  key={p.placeId || i}
+                                  type="button"
+                                  onClick={() => handleSelectPlacePrediction(p)}
+                                  className="w-full text-left px-3 py-2 text-xs text-white/85 hover:bg-white/[0.06] transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                                >
+                                  <span className="truncate">{p.formattedAddress || p.mainText}</span>
+                                  <span className="text-[10px] text-purple-300 shrink-0 font-semibold">Select</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
 
                         {/* Saved Addresses Section */}
                         {orderedAddresses.length > 0 && (

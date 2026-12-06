@@ -1182,47 +1182,27 @@ export const updateShop = async (req: Request, res: Response) => {
             }
         }
 
-        if (state) {
-            const activeCitiesInState = await prisma.city.findMany({
-                where: {
-                    state: { equals: state.trim(), mode: "insensitive" },
-                    isActive: true
-                }
+        const locCoordCheck = validateCoordinatePair(latitude, longitude);
+        if (!locCoordCheck.valid) {
+            return res.status(400).json({ message: locCoordCheck.message });
+        }
+
+        if (state || city || postalCode || locCoordCheck.lat !== null) {
+            const serviceability = await ServiceabilityService.checkServiceability({
+                state: state ? state.trim() : undefined,
+                district: (district || city) ? String(district || city).trim() : undefined,
+                city: city ? city.trim() : undefined,
+                serviceArea: area ? String(area).trim() : undefined,
+                postalCode: postalCode ? String(postalCode).trim() : undefined,
+                latitude: locCoordCheck.lat ?? undefined,
+                longitude: locCoordCheck.lng ?? undefined,
+                userRole: "SELLER",
             });
 
-            if (activeCitiesInState.length === 0) {
+            if (!serviceability.isServiceable) {
                 return res.status(400).json({
-                    message: `We do not operate in the state: ${state}`
+                    message: serviceability.message || `Selected shop location (${city || ""}, ${state || ""}) is not currently serviceable for sellers.`
                 });
-            }
-
-            const marketplaceSetting = await prisma.marketplaceSetting.findUnique({ where: { id: 1 } });
-            const settingsData = marketplaceSetting?.data as any;
-            const districtRequired = settingsData?.districtRequired !== false;
-
-            if (districtRequired) {
-                if (!city || !city.trim()) {
-                    return res.status(400).json({
-                        message: "District is required"
-                    });
-                }
-                const activeCity = activeCitiesInState.find(
-                    c => c.name.toLowerCase() === city.trim().toLowerCase()
-                );
-                if (!activeCity) {
-                    return res.status(400).json({
-                        message: `We do not operate in district: ${city} of state: ${state}`
-                    });
-                }
-            } else if (city && city.trim()) {
-                const activeCity = activeCitiesInState.find(
-                    c => c.name.toLowerCase() === city.trim().toLowerCase()
-                );
-                if (!activeCity) {
-                    return res.status(400).json({
-                        message: `We do not operate in district: ${city} of state: ${state}`
-                    });
-                }
             }
         }
 

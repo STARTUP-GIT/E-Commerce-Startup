@@ -73,17 +73,42 @@ export const getEnabledDistricts = async (req: Request, res: Response) => {
  */
 export const checkLocationServiceability = async (req: Request, res: Response) => {
     try {
-        const { state, district, city, postalCode, latitude, longitude } = req.body;
-
-        const result = await ServiceabilityService.checkServiceability({
+        const {
             state,
             district,
             city,
+            town,
+            serviceArea,
+            locality,
+            area,
             postalCode,
+            pincode,
+            address,
+            latitude,
+            longitude,
+            districtId,
+            townId,
+            serviceAreaId,
+        } = req.body;
+
+        const result = await ServiceabilityService.checkServiceability({
+            districtId,
+            townId,
+            serviceAreaId,
+            state,
+            district,
+            city,
+            town,
+            serviceArea,
+            locality,
+            area,
+            postalCode: postalCode || pincode,
+            address,
             latitude: latitude !== undefined ? Number(latitude) : undefined,
             longitude: longitude !== undefined ? Number(longitude) : undefined,
         });
 
+        res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json(result);
     } catch (error: any) {
         console.error("CHECK LOCATION SERVICEABILITY ERROR:", error);

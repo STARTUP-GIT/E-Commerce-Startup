@@ -414,6 +414,12 @@ export function handleIncomingRedisEvent(rawMessage: string): void {
                 }
                 break;
             }
+            case "LOCATION_CONFIG_UPDATED": {
+                if (event.payload) {
+                    broadcastLocalLocationConfigUpdated(event.payload);
+                }
+                break;
+            }
             default:
                 logger.warn("[WS:Redis] Unhandled Redis event type received", { eventType: event.eventType });
                 break;
@@ -1259,6 +1265,41 @@ export async function sendRealtimeNotification(
  * Broadcasts a branding updated notification locally and publishes to Redis
  * for cross-process invalidation so all connected clients receive it in real-time.
  */
+export interface LocationConfigUpdatePayload {
+    version: number;
+    entityType?: "STATE" | "DISTRICT" | "TOWN" | "SERVICE_AREA" | "COVERAGE" | "SYSTEM";
+    entityId?: string;
+    districtId?: string;
+    stateName?: string;
+    reason?: string;
+}
+
+export function broadcastLocalLocationConfigUpdated(payload: LocationConfigUpdatePayload): void {
+    const raw = JSON.stringify({
+        type: "location_config_updated",
+        ...payload,
+        timestamp: new Date().toISOString()
+    });
+    for (const [ws] of clients.entries()) {
+        if (ws.readyState === WebSocket.OPEN) {
+            try {
+                ws.send(raw);
+            } catch {
+                // Ignore socket send error
+            }
+        }
+    }
+}
+
+export async function broadcastLocationConfigUpdated(payload: LocationConfigUpdatePayload): Promise<boolean> {
+    broadcastLocalLocationConfigUpdated(payload);
+    return publishWSEvent({
+        eventType: "LOCATION_CONFIG_UPDATED",
+        originProcessId: PROCESS_ID,
+        payload
+    });
+}
+
 export async function broadcastBrandingUpdated(app: string = "CUSTOMER"): Promise<boolean> {
     // 1. Deliver to all local WebSocket clients connected to this process
     broadcastLocalBrandingUpdated(app);

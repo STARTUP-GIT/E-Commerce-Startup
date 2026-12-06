@@ -5,6 +5,8 @@ import axiosInstance from '@/lib/axios/axiosInstance';
 
 export interface ServiceabilityDetails {
   isServiceable?: boolean;
+  serviceable?: boolean;
+  status?: string;
   reason?: string;
   expectedLaunchDate?: string | null;
   comingSoonMessage?: string | null;
@@ -89,10 +91,10 @@ export const useLocationStore = create<LocationState>((set, get) => ({
   serviceabilityDetails: null,
 
   checkLocationServiceability: async (targetState?: string, targetDistrict?: string): Promise<boolean> => {
-    const state = targetState || get().selectedState;
-    const district = targetDistrict || get().selectedDistrict;
+    const state = targetState ?? get().selectedState;
+    const district = targetDistrict ?? get().selectedDistrict;
 
-    if (!state || !district) {
+    if (!state && !district) {
       set({ isServiceable: false, serviceabilityDetails: null });
       return false;
     }
@@ -100,10 +102,11 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     set({ isCheckingServiceability: true });
     try {
       const res = await axiosInstance.get(
-        `/api/locations/check-serviceability?state=${encodeURIComponent(state)}&district=${encodeURIComponent(district)}&userRole=SELLER`
+        `/api/serviceability/check?state=${encodeURIComponent(state)}&district=${encodeURIComponent(district)}&userRole=SELLER`,
+        { headers: { 'Cache-Control': 'no-cache' } }
       );
       const data = res.data;
-      const serviceable = Boolean(data.isServiceable);
+      const serviceable = Boolean(data.serviceable ?? data.isServiceable);
       set({
         isServiceable: serviceable,
         serviceabilityDetails: data,
@@ -128,16 +131,17 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       isCheckingServiceability: true,
     });
 
-    let serviceable = true;
+    let serviceable = false;
     let details: ServiceabilityDetails | null = null;
 
     try {
-      if (sanitizedState && sanitizedDistrict) {
+      if (sanitizedState || sanitizedDistrict) {
         const res = await axiosInstance.get(
-          `/api/locations/check-serviceability?state=${encodeURIComponent(sanitizedState)}&district=${encodeURIComponent(sanitizedDistrict)}&userRole=SELLER`
+          `/api/serviceability/check?state=${encodeURIComponent(sanitizedState)}&district=${encodeURIComponent(sanitizedDistrict)}&userRole=SELLER`,
+          { headers: { 'Cache-Control': 'no-cache' } }
         );
         details = res.data;
-        serviceable = Boolean(details?.isServiceable);
+        serviceable = Boolean(details?.serviceable ?? (details as any)?.isServiceable);
       }
     } catch (err) {
       console.warn('Failed to verify seller serviceability:', err);

@@ -21,6 +21,7 @@ import customerCustomOrderRoutes from './modules/customer/routes/customOrderRout
 import customerCityRoute from './modules/customer/routes/cityRoute.js';
 import customerLocationRoute from './modules/customer/routes/locationRoute.js';
 import sharedLocationRoute from './modules/general/routes/sharedLocationRoute.js';
+import { checkCanonicalServiceability } from './modules/general/controllers/sharedLocationController.js';
 import customerAddressRoute from './modules/customer/routes/addressRoute.js';
 import corePaymentRoutes from './modules/payments/routes/paymentRoute.js';
 
@@ -197,6 +198,8 @@ app.use('/customer', customerNotificationRoutes);
 app.use('/users', customerCustomOrderRoutes);
 app.use('/users/cities', customerCityRoute);
 app.use('/api/locations', sharedLocationRoute);
+app.get('/api/serviceability/check', checkCanonicalServiceability);
+app.post('/api/serviceability/check', checkCanonicalServiceability);
 app.use('/customer/api/location', customerLocationRoute);
 app.use('/users/api/location', customerLocationRoute);
 app.use('/customer/addresses', customerAddressRoute);

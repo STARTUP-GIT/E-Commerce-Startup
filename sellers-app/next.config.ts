@@ -30,6 +30,10 @@ const nextConfig: NextConfig = {
         source: '/api/locations/:path*',
         destination: `${backendUrl.replace(/\/$/, '')}/api/locations/:path*`,
       },
+      {
+        source: '/api/serviceability/:path*',
+        destination: `${backendUrl.replace(/\/$/, '')}/api/serviceability/:path*`,
+      },
     ];
   },
 };

@@ -84,25 +84,43 @@ export function CheckoutPage() {
   const addresses = profile?.addresses || [];
   const activeAddress = addresses.find((a) => a.id === selectedAddressId) || addresses.find((a) => a.isDefault) || addresses[0];
 
-  // Fetch active districts for selected address state
-  const { data: addrDistrictsData } = useQuery({
-    queryKey: ['locations-districts', activeAddress?.state],
-    queryFn: () => profileApi.getLocationsDistricts(activeAddress?.state || ''),
-    enabled: !!activeAddress?.state,
-    staleTime: 10 * 60 * 1000,
+  // Validate delivery availability against backend Single Source of Truth using complete address fields
+  const { data: ssotServiceability } = useQuery({
+    queryKey: [
+      'checkout-serviceability',
+      activeAddress?.id,
+      activeAddress?.state,
+      activeAddress?.district,
+      activeAddress?.city,
+      activeAddress?.area,
+      activeAddress?.postalCode,
+      activeAddress?.latitude,
+      activeAddress?.longitude,
+    ],
+    queryFn: async () => {
+      if (!activeAddress) return null;
+      const params = new URLSearchParams();
+      if (activeAddress.state) params.set('state', activeAddress.state);
+      if (activeAddress.district) params.set('district', activeAddress.district);
+      if (activeAddress.city) params.set('city', activeAddress.city);
+      if (activeAddress.area) params.set('locality', activeAddress.area);
+      if (activeAddress.postalCode) params.set('postalCode', activeAddress.postalCode);
+      if (activeAddress.latitude !== undefined && activeAddress.latitude !== null && activeAddress.longitude !== undefined && activeAddress.longitude !== null) {
+        params.set('lat', String(activeAddress.latitude));
+        params.set('lng', String(activeAddress.longitude));
+      }
+      params.set('userRole', 'CUSTOMER');
+      const res = await fetch(`/api/serviceability/check?${params.toString()}`, { cache: 'no-store' });
+      return res.ok ? res.json() : null;
+    },
+    enabled: !!activeAddress,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   });
 
-  const stateObj = locationsConfig?.allStates?.find(
-    (st: any) => st.name.toLowerCase() === activeAddress?.state?.toLowerCase()
-  );
-  const districtObj = addrDistrictsData?.allDistricts?.find(
-    (d: any) => d.name.toLowerCase() === activeAddress?.city?.toLowerCase()
-  );
-
-  const isPortalCovered = !(
-    (stateObj && !stateObj.isEnabled) ||
-    (districtObj && !districtObj.isEnabled)
-  );
+  const isPortalCovered = activeAddress
+    ? (ssotServiceability ? Boolean(ssotServiceability.serviceable ?? ssotServiceability.isServiceable) : true)
+    : false;
 
   // Compute available delivery methods based on admin enablement and address eligibility
   const availableDeliveryMethods = React.useMemo(() => {

@@ -122,6 +122,14 @@ export function SellerChatSocketProvider({ children }: { children: ReactNode }) 
           break;
         }
 
+        case "location_config_updated":
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("atlas:location-config-updated", { detail: payload }));
+          }
+          queryClient.invalidateQueries({ queryKey: ["location"] });
+          queryClient.invalidateQueries({ queryKey: ["shops"] });
+          break;
+
         case "session_expired":
           closeSocket();
           break;

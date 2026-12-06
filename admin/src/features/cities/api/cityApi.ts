@@ -117,4 +117,29 @@ export const cityApi = {
     const response = await axiosInstance.get(`/api/admin/cities/${districtId}/catalogue-areas`, { params });
     return response.data;
   },
+
+  // Google Places Search & Coordinate Diagnostics via Backend
+  searchPlaces: async (query: string) => {
+    const response = await axiosInstance.get('/api/locations/search', { params: { q: query } });
+    return response.data;
+  },
+  getPlaceDetails: async (placeId: string) => {
+    const response = await axiosInstance.get('/api/locations/place-details', { params: { placeId } });
+    return response.data;
+  },
+  checkLocationServiceability: async (params: {
+    districtId?: string;
+    townId?: string;
+    serviceAreaId?: string;
+    state?: string;
+    district?: string;
+    town?: string;
+    serviceArea?: string;
+    postalCode?: string;
+    lat?: number;
+    lng?: number;
+  }) => {
+    const response = await axiosInstance.get('/api/serviceability/check', { params });
+    return response.data;
+  },
 };

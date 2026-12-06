@@ -167,6 +167,49 @@ export function DeliverySettingsProvider({ children }: React.PropsWithChildren) 
     } catch (error) {
       console.warn("Could not sync delivery location catalogue.", error);
     }
+
+    // Revalidate saved location against backend Single Source of Truth on every refresh / resume
+    try {
+      const saved = await AsyncStorage.getItem(LOCATION_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as MobileResolvedLocation;
+        if (parsed?.district || parsed?.districtId || parsed?.postalCode || parsed?.latitude !== undefined) {
+          const checkRes = await apiClient.post("/api/delivery/serviceability/check", {
+            state: parsed.state,
+            district: parsed.district,
+            districtId: parsed.districtId,
+            town: parsed.town,
+            townId: parsed.townId,
+            serviceArea: parsed.serviceArea,
+            serviceAreaId: parsed.serviceAreaId,
+            postalCode: parsed.postalCode,
+            latitude: parsed.latitude,
+            longitude: parsed.longitude,
+          });
+          if (checkRes?.data) {
+            const refreshed: MobileResolvedLocation = {
+              ...parsed,
+              state: checkRes.data.resolvedLocation?.state || parsed.state,
+              district: checkRes.data.resolvedLocation?.district || parsed.district,
+              districtId: checkRes.data.resolvedLocation?.districtId || parsed.districtId,
+              town: checkRes.data.resolvedLocation?.town || parsed.town,
+              townId: checkRes.data.resolvedLocation?.townId || parsed.townId,
+              serviceArea: checkRes.data.resolvedLocation?.serviceArea || parsed.serviceArea,
+              serviceAreaId: checkRes.data.resolvedLocation?.serviceAreaId || parsed.serviceAreaId,
+              postalCode: checkRes.data.resolvedLocation?.postalCode || parsed.postalCode,
+              isEligible: Boolean(checkRes.data.isDeliveryEligible),
+              status: checkRes.data.status,
+              message: checkRes.data.message,
+              comingSoonMessage: checkRes.data.comingSoonMessage,
+            };
+            setUserLocation(refreshed);
+            await AsyncStorage.setItem(LOCATION_KEY, JSON.stringify(refreshed));
+          }
+        }
+      }
+    } catch {
+      // Ignore silent background revalidation error
+    }
   }, []);
 
   const detectLocation = useCallback(async () => {

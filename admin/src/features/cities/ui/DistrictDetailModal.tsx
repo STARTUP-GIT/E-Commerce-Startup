@@ -10,12 +10,13 @@ import { Input } from '@/shared/components/Input';
 import { Skeleton } from '@/shared/components/Skeleton';
 import { useUIStore } from '@/lib/store/uiStore';
 import { ImageUploadField } from '@/shared/components/ImageUploadField';
+import { DistrictCoverageMap } from './DistrictCoverageMap';
 import {
   MapPin, ShieldAlert, CheckCircle2, AlertTriangle, Building2,
   Users, Store, ShoppingBag, Settings, Truck, Rocket, MessageSquare,
   History, Plus, Trash2, Edit3, Save, X, ExternalLink, ChevronDown,
   Search, Check, SlidersHorizontal, ArrowRight, Eye, ShieldCheck,
-  CheckCircle, XCircle, Filter
+  CheckCircle, XCircle, Filter, Compass
 } from 'lucide-react';
 
 interface DistrictDetailModalProps {
@@ -29,10 +30,18 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
   const { showToast } = useUIStore();
   const [activeTab, setActiveTab] = useState<string>('overview');
 
-  // --- Service Area State ---
+  // --- Service Area & Hierarchy Creation State ---
   const [areaSearch, setAreaSearch] = useState('');
   const [areaTownFilter, setAreaTownFilter] = useState<string>('ALL');
   const [areaStatusFilter, setAreaStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DISABLED'>('ALL');
+  const [showAddTown, setShowAddTown] = useState(false);
+  const [newTownName, setNewTownName] = useState('');
+  const [showAddArea, setShowAddArea] = useState(false);
+  const [newAreaName, setNewAreaName] = useState('');
+  const [newAreaTownId, setNewAreaTownId] = useState('');
+  const [newAreaPins, setNewAreaPins] = useState('');
+  const [editingPinsAreaId, setEditingPinsAreaId] = useState<string | null>(null);
+  const [editingPinsValue, setEditingPinsValue] = useState('');
 
   // Fetch full details
   const { data, isLoading, refetch } = useQuery({
@@ -163,6 +172,7 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
       showToast(msg, 'success');
       queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
       queryClient.invalidateQueries({ queryKey: ['cities'] });
+      queryClient.invalidateQueries({ queryKey: ['district-audit-logs', districtId] });
     },
     onError: (err: any) => {
       showToast(err.response?.data?.message || err.message || 'Failed to update town', 'error');
@@ -183,36 +193,98 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
       showToast(msg, 'success');
       queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
       queryClient.invalidateQueries({ queryKey: ['cities'] });
+      queryClient.invalidateQueries({ queryKey: ['district-audit-logs', districtId] });
     },
     onError: (err: any) => {
       showToast(err.response?.data?.message || err.message || 'Failed to update service area', 'error');
     }
   });
 
+  const createTownMutation = useMutation({
+    mutationFn: (payload: { name: string }) => cityApi.createCityTown(districtId!, payload),
+    onSuccess: () => {
+      showToast('Town created (individual localities default to disabled).', 'success');
+      setNewTownName('');
+      setShowAddTown(false);
+      queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
+      queryClient.invalidateQueries({ queryKey: ['cities'] });
+    },
+    onError: (err: any) => showToast(err.response?.data?.message || err.message || 'Failed to create town', 'error')
+  });
+
+  const createAreaMutation = useMutation({
+    mutationFn: (payload: { name: string; cityTownId?: string; postalCodes?: string }) =>
+      cityApi.createServiceArea(districtId!, payload),
+    onSuccess: () => {
+      showToast('Locality created successfully.', 'success');
+      setNewAreaName('');
+      setNewAreaTownId('');
+      setNewAreaPins('');
+      setShowAddArea(false);
+      queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
+      queryClient.invalidateQueries({ queryKey: ['cities'] });
+    },
+    onError: (err: any) => showToast(err.response?.data?.message || err.message || 'Failed to create locality', 'error')
+  });
+
+  const updateAreaPinsMutation = useMutation({
+    mutationFn: ({ areaId, postalCodes }: { areaId: string; postalCodes: string }) =>
+      cityApi.updateServiceArea(districtId!, areaId, { postalCodes }),
+    onSuccess: () => {
+      showToast('Locality PIN codes updated.', 'success');
+      setEditingPinsAreaId(null);
+      setEditingPinsValue('');
+      queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
+      queryClient.invalidateQueries({ queryKey: ['cities'] });
+    },
+    onError: (err: any) => showToast(err.response?.data?.message || err.message || 'Failed to update PIN codes', 'error')
+  });
+
+  const saveBoundaryMutation = useMutation({
+    mutationFn: ({ areaId, boundaries, reason }: { areaId: string; boundaries: any | null; reason?: string }) =>
+      cityApi.updateServiceArea(districtId!, areaId, { boundaries, reason }),
+    onSuccess: (data: any) => {
+      showToast(data?.message || 'Geographic coverage boundary saved.', 'success');
+      queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
+      queryClient.invalidateQueries({ queryKey: ['district-audit-logs', districtId] });
+    },
+    onError: (err: any) => showToast(err.response?.data?.message || err.message || 'Failed to save boundary', 'error')
+  });
+
   const getAreaEffectiveStatus = (area: any) => {
     if (!isParentStateActive) {
       return {
-        label: 'Unavailable',
-        reason: 'State disabled',
-        variant: 'destructive' as const,
-        description: `Parent state "${district?.state}" is inactive`
+        label: area.isActive ? 'Toggle ON (Unavailable)' : 'Disabled',
+        reason: 'Parent State Disabled',
+        variant: (area.isActive ? 'warning' : 'destructive') as 'warning' | 'destructive' | 'secondary' | 'success',
+        description: `Individual toggle is ${area.isActive ? 'ON' : 'OFF'}, but parent state "${district?.state}" is inactive.`
       };
     }
     if (!district?.isActive) {
       return {
-        label: 'Disabled',
-        reason: 'District disabled',
-        variant: 'secondary' as const,
-        description: `District "${district?.name}" master switch is OFF`
+        label: area.isActive ? 'Toggle ON (Unavailable)' : 'Disabled',
+        reason: 'Parent District Disabled',
+        variant: (area.isActive ? 'warning' : 'secondary') as 'warning' | 'destructive' | 'secondary' | 'success',
+        description: `Individual toggle is ${area.isActive ? 'ON' : 'OFF'}, but parent district "${district?.name}" master is OFF.`
+      };
+    }
+    if (district?.maintenanceMode) {
+      return {
+        label: 'Unavailable',
+        reason: 'District Maintenance',
+        variant: 'warning' as const,
+        description: 'District is in maintenance mode.'
       };
     }
     const parentTown = area.cityTownId ? (district?.cityTowns || []).find((t: any) => t.id === area.cityTownId) : null;
     if (parentTown && !parentTown.isActive) {
       return {
-        label: 'Disabled',
-        reason: 'Town disabled',
-        variant: 'secondary' as const,
-        description: `Parent town "${parentTown.displayName || parentTown.name}" is disabled`
+        label: area.isActive ? 'Toggle ON (Unavailable)' : 'Disabled',
+        reason: `Parent Town Disabled`,
+        variant: (area.isActive ? 'warning' : 'secondary') as 'warning' | 'destructive' | 'secondary' | 'success',
+        description: area.isActive
+          ? `Toggle is ON, but unavailable because parent town "${parentTown.displayName || parentTown.name}" is disabled.`
+          : `Both locality and parent town "${parentTown.displayName || parentTown.name}" are disabled.`
       };
     }
     if (!area.isActive) {
@@ -224,7 +296,7 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
       };
     }
     return {
-      label: 'Enabled',
+      label: 'Enabled & Live',
       reason: null,
       variant: 'success' as const,
       description: 'Active & serviceable'
@@ -262,6 +334,7 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
     { id: 'overview', label: 'Overview', icon: MapPin },
     { id: 'general', label: 'General Settings', icon: Settings },
     { id: 'areas', label: `Service Cities & Areas (${district?.serviceAreas?.length || 0})`, icon: MapPin },
+    { id: 'map', label: 'Coverage Map', icon: Compass },
     { id: 'customer', label: 'Customer Availability', icon: Users },
     { id: 'seller', label: 'Seller Availability', icon: Store },
     { id: 'delivery', label: 'Delivery Settings', icon: Truck },
@@ -412,11 +485,18 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                   <span className="text-[9px] text-white/40">Active / Total</span>
                 </div>
                 <div className="p-3 rounded-xl border border-white/5 bg-white/[0.01]">
-                  <span className="text-[10px] font-bold text-white/40 uppercase block">Service Areas</span>
-                  <span className="text-lg font-black text-white mt-1 block">
-                    {overview?.activeServiceAreasCount} / {overview?.serviceAreasCount}
+                  <span className="text-[10px] font-bold text-white/40 uppercase block">Localities (Live)</span>
+                  <span className="text-lg font-black text-emerald-400 mt-1 block">
+                    {overview?.effectivelyActiveServiceAreasCount ?? overview?.activeServiceAreasCount} / {overview?.serviceAreasCount}
                   </span>
-                  <span className="text-[9px] text-white/40">Active / Total</span>
+                  <span className="text-[9px] text-white/40">
+                    {overview?.activeServiceAreasCount ?? 0} ON • {overview?.disabledServiceAreasCount ?? 0} OFF
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl border border-white/5 bg-white/[0.01]">
+                  <span className="text-[10px] font-bold text-white/40 uppercase block">PIN Codes Covered</span>
+                  <span className="text-lg font-black text-purple-300 mt-1 block">{overview?.uniquePostalCodesCount ?? 0}</span>
+                  <span className="text-[9px] text-white/40">Unique PIN codes</span>
                 </div>
                 <div className="p-3 rounded-xl border border-white/5 bg-white/[0.01]">
                   <span className="text-[10px] font-bold text-white/40 uppercase block">Customers</span>
@@ -424,14 +504,9 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                   <span className="text-[9px] text-white/40">Addresses mapped</span>
                 </div>
                 <div className="p-3 rounded-xl border border-white/5 bg-white/[0.01]">
-                  <span className="text-[10px] font-bold text-white/40 uppercase block">Sellers</span>
-                  <span className="text-lg font-black text-amber-400 mt-1 block">{overview?.sellerCount}</span>
-                  <span className="text-[9px] text-white/40">Registered</span>
-                </div>
-                <div className="p-3 rounded-xl border border-white/5 bg-white/[0.01]">
                   <span className="text-[10px] font-bold text-white/40 uppercase block">Active Shops</span>
-                  <span className="text-lg font-black text-purple-400 mt-1 block">{overview?.activeShopsCount}</span>
-                  <span className="text-[9px] text-white/40">Approved pickup</span>
+                  <span className="text-lg font-black text-amber-400 mt-1 block">{overview?.activeShopsCount}</span>
+                  <span className="text-[9px] text-white/40">{overview?.sellerCount} seller addrs</span>
                 </div>
                 <div className="p-3 rounded-xl border border-white/5 bg-white/[0.01]">
                   <span className="text-[10px] font-bold text-white/40 uppercase block">Requests</span>
@@ -439,6 +514,21 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                   <span className="text-[9px] text-white/40">Launch interest</span>
                 </div>
               </div>
+
+              {Array.isArray(overview?.uniquePostalCodes) && overview.uniquePostalCodes.length > 0 && (
+                <div className="p-3.5 rounded-xl border border-white/5 bg-white/[0.01] space-y-2">
+                  <span className="text-[10px] font-bold text-white/40 uppercase tracking-wider block">
+                    Covered PIN Codes ({overview.uniquePostalCodes.length})
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {overview.uniquePostalCodes.map((pin: string) => (
+                      <span key={pin} className="px-2 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[10px] text-white/75">
+                        {pin}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* District Overview Details */}
               <div className="p-4 rounded-xl border border-white/5 bg-white/[0.01] space-y-2 text-xs">
@@ -527,11 +617,109 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                       {(district.serviceAreas || []).length} Localities
                     </Badge>
                   </div>
-                  <p className="text-[10px] text-white/40 mt-0.5">
+                    <p className="text-[10px] text-white/40 mt-0.5">
                     Coverage localities and PIN codes within {district.name}, organized by parent town/city.
                   </p>
                 </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="text-[10px] h-8"
+                    onClick={() => {
+                      setShowAddTown(!showAddTown);
+                      setShowAddArea(false);
+                    }}
+                  >
+                    <Plus className="h-3 w-3 mr-1" /> Add Town
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="text-[10px] h-8"
+                    onClick={() => {
+                      setShowAddArea(!showAddArea);
+                      setShowAddTown(false);
+                    }}
+                  >
+                    <Plus className="h-3 w-3 mr-1" /> Add Locality
+                  </Button>
+                </div>
               </div>
+
+              {showAddTown && (
+                <div className="p-3.5 rounded-xl border border-purple-500/20 bg-purple-500/5 flex flex-col sm:flex-row gap-2.5 items-end">
+                  <div className="flex-1 w-full">
+                    <label className="text-[10px] font-bold text-white/50 uppercase block mb-1">New Town / City Name</label>
+                    <Input
+                      value={newTownName}
+                      onChange={(e) => setNewTownName(e.target.value)}
+                      placeholder="e.g. Nanjangud"
+                      className="text-xs"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    isLoading={createTownMutation.isPending}
+                    disabled={!newTownName.trim()}
+                    onClick={() => createTownMutation.mutate({ name: newTownName.trim() })}
+                  >
+                    Create Town
+                  </Button>
+                </div>
+              )}
+
+              {showAddArea && (
+                <div className="p-3.5 rounded-xl border border-purple-500/20 bg-purple-500/5 grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+                  <div>
+                    <label className="text-[10px] font-bold text-white/50 uppercase block mb-1">Locality Name</label>
+                    <Input
+                      value={newAreaName}
+                      onChange={(e) => setNewAreaName(e.target.value)}
+                      placeholder="e.g. Vijayanagar Stage 2"
+                      className="text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-white/50 uppercase block mb-1">Parent Town</label>
+                    <select
+                      value={newAreaTownId}
+                      onChange={(e) => setNewAreaTownId(e.target.value)}
+                      className="w-full bg-[#14141f] border border-white/15 rounded-xl px-2.5 py-2 text-xs text-white outline-none"
+                    >
+                      <option value="">District Root</option>
+                      {(district.cityTowns || []).map((t: any) => (
+                        <option key={t.id} value={t.id}>{t.displayName || t.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-white/50 uppercase block mb-1">PIN Codes (comma-separated)</label>
+                    <Input
+                      value={newAreaPins}
+                      onChange={(e) => setNewAreaPins(e.target.value)}
+                      placeholder="570017, 570018"
+                      className="text-xs"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    isLoading={createAreaMutation.isPending}
+                    disabled={!newAreaName.trim()}
+                    onClick={() => createAreaMutation.mutate({
+                      name: newAreaName.trim(),
+                      cityTownId: newAreaTownId || undefined,
+                      postalCodes: newAreaPins
+                    })}
+                  >
+                    Create Locality
+                  </Button>
+                </div>
+              )}
 
               {/* DISTRICT MASTER TOGGLE CARD */}
               <div className="p-4 sm:p-5 rounded-2xl border border-white/10 bg-gradient-to-r from-purple-950/20 via-white/[0.02] to-white/[0.01] space-y-3">
@@ -553,11 +741,11 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                       )}
                     </div>
                     <p className="text-xs text-white/50">
-                      Master control for {district.displayName || district.name}. Turning it ON activates the district and all service areas; turning it OFF suspends the entire district.
+                      Master control for {district.displayName || district.name}. Turning it OFF suspends all delivery in this district; turning it ON resumes without overwriting individual town or locality settings.
                     </p>
                     {!district.isActive && (
                       <p className="text-[11px] text-amber-300/80 pt-0.5">
-                        District master is OFF: All service areas within {district.name} are currently unavailable. Individual toggles are disabled.
+                        District master is OFF: Effective delivery status is Unavailable across all towns & localities, while individual toggles remain preserved.
                       </p>
                     )}
                     {!isParentStateActive && (
@@ -768,18 +956,22 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                               </Badge>
                             </div>
 
-                            {/* Town Master Toggle Switch */}
+                            {/* Town Master Toggle Switch (always configurable, clearly shows parent override when District is OFF) */}
                             {group.townId && (
                               <div className="flex items-center gap-2">
                                 <span className={`text-[10px] font-bold ${
-                                  !district.isActive
-                                    ? 'text-white/30'
+                                  !district.isActive && group.isTownActive
+                                    ? 'text-amber-300'
+                                    : !district.isActive
+                                    ? 'text-white/40'
                                     : group.isTownActive
                                     ? 'text-purple-300'
                                     : 'text-white/40'
                                 }`}>
-                                  {!district.isActive
-                                    ? 'District Disabled'
+                                  {!district.isActive && group.isTownActive
+                                    ? 'Town ON (Blocked: District OFF)'
+                                    : !district.isActive
+                                    ? 'Town Disabled (District OFF)'
                                     : group.isTownActive
                                     ? 'Town Enabled'
                                     : 'Town Disabled'}
@@ -787,9 +979,8 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                                 <button
                                   type="button"
                                   role="switch"
-                                  aria-checked={district.isActive && group.isTownActive}
-                                  disabled={!district.isActive || isTownPending}
-                                  title={!district.isActive ? 'Cannot toggle town while district is disabled' : undefined}
+                                  aria-checked={group.isTownActive}
+                                  disabled={isTownPending}
                                   onClick={() => {
                                     toggleTownMutation.mutate({
                                       townId: group.townId!,
@@ -797,16 +988,16 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                                     });
                                   }}
                                   className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                                    !district.isActive
-                                      ? 'bg-white/10 opacity-40 cursor-not-allowed'
-                                      : group.isTownActive
-                                      ? 'bg-purple-600 hover:bg-purple-500 cursor-pointer'
+                                    group.isTownActive
+                                      ? district.isActive
+                                        ? 'bg-purple-600 hover:bg-purple-500 cursor-pointer'
+                                        : 'bg-amber-500/70 hover:bg-amber-500 cursor-pointer'
                                       : 'bg-white/20 hover:bg-white/30 cursor-pointer'
                                   } ${isTownPending ? 'opacity-50 cursor-wait' : ''}`}
                                 >
                                   <span
                                     className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition duration-200 ease-in-out ${
-                                      district.isActive && group.isTownActive ? 'translate-x-5' : 'translate-x-0'
+                                      group.isTownActive ? 'translate-x-5' : 'translate-x-0'
                                     }`}
                                   />
                                 </button>
@@ -832,92 +1023,112 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                                     <span className="text-[10px] text-white/40 block">
                                       Parent: {area.cityTown?.displayName || area.cityTown?.name || district.name}
                                     </span>
-                                    <div className="flex flex-wrap gap-1 py-0.5">
-                                      {(area.postalCodes || []).map((pin: string) => (
-                                        <span key={pin} className="px-1.5 py-0.5 rounded bg-white/5 font-mono text-[9px] text-white/70 border border-white/5">
-                                          {pin}
-                                        </span>
-                                      ))}
-                                      {(!area.postalCodes || area.postalCodes.length === 0) && (
-                                        <span className="text-[9px] text-white/30 italic">All district PIN codes</span>
+                                    <div className="flex flex-wrap items-center gap-1 py-0.5">
+                                      {editingPinsAreaId === area.id ? (
+                                        <div className="flex items-center gap-1 w-full">
+                                          <input
+                                            type="text"
+                                            value={editingPinsValue}
+                                            onChange={(e) => setEditingPinsValue(e.target.value)}
+                                            placeholder="570017, 570018"
+                                            className="bg-[#14141f] border border-white/20 rounded px-2 py-0.5 text-[10px] text-white flex-1 outline-none"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => updateAreaPinsMutation.mutate({ areaId: area.id, postalCodes: editingPinsValue })}
+                                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold"
+                                          >
+                                            Save
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingPinsAreaId(null)}
+                                            className="px-1 py-0.5 text-white/40 text-[9px]"
+                                          >
+                                            ✕
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <>
+                                          {(area.postalCodes || []).map((pin: string) => (
+                                            <span key={pin} className="px-1.5 py-0.5 rounded bg-white/5 font-mono text-[9px] text-white/70 border border-white/5">
+                                              {pin}
+                                            </span>
+                                          ))}
+                                          {(!area.postalCodes || area.postalCodes.length === 0) && (
+                                            <span className="text-[9px] text-white/30 italic">No PIN codes assigned</span>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingPinsAreaId(area.id);
+                                              setEditingPinsValue((area.postalCodes || []).join(', '));
+                                            }}
+                                            className="text-[9px] text-purple-300/80 hover:text-purple-200 underline ml-1"
+                                          >
+                                            Edit PINs
+                                          </button>
+                                        </>
                                       )}
                                     </div>
-                                    <div className="flex items-center gap-1.5 pt-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5" title={effStatus.description}>
                                       <Badge variant={effStatus.variant} className="text-[9px] font-bold">
                                         {effStatus.label}
                                       </Badge>
                                       {effStatus.reason && (
-                                        <span className="text-[10px] text-amber-400/80 font-medium">
-                                          ({effStatus.reason})
+                                        <span className="text-[10px] text-amber-400/90 font-medium">
+                                          • {effStatus.reason}
+                                        </span>
+                                      )}
+                                      {area.boundaries && (
+                                        <span className="text-[9px] text-emerald-400/80 border border-emerald-500/20 rounded px-1">
+                                          Boundary Mapped
                                         </span>
                                       )}
                                     </div>
                                   </div>
 
-                                  {/* Individual Service Area Toggle Switch */}
+                                  {/* Individual Service Area Toggle Switch (independently saved even when parent is OFF) */}
                                   <div className="flex flex-col items-end gap-1 shrink-0 pl-2">
-                                    {!district.isActive ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          role="switch"
-                                          aria-checked={false}
-                                          disabled={true}
-                                          title="District disabled"
-                                          className="relative inline-flex h-6 w-11 shrink-0 cursor-not-allowed rounded-full border-2 border-transparent bg-white/10 opacity-40 transition-colors"
-                                        >
-                                          <span className="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white/60 shadow-xs translate-x-0" />
-                                        </button>
-                                        <span className="text-[9px] text-white/30 font-medium">
-                                          District disabled
-                                        </span>
-                                      </>
-                                    ) : !group.isTownActive ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          role="switch"
-                                          aria-checked={false}
-                                          disabled={true}
-                                          title="Town disabled"
-                                          className="relative inline-flex h-6 w-11 shrink-0 cursor-not-allowed rounded-full border-2 border-transparent bg-white/10 opacity-40 transition-colors"
-                                        >
-                                          <span className="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white/60 shadow-xs translate-x-0" />
-                                        </button>
-                                        <span className="text-[9px] text-white/30 font-medium">
-                                          Town disabled
-                                        </span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <button
-                                          type="button"
-                                          role="switch"
-                                          aria-checked={Boolean(area.isActive)}
-                                          disabled={isAreaPending}
-                                          onClick={() => {
-                                            toggleAreaMutation.mutate({
-                                              areaId: area.id,
-                                              isActive: !area.isActive
-                                            });
-                                          }}
-                                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                                            area.isActive
-                                              ? 'bg-emerald-500 hover:bg-emerald-400'
-                                              : 'bg-white/20 hover:bg-white/30'
-                                          } ${isAreaPending ? 'opacity-50 cursor-wait' : ''}`}
-                                        >
-                                          <span
-                                            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition duration-200 ease-in-out ${
-                                              area.isActive ? 'translate-x-5' : 'translate-x-0'
-                                            }`}
-                                          />
-                                        </button>
-                                        <span className={`text-[9px] font-bold ${area.isActive ? 'text-emerald-400' : 'text-white/40'}`}>
-                                          {isAreaPending ? 'Updating...' : area.isActive ? 'Enabled' : 'Disabled'}
-                                        </span>
-                                      </>
-                                    )}
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={Boolean(area.isActive)}
+                                      disabled={isAreaPending}
+                                      title={effStatus.description}
+                                      onClick={() => {
+                                        toggleAreaMutation.mutate({
+                                          areaId: area.id,
+                                          isActive: !area.isActive
+                                        });
+                                      }}
+                                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                                        area.isActive
+                                          ? district.isActive && group.isTownActive && isParentStateActive
+                                            ? 'bg-emerald-500 hover:bg-emerald-400'
+                                            : 'bg-amber-500/80 hover:bg-amber-500'
+                                          : 'bg-white/20 hover:bg-white/30'
+                                      } ${isAreaPending ? 'opacity-50 cursor-wait' : ''}`}
+                                    >
+                                      <span
+                                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition duration-200 ease-in-out ${
+                                          area.isActive ? 'translate-x-5' : 'translate-x-0'
+                                        }`}
+                                      />
+                                    </button>
+                                    <span className={`text-[9px] font-bold ${
+                                      area.isActive
+                                        ? district.isActive && group.isTownActive && isParentStateActive
+                                          ? 'text-emerald-400'
+                                          : 'text-amber-300'
+                                        : 'text-white/40'
+                                    }`}>
+                                      {isAreaPending
+                                        ? 'Updating...'
+                                        : area.isActive
+                                          ? (district.isActive && group.isTownActive && isParentStateActive ? 'Live' : 'ON (Parent OFF)')
+                                          : 'Disabled'}
+                                    </span>
                                   </div>
                                 </div>
                               );
@@ -930,6 +1141,23 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                 );
               })()}
             </div>
+          )}
+
+          {/* TAB: GOOGLE MAPS COVERAGE & BOUNDARY EDITOR */}
+          {activeTab === 'map' && (
+            <DistrictCoverageMap
+              districtId={district.id}
+              districtName={district.displayName || district.name}
+              stateName={district.state}
+              isDistrictActive={Boolean(district.isActive && !district.maintenanceMode)}
+              isParentStateActive={Boolean(isParentStateActive)}
+              serviceAreas={district.serviceAreas || []}
+              overlappingPostalCodes={data?.coverageAnalysis?.overlappingPostalCodes || []}
+              isSavingBoundary={saveBoundaryMutation.isPending}
+              onSaveBoundary={async (payload) => {
+                await saveBoundaryMutation.mutateAsync(payload);
+              }}
+            />
           )}
 
           {/* TAB 5: CUSTOMER AVAILABILITY */}
@@ -1250,10 +1478,20 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                 <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
                   {auditData.logs.map((log: any) => (
                     <div key={log.id} className="p-3 rounded-xl border border-white/5 bg-white/[0.01] text-xs space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-white/90 text-[11px]">{log.action}</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-white/90 text-[11px]">{log.action}</span>
+                          {log.entityLabel && (
+                            <Badge variant="outline" className="text-[9px]">
+                              {log.entityType}: {log.entityLabel}
+                            </Badge>
+                          )}
+                        </div>
                         <span className="text-[10px] text-white/40">{new Date(log.createdAt).toLocaleString()}</span>
                       </div>
+                      {log.newValues?.reason && (
+                        <p className="text-[10px] text-purple-300/80">Reason: {log.newValues.reason}</p>
+                      )}
                       <p className="text-[10px] text-white/50">
                         Admin: {log.adminName || log.adminEmail || log.adminId || 'System'}
                       </p>

@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
 import { invalidatePublicCache } from "../../../middleware/cache.js";
+import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
 
 export const createState = async (req: Request, res: Response) => {
     try {
@@ -23,8 +24,14 @@ export const createState = async (req: Request, res: Response) => {
         });
 
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "STATE",
+            entityId: state.id,
+            stateName: state.name,
+            reason: "State created",
+        });
 
-        return res.status(201).json({ message: "State created successfully", state });
+        return res.status(201).json({ message: "State created successfully", state, configurationVersion });
     } catch (error: any) {
         console.error("CREATE STATE ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -77,8 +84,29 @@ export const updateState = async (req: Request, res: Response) => {
         });
 
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "STATE",
+            entityId: updated.id,
+            stateName: updated.name,
+            reason: isActive !== undefined ? `State ${Boolean(isActive) ? "enabled" : "disabled"}` : "State updated",
+        });
 
-        return res.status(200).json({ message: "State updated successfully", state: updated });
+        try {
+            await prisma.locationAuditLog.create({
+                data: {
+                    adminId: (req as any).adminId || null,
+                    entityType: "STATE",
+                    entityId: id,
+                    action: isActive !== undefined ? (Boolean(isActive) ? "ENABLE_STATE" : "DISABLE_STATE") : "UPDATE_STATE",
+                    previousValues: existing,
+                    newValues: updated,
+                }
+            });
+        } catch {
+            // Non-blocking audit log
+        }
+
+        return res.status(200).json({ message: "State updated successfully", state: updated, configurationVersion });
     } catch (error: any) {
         console.error("UPDATE STATE ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -99,7 +127,13 @@ export const deleteState = async (req: Request, res: Response) => {
 
         await prisma.state.delete({ where: { id } });
         invalidatePublicCache();
-        return res.status(200).json({ message: "State deleted successfully" });
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "STATE",
+            entityId: id,
+            stateName: existing.name,
+            reason: "State deleted",
+        });
+        return res.status(200).json({ message: "State deleted successfully", configurationVersion });
     } catch (error: any) {
         console.error("DELETE STATE ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });

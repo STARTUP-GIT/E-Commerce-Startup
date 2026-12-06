@@ -11,18 +11,17 @@ import {
     getAvailableCities,
     submitLocationRequest
 } from "../../general/controllers/sharedLocationController.js";
-import { cache } from "../../../middleware/cache.js";
 import { publicReadLimiter, writeLimiter } from "../../../middleware/rateLimiter.js";
 import { customerAuthOptional } from "../../../middleware/customerAuth.js";
 
 const router = express.Router();
 
-router.get("/states", publicReadLimiter, cache(300), getEnabledStates);
-router.get("/districts", publicReadLimiter, cache(300), getEnabledDistricts);
+router.get("/states", publicReadLimiter, getEnabledStates);
+router.get("/districts", publicReadLimiter, getEnabledDistricts);
 
 // Serviceability and detection
 router.post("/resolve", resolveLocation);
-router.get("/available-cities", publicReadLimiter, cache(180), getAvailableCities);
+router.get("/available-cities", publicReadLimiter, getAvailableCities);
 router.post("/request", writeLimiter, submitLocationRequest);
 
 router.post("/check-serviceability", checkLocationServiceability);
@@ -31,9 +30,12 @@ router.get("/serviceability", (req, res) => {
         state: req.query.state,
         district: req.query.district,
         city: req.query.city,
-        postalCode: req.query.postalCode,
-        latitude: req.query.lat,
-        longitude: req.query.lng
+        town: req.query.town,
+        serviceArea: req.query.serviceArea || req.query.locality,
+        locality: req.query.locality,
+        postalCode: req.query.postalCode || req.query.pincode,
+        latitude: req.query.lat ?? req.query.latitude,
+        longitude: req.query.lng ?? req.query.longitude
     };
     return checkLocationServiceability(req, res);
 });

@@ -42,10 +42,13 @@ export const Header: React.FC<HeaderProps> = ({ showMarquee = true, onOpenSearch
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { user, isAuthenticated, logout } = useAuth();
   const { cartCount, setCartOpen } = useCart();
-  const { selectedDistrict, selectedState, setAddressSelectorOpen } = useLocation();
+  const { selectedDistrict, selectedLocality, selectedState, isServiceable, isCheckingLocation, setAddressSelectorOpen } = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const locationLabel = [selectedDistrict, selectedState].filter(Boolean).join(', ') || 'Location';
+  const primaryLabel = selectedLocality || selectedDistrict;
+  const secondaryLabel = selectedLocality ? selectedDistrict : selectedState;
+  const locationLabel = [primaryLabel, secondaryLabel].filter(Boolean).join(', ') || 'Select location';
+  const statusSuffix = !primaryLabel ? '' : isCheckingLocation ? ' • Checking' : isServiceable ? ' • Delivery available' : ' • Coming soon';
   const displayName = user
     ? (`${user.firstName || ''} ${user.lastName || ''}`.trim() || user.username || user.email)
     : 'Customer';
@@ -146,7 +149,7 @@ export const Header: React.FC<HeaderProps> = ({ showMarquee = true, onOpenSearch
               >
                 <MapPin size={12} color="#ffffff" />
                 <Text style={styles.locationText} numberOfLines={1}>
-                  {locationLabel}
+                  {locationLabel}{statusSuffix}
                 </Text>
                 <ChevronDown size={10} color="rgba(255, 255, 255, 0.4)" />
               </TouchableOpacity>

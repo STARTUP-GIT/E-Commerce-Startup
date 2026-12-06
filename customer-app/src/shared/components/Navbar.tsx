@@ -63,40 +63,81 @@ function ShopMarquee() {
 // ─── Location Chip ────────────────────────────────────────────────────────────
 
 function LocationChip({ profile, short }: { profile: ProfileResponse | undefined; short?: boolean }) {
-  const { selectedAddressId, selectedDistrict, selectedState, setAddressSelectorOpen, setLocation } = useLocationStore();
+  const {
+    selectedAddressId,
+    selectedDistrict,
+    selectedTown,
+    selectedLocality,
+    selectedState,
+    isServiceable,
+    isCheckingServiceability,
+    availabilityStatus,
+    setAddressSelectorOpen,
+    revalidateIfConfigStale,
+  } = useLocationStore();
 
-  const { data: statesData, isLoading: isLoadingStates } = useQuery({
-    queryKey: ['location-states'],
-    queryFn: profileApi.getLocationsStates,
-    staleTime: 10 * 60 * 1000,
-    gcTime: 30 * 60 * 1000,
-    refetchOnWindowFocus: false,
-  });
+  useEffect(() => {
+    const onConfigUpdated = () => {
+      revalidateIfConfigStale(true);
+    };
+    const onWindowFocus = () => {
+      revalidateIfConfigStale(false);
+    };
+    window.addEventListener('atlas:location-config-updated', onConfigUpdated);
+    window.addEventListener('focus', onWindowFocus);
+    return () => {
+      window.removeEventListener('atlas:location-config-updated', onConfigUpdated);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [revalidateIfConfigStale]);
 
   const activeAddress =
     profile?.user?.addresses?.find((address) => address.id === selectedAddressId) ||
     profile?.user?.addresses?.find((address) => address.isDefault) ||
     profile?.user?.addresses?.[0];
 
-  const operationalState = statesData?.states?.[0]?.name;
+  const primaryPlace = selectedLocality || selectedTown || selectedDistrict || (activeAddress as any)?.area || activeAddress?.city;
+  const secondaryPlace = selectedLocality || selectedTown
+    ? (selectedDistrict || (activeAddress as any)?.district || activeAddress?.state)
+    : (selectedState || activeAddress?.state);
+  const hasLocation = Boolean(primaryPlace);
+  const label = !hasLocation
+    ? 'Select location'
+    : short
+      ? primaryPlace
+      : [primaryPlace, secondaryPlace].filter(Boolean).join(', ');
 
-  useEffect(() => {
-    if (!selectedState && !activeAddress && operationalState) {
-      setLocation(null, operationalState, '');
-    }
-  }, [selectedState, activeAddress, operationalState, setLocation]);
+  const statusText = !hasLocation
+    ? 'Select location'
+    : isCheckingServiceability
+      ? 'Checking...'
+      : isServiceable
+        ? 'Delivery available'
+        : availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED'
+          ? 'Verify pin'
+          : 'Coming soon';
 
-  const city = activeAddress?.city || selectedDistrict;
-  const state = activeAddress?.state || selectedState || operationalState;
-  const label = short ? (city || state || 'Location') : [city, state].filter(Boolean).join(', ') || 'Location';
+  const statusDotClass = !hasLocation
+    ? 'bg-white/40'
+    : isCheckingServiceability
+      ? 'bg-sky-400 animate-pulse'
+      : isServiceable
+        ? 'bg-emerald-400'
+        : 'bg-amber-400';
 
   return (
     <button
       onClick={() => setAddressSelectorOpen(true)}
-      className="flex items-center gap-1 px-2.5 py-1 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] hover:border-white/15 text-[10px] font-bold text-white/80 transition-all cursor-pointer shadow-sm select-none whitespace-nowrap shrink-0"
+      className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] hover:border-white/15 text-[10px] font-bold text-white/85 transition-all cursor-pointer shadow-sm select-none whitespace-nowrap shrink-0"
+      title={`${label} • ${statusText}`}
     >
-      <span>📍</span>
-      <span className="truncate max-w-[100px]">{label}</span>
+      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${statusDotClass}`} />
+      <span className="truncate max-w-[140px]">{label}</span>
+      {!short && hasLocation && (
+        <span className={`text-[9px] font-medium ${isServiceable ? 'text-emerald-400' : 'text-amber-300'}`}>
+          • {statusText}
+        </span>
+      )}
       <span className="text-[8px] text-white/30">▼</span>
     </button>
   );
@@ -175,7 +216,14 @@ export function Navbar() {
     if (session && profile?.user?.addresses?.length) {
       const defaultAddr = profile.user.addresses.find((address) => address.isDefault) || profile.user.addresses[0];
       if (defaultAddr && !selectedAddressId) {
-        setLocation(defaultAddr.id, defaultAddr.state, defaultAddr.city);
+        setLocation(defaultAddr.id, defaultAddr.state, (defaultAddr as any).district || defaultAddr.city, true, null, null, null, {
+          city: defaultAddr.city,
+          locality: (defaultAddr as any).area || (defaultAddr as any).sublocality || '',
+          postalCode: defaultAddr.postalCode,
+          latitude: (defaultAddr as any).latitude !== undefined && (defaultAddr as any).latitude !== null ? Number((defaultAddr as any).latitude) : undefined,
+          longitude: (defaultAddr as any).longitude !== undefined && (defaultAddr as any).longitude !== null ? Number((defaultAddr as any).longitude) : undefined,
+          formattedAddress: (defaultAddr as any).formattedAddress || undefined,
+        });
       }
     }
   }, [session, profile, selectedAddressId, setLocation]);

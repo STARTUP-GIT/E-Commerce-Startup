@@ -11,7 +11,7 @@ import { Button } from '@/shared/components/Button';
 import { Input } from '@/shared/components/Input';
 import { Skeleton } from '@/shared/components/Skeleton';
 import { useUIStore } from '@/lib/store/uiStore';
-import { MapPin, Plus, Trash2, Filter, AlertCircle, CheckCircle2, Sliders, ExternalLink } from 'lucide-react';
+import { MapPin, Plus, Trash2, Filter, AlertCircle, Sliders, Search } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { DistrictDetailModal } from './DistrictDetailModal';
 
@@ -22,6 +22,7 @@ function CitiesForm() {
   const { showToast } = useUIStore();
   const [showForm, setShowForm] = useState(false);
   const [selectedDistrictId, setSelectedDistrictId] = useState<string | null>(null);
+  const [districtSearch, setDistrictSearch] = useState('');
 
   // Read stateName from dynamic path /[stateName]/districts
   const pathStateNameRaw = (params.stateName as string) || 'karnataka';
@@ -97,13 +98,25 @@ function CitiesForm() {
     router.push(`/${newSelectedState.toLowerCase()}/districts`);
   };
 
-  // Filter cities by active pathStateName
+  // Filter cities by active pathStateName and optional search query
   const stateCities = (Array.isArray(cities) ? cities : []).filter((city: any) => {
-    return city.state?.toLowerCase() === pathStateName.toLowerCase();
+    const matchesState = city.state?.toLowerCase() === pathStateName.toLowerCase();
+    if (!matchesState) return false;
+    if (!districtSearch.trim()) return true;
+    const q = districtSearch.trim().toLowerCase();
+    return (
+      city.name?.toLowerCase().includes(q) ||
+      city.displayName?.toLowerCase().includes(q) ||
+      String(city.state || '').toLowerCase().includes(q)
+    );
   });
 
   const activeCount = stateCities.filter(c => c.isActive).length;
   const inactiveCount = stateCities.length - activeCount;
+  const totalTownsAcrossState = stateCities.reduce((sum: number, c: any) => sum + (c.townsCount || 0), 0);
+  const totalEnabledLocalities = stateCities.reduce((sum: number, c: any) => sum + (c.activeLocalitiesCount || 0), 0);
+  const totalDisabledLocalities = stateCities.reduce((sum: number, c: any) => sum + (c.disabledLocalitiesCount || 0), 0);
+  const totalPostalCodes = stateCities.reduce((sum: number, c: any) => sum + (c.postalCodesCount || 0), 0);
 
   return (
     <div className="space-y-6 animate-fade-up">
@@ -204,17 +217,32 @@ function CitiesForm() {
         </div>
       ) : (
         <div className="space-y-4">
-          {/* Summary counters */}
-          <div className="flex items-center gap-2 border-b border-white/5 pb-2">
-            <span className="text-[10px] font-bold text-white/40 uppercase tracking-wider">{pathStateName} Coverage Summary:</span>
-            <Badge variant="success" className="text-[8px] px-1.5 py-0.5">
-              {activeCount} Active
-            </Badge>
-            {inactiveCount > 0 && (
-              <Badge variant="secondary" className="text-[8px] px-1.5 py-0.5">
-                {inactiveCount} Inactive
+          {/* Summary counters & search */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-white/5 pb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-bold text-white/40 uppercase tracking-wider">{pathStateName} Coverage Summary:</span>
+              <Badge variant="success" className="text-[8px] px-1.5 py-0.5">
+                {activeCount} Active Districts
               </Badge>
-            )}
+              {inactiveCount > 0 && (
+                <Badge variant="secondary" className="text-[8px] px-1.5 py-0.5">
+                  {inactiveCount} Inactive Districts
+                </Badge>
+              )}
+              <Badge variant="outline" className="text-[8px] px-1.5 py-0.5">
+                {totalTownsAcrossState} Towns • {totalEnabledLocalities} Enabled / {totalDisabledLocalities} Disabled Localities • {totalPostalCodes} PINs
+              </Badge>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-white/30" />
+              <input
+                type="text"
+                placeholder="Search districts..."
+                value={districtSearch}
+                onChange={(e) => setDistrictSearch(e.target.value)}
+                className="w-full bg-white/[0.03] border border-white/10 rounded-lg pl-8 pr-3 py-1 text-xs text-white placeholder-white/30 outline-none"
+              />
+            </div>
           </div>
 
           {/* Grid of Regions */}
@@ -235,20 +263,35 @@ function CitiesForm() {
                       </div>
                       <div>
                         <p className="text-sm font-bold text-white/95 group-hover:text-purple-300 transition-colors">
-                          {city.name}
+                          {city.displayName || city.name}
                         </p>
                         <p className="text-[10px] text-white/40 mt-0.5">{city.state || pathStateName}</p>
                       </div>
                     </div>
                     <div className="flex flex-col items-end gap-1">
-                      <Badge variant={city.isActive ? 'success' : 'secondary'} className="text-[9px] font-bold">
-                        {city.isActive ? 'Enabled' : 'Disabled'}
+                      <Badge variant={city.isActive && isStateEnabled ? 'success' : city.isActive ? 'warning' : 'secondary'} className="text-[9px] font-bold">
+                        {city.isActive && isStateEnabled ? 'Enabled' : city.isActive ? 'Blocked by State' : 'Disabled'}
                       </Badge>
-                      {!isStateEnabled && (
-                        <Badge variant="warning" className="text-[8px] py-0 px-1.5 font-bold">
-                          Unavailable: State Disabled
-                        </Badge>
-                      )}
+                    </div>
+                  </div>
+
+                  {/* Hierarchical Locality & PIN Coverage Summary */}
+                  <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-white/5 text-[10px]">
+                    <div>
+                      <span className="text-white/35 block">Towns</span>
+                      <span className="font-bold text-white/85">
+                        {city.activeTownsCount ?? 0}/{city.townsCount ?? 0}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-white/35 block">Localities</span>
+                      <span className="font-bold text-emerald-400">{city.activeLocalitiesCount ?? 0}</span>
+                      <span className="text-white/40"> / </span>
+                      <span className="font-bold text-white/60">{city.localitiesCount ?? 0}</span>
+                    </div>
+                    <div>
+                      <span className="text-white/35 block">PIN Codes</span>
+                      <span className="font-bold text-purple-300">{city.postalCodesCount ?? 0}</span>
                     </div>
                   </div>
 

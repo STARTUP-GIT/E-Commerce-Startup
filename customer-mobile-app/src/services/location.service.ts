@@ -52,8 +52,8 @@ export const locationService = {
       };
     } catch {
       return {
-        states: [{ name: 'Karnataka', isEnabled: true }],
-        allStates: [{ name: 'Karnataka', isEnabled: true }],
+        states: [],
+        allStates: [],
         districtRequired: true,
       };
     }
@@ -147,22 +147,61 @@ export const locationService = {
     }
   },
 
-  checkServiceability: async (state: string, district: string, districtId?: string): Promise<any> => {
+  checkServiceability: async (
+    state: string,
+    district: string,
+    districtId?: string,
+    extra?: {
+      city?: string;
+      town?: string;
+      serviceArea?: string;
+      locality?: string;
+      postalCode?: string;
+      latitude?: number;
+      longitude?: number;
+    }
+  ): Promise<any> => {
     try {
       const queryParams = new URLSearchParams();
       if (state) queryParams.set('state', state);
       if (district) queryParams.set('district', district);
       if (districtId) queryParams.set('districtId', districtId);
+      if (extra?.city) queryParams.set('city', extra.city);
+      if (extra?.town) queryParams.set('town', extra.town);
+      if (extra?.serviceArea) queryParams.set('serviceArea', extra.serviceArea);
+      if (extra?.locality) queryParams.set('locality', extra.locality);
+      if (extra?.postalCode) queryParams.set('postalCode', extra.postalCode);
+      if (extra?.latitude !== undefined && extra?.longitude !== undefined) {
+        queryParams.set('lat', String(extra.latitude));
+        queryParams.set('lng', String(extra.longitude));
+      }
       queryParams.set('role', 'CUSTOMER');
       queryParams.set('userRole', 'CUSTOMER');
 
       const res = await axiosInstance.get(
-        `${API_ROUTES.locations.checkServiceability}?${queryParams.toString()}`
+        `${API_ROUTES.locations.checkServiceability}?${queryParams.toString()}`,
+        { headers: { 'Cache-Control': 'no-cache' } }
       );
       return res.data;
     } catch (err: any) {
       console.warn('Location serviceability API failed:', err.message);
-      return { isServiceable: true };
+      return {
+        isServiceable: false,
+        serviceable: false,
+        status: 'LOCATION_VERIFICATION_REQUIRED',
+        message: 'Unable to verify delivery availability right now.',
+      };
+    }
+  },
+
+  getConfigVersion: async (): Promise<number | null> => {
+    try {
+      const res = await axiosInstance.get(API_ROUTES.locations.version, {
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      return Number(res.data?.version ?? res.data?.configurationVersion) || null;
+    } catch {
+      return null;
     }
   },
 

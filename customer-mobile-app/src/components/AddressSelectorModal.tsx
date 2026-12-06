@@ -65,17 +65,14 @@ export const AddressSelectorModal: React.FC = () => {
   }, [customState]);
 
   const handleSelectAddress = (addr: Address) => {
-    const isStateActive = activeStates.some(
-      (s) => s.name.toLowerCase() === addr.state.toLowerCase()
-    );
-
-    if (!isStateActive) {
-      setAddressSelectorOpen(false);
-      setComingSoon(true, addr.state, addr.city);
-      return;
-    }
-
-    setLocation(addr.id, addr.state, addr.city);
+    setLocation(addr.id, addr.state, (addr as any).district || addr.city, true, {
+      city: addr.city,
+      locality: (addr as any).area || (addr as any).sublocality,
+      postalCode: addr.postalCode,
+      latitude: (addr as any).latitude !== undefined && (addr as any).latitude !== null ? Number((addr as any).latitude) : undefined,
+      longitude: (addr as any).longitude !== undefined && (addr as any).longitude !== null ? Number((addr as any).longitude) : undefined,
+      formattedAddress: (addr as any).formattedAddress,
+    });
     setAddressSelectorOpen(false);
   };
 

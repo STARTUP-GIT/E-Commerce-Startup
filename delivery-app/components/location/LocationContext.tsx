@@ -147,7 +147,48 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
     setIsSelectorOpen(false);
   }, []);
 
-  // Initial Load
+  // Revalidate saved location against backend SSOT
+  const revalidateLocation = useCallback(async (loc: ResolvedLocation) => {
+    try {
+      const res = await apiClient.post("/api/delivery/serviceability/check", {
+        state: loc.state,
+        district: loc.district,
+        districtId: loc.districtId,
+        town: loc.town,
+        townId: loc.townId,
+        serviceArea: loc.serviceArea,
+        serviceAreaId: loc.serviceAreaId,
+        postalCode: loc.postalCode,
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+      });
+      if (res?.data) {
+        const updated: ResolvedLocation = {
+          ...loc,
+          state: res.data.resolvedLocation?.state || loc.state,
+          district: res.data.resolvedLocation?.district || loc.district,
+          districtId: res.data.resolvedLocation?.districtId || loc.districtId,
+          town: res.data.resolvedLocation?.town || loc.town,
+          townId: res.data.resolvedLocation?.townId || loc.townId,
+          serviceArea: res.data.resolvedLocation?.serviceArea || loc.serviceArea,
+          serviceAreaId: res.data.resolvedLocation?.serviceAreaId || loc.serviceAreaId,
+          postalCode: res.data.resolvedLocation?.postalCode || loc.postalCode,
+          isEligible: Boolean(res.data.isDeliveryEligible),
+          status: res.data.status,
+          message: res.data.message,
+          comingSoonMessage: res.data.comingSoonMessage,
+        };
+        setUserLocation(updated);
+        if (typeof window !== "undefined") {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+        }
+      }
+    } catch {
+      // Non-blocking revalidation
+    }
+  }, []);
+
+  // Initial Load & Window Focus Revalidation
   useEffect(() => {
     refreshCatalogue();
 
@@ -155,17 +196,23 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         try {
-          const parsed = JSON.parse(saved);
+          const parsed = JSON.parse(saved) as ResolvedLocation;
           setUserLocation(parsed);
           setLoading(false);
-          return;
+          void revalidateLocation(parsed);
+          const onFocus = () => {
+            refreshCatalogue();
+            void revalidateLocation(parsed);
+          };
+          window.addEventListener("focus", onFocus);
+          return () => window.removeEventListener("focus", onFocus);
         } catch (e) {}
       }
       setLoading(false);
       // Auto-detect if no saved location
       detectGpsLocation();
     }
-  }, [refreshCatalogue, detectGpsLocation]);
+  }, [refreshCatalogue, detectGpsLocation, revalidateLocation]);
 
   return (
     <LocationContext.Provider

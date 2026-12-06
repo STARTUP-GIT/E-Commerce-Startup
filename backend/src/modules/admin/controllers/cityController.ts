@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
 import { invalidatePublicCache } from "../../../middleware/cache.js";
+import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
 import { ensureDistrictLocationsPopulated } from "./districtDetailController.js";
 
 export const createCity = async (req: Request, res: Response) => {
@@ -16,20 +17,28 @@ export const createCity = async (req: Request, res: Response) => {
             return res.status(400).json({ message: "City already exists" });
         }
 
+        const targetActive = isActive !== undefined ? !!isActive : false;
         const city = await prisma.city.create({
             data: {
                 name: normalized,
                 state: state?.trim() || "Karnataka",
-                isActive: isActive !== undefined ? !!isActive : false
+                isActive: targetActive,
+                ...(targetActive ? { launchStatus: "LAUNCHED", isCustomerEnabled: true, isSellerEnabled: true, isDeliveryEnabled: true } : {}),
             }
         });
 
         // Automatically populate database towns and service areas from catalogue (disabled by default)
         await ensureDistrictLocationsPopulated(city.id, city.name);
 
-        invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "DISTRICT",
+            entityId: city.id,
+            districtId: city.id,
+            stateName: city.state,
+            reason: "District created",
+        });
 
-        return res.status(201).json({ message: "City created successfully", city });
+        return res.status(201).json({ message: "City created successfully", city, configurationVersion });
     } catch (error: any) {
         console.error("CREATE CITY ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -38,10 +47,55 @@ export const createCity = async (req: Request, res: Response) => {
 
 export const getCities = async (req: Request, res: Response) => {
     try {
-        const cities = await prisma.city.findMany({
-            orderBy: { name: "asc" }
+        const [cities, states, configurationVersion] = await Promise.all([
+            prisma.city.findMany({
+                include: {
+                    cityTowns: { select: { id: true, isActive: true } },
+                    serviceAreas: { select: { id: true, isActive: true, cityTownId: true, postalCodes: true } },
+                },
+                orderBy: { name: "asc" }
+            }),
+            prisma.state.findMany({ select: { name: true, isActive: true } }),
+            LocationConfigService.getVersion(),
+        ]);
+
+        const stateActiveMap = new Map(states.map((s) => [s.name.toLowerCase(), s.isActive]));
+
+        const enrichedCities = cities.map((c: any) => {
+            const towns = c.cityTowns || [];
+            const areas = c.serviceAreas || [];
+            const townActiveMap = new Map(towns.map((t: any) => [t.id, t.isActive]));
+            const parentStateActive = stateActiveMap.has(c.state.toLowerCase()) ? stateActiveMap.get(c.state.toLowerCase()) : true;
+            const districtOperational = Boolean(parentStateActive && c.isActive && !c.maintenanceMode);
+
+            const uniquePins = new Set<string>();
+            let effectiveActiveAreasCount = 0;
+            for (const a of areas) {
+                for (const pin of (a.postalCodes || [])) {
+                    if (pin) uniquePins.add(String(pin));
+                }
+                const parentTownActive = a.cityTownId ? (townActiveMap.get(a.cityTownId) ?? true) : true;
+                if (districtOperational && parentTownActive && a.isActive) {
+                    effectiveActiveAreasCount++;
+                }
+            }
+
+            const { cityTowns: _ct, serviceAreas: _sa, ...rest } = c;
+            return {
+                ...rest,
+                parentStateActive,
+                townsCount: towns.length,
+                activeTownsCount: towns.filter((t: any) => t.isActive).length,
+                localitiesCount: areas.length,
+                activeLocalitiesCount: areas.filter((a: any) => a.isActive).length,
+                disabledLocalitiesCount: areas.filter((a: any) => !a.isActive).length,
+                effectiveActiveLocalitiesCount: effectiveActiveAreasCount,
+                postalCodesCount: uniquePins.size,
+            };
         });
-        return res.status(200).json({ cities });
+
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.status(200).json({ cities: enrichedCities, configurationVersion });
     } catch (error: any) {
         console.error("GET CITIES ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -51,7 +105,7 @@ export const getCities = async (req: Request, res: Response) => {
 export const updateCity = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
-        const { name, state, isActive } = req.body;
+        const { name, state, isActive, bulkApplyToChildren, reason } = req.body;
 
         if (!id) {
             return res.status(400).json({ message: "City ID is required" });
@@ -96,13 +150,14 @@ export const updateCity = async (req: Request, res: Response) => {
             }
         }
 
+        // Preserve individual Town & Locality toggles when District is toggled unless bulkApplyToChildren is explicitly requested
         const updated = await prisma.$transaction(async (tx) => {
             const cityUpdated = await tx.city.update({
                 where: { id },
                 data
             });
 
-            if (isActive !== undefined) {
+            if (isActive !== undefined && bulkApplyToChildren === true) {
                 const targetActive = Boolean(isActive);
                 await tx.serviceArea.updateMany({
                     where: { districtId: id },
@@ -123,9 +178,32 @@ export const updateCity = async (req: Request, res: Response) => {
             return cityUpdated;
         });
 
-        invalidatePublicCache();
+        try {
+            const adminId = (req as any).adminId || null;
+            await prisma.locationAuditLog.create({
+                data: {
+                    adminId,
+                    entityType: "DISTRICT",
+                    entityId: id,
+                    action: isActive !== undefined ? (Boolean(isActive) ? "ENABLE_DISTRICT" : "DISABLE_DISTRICT") : "UPDATE_DISTRICT",
+                    previousValues: existing,
+                    newValues: reason ? { ...updated, reason } : updated,
+                }
+            });
+        } catch {
+            // Non-blocking audit log
+        }
 
-        return res.status(200).json({ message: "City updated successfully", city: updated });
+        invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "DISTRICT",
+            entityId: id,
+            districtId: id,
+            stateName: updated.state,
+            reason: reason || (isActive !== undefined ? `District ${Boolean(isActive) ? "enabled" : "disabled"}` : "District updated"),
+        });
+
+        return res.status(200).json({ message: "City updated successfully", city: updated, configurationVersion });
     } catch (error: any) {
         console.error("UPDATE CITY ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -146,7 +224,14 @@ export const deleteCity = async (req: Request, res: Response) => {
 
         await prisma.city.delete({ where: { id } });
         invalidatePublicCache();
-        return res.status(200).json({ message: "City deleted successfully" });
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "DISTRICT",
+            entityId: id,
+            districtId: id,
+            stateName: existing.state,
+            reason: "District deleted",
+        });
+        return res.status(200).json({ message: "City deleted successfully", configurationVersion });
     } catch (error: any) {
         console.error("DELETE CITY ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });

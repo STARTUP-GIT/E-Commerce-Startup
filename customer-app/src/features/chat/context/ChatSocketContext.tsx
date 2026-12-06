@@ -359,6 +359,18 @@ export function ChatSocketProvider({ children }: { children: ReactNode }) {
         break;
       }
 
+      case 'location_config_updated': {
+        try {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('atlas:location-config-updated', { detail: payload }));
+          }
+        } catch {}
+        queryClient.invalidateQueries({ queryKey: ['location'] });
+        queryClient.invalidateQueries({ queryKey: ['available-cities'] });
+        queryClient.invalidateQueries({ queryKey: ['shops'] });
+        break;
+      }
+
       default:
         break;
     }

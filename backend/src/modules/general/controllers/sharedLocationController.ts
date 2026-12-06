@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
 import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
+import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
 
 /**
  * POST /api/locations/resolve
@@ -65,17 +66,19 @@ export const resolveLocation = async (req: Request, res: Response) => {
             );
             geocodeStatus = geocodeResult.geocodeStatus;
             geocodeError = geocodeResult.geocodeError;
-            // Selected coordinates are authoritative: do not leak stale input district/city values over Google's result
-            resolvedState = geocodeResult.state || undefined;
-            resolvedDistrict = geocodeResult.district || undefined;
-            resolvedCity = geocodeResult.city || undefined;
-            resolvedServiceArea = geocodeResult.serviceArea || undefined;
-            postalCode = geocodeResult.postalCode || postalCode;
+            if (geocodeResult.geocodeStatus === "OK") {
+                // Selected coordinates are authoritative when Google reverse geocoding succeeded
+                resolvedState = geocodeResult.state || resolvedState || undefined;
+                resolvedDistrict = geocodeResult.district || resolvedDistrict || undefined;
+                resolvedCity = geocodeResult.city || resolvedCity || undefined;
+                resolvedServiceArea = geocodeResult.serviceArea || geocodeResult.area || resolvedServiceArea || undefined;
+                postalCode = geocodeResult.postalCode || postalCode;
+            }
             formattedAddress = geocodeResult.formattedAddress;
             resolvedPlaceId = geocodeResult.placeId;
             resolvedAddressLine1 = geocodeResult.addressLine1;
             resolvedAddressLine2 = geocodeResult.addressLine2;
-            resolvedCountry = geocodeResult.country || "";
+            resolvedCountry = geocodeResult.country || resolvedCountry || "India";
             resolvedDoorNo = geocodeResult.doorNo;
             resolvedBuildingName = geocodeResult.buildingName;
             resolvedStreet = geocodeResult.street;
@@ -105,6 +108,7 @@ export const resolveLocation = async (req: Request, res: Response) => {
             city: resolvedCity,
             town: resolvedTown,
             serviceArea: resolvedServiceArea,
+            locality: resolvedArea || resolvedSublocality || resolvedLocality,
             postalCode,
             latitude: latitude !== undefined ? Number(latitude) : undefined,
             longitude: longitude !== undefined ? Number(longitude) : undefined,
@@ -260,7 +264,11 @@ export const checkServiceability = async (req: Request, res: Response) => {
             city,
             town,
             serviceArea,
+            locality,
+            area,
             postalCode,
+            pincode,
+            address,
             latitude,
             longitude,
             lat,
@@ -269,7 +277,7 @@ export const checkServiceability = async (req: Request, res: Response) => {
             role
         } = source;
 
-        const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "GUEST";
+        const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST";
         const effectiveLat = latitude !== undefined ? Number(latitude) : (lat !== undefined ? Number(lat) : undefined);
         const effectiveLng = longitude !== undefined ? Number(longitude) : (lng !== undefined ? Number(lng) : undefined);
 
@@ -283,15 +291,100 @@ export const checkServiceability = async (req: Request, res: Response) => {
             city: city ? String(city).trim() : undefined,
             town: town ? String(town).trim() : undefined,
             serviceArea: serviceArea ? String(serviceArea).trim() : undefined,
-            postalCode: postalCode ? String(postalCode).trim() : undefined,
+            locality: locality ? String(locality).trim() : undefined,
+            area: area ? String(area).trim() : undefined,
+            postalCode: (postalCode || pincode) ? String(postalCode || pincode).trim() : undefined,
+            address: address ? String(address).trim() : undefined,
             latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
             longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
             userRole: effectiveRole
         });
 
+        res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json(result);
     } catch (error: any) {
         console.error("CHECK SERVICEABILITY ERROR:", error);
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+/**
+ * GET /api/serviceability/check & POST /api/serviceability/check
+ * Canonical Single Source of Truth availability endpoint.
+ */
+export const checkCanonicalServiceability = async (req: Request, res: Response) => {
+    try {
+        const source = req.method === "GET" ? req.query : req.body ?? {};
+        const {
+            districtId,
+            townId,
+            serviceAreaId,
+            stateId,
+            state,
+            district,
+            city,
+            town,
+            serviceArea,
+            locality,
+            area,
+            postalCode,
+            pincode,
+            address,
+            latitude,
+            longitude,
+            lat,
+            lng,
+            userRole,
+            role
+        } = source;
+
+        const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST";
+        const effectiveLat = latitude !== undefined ? Number(latitude) : (lat !== undefined ? Number(lat) : undefined);
+        const effectiveLng = longitude !== undefined ? Number(longitude) : (lng !== undefined ? Number(lng) : undefined);
+
+        const result = await ServiceabilityService.checkServiceability({
+            districtId: districtId ? String(districtId).trim() : undefined,
+            townId: townId ? String(townId).trim() : undefined,
+            serviceAreaId: serviceAreaId ? String(serviceAreaId).trim() : undefined,
+            stateId: stateId ? String(stateId).trim() : undefined,
+            state: state ? String(state).trim() : undefined,
+            district: district ? String(district).trim() : undefined,
+            city: city ? String(city).trim() : undefined,
+            town: town ? String(town).trim() : undefined,
+            serviceArea: serviceArea ? String(serviceArea).trim() : undefined,
+            locality: locality ? String(locality).trim() : undefined,
+            area: area ? String(area).trim() : undefined,
+            postalCode: (postalCode || pincode) ? String(postalCode || pincode).trim() : undefined,
+            address: address ? String(address).trim() : undefined,
+            latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
+            longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
+            userRole: effectiveRole
+        });
+
+        const canonicalStatus =
+            result.availabilityStatus ||
+            (result.isServiceable ? "AVAILABLE" : "COMING_SOON");
+
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.status(200).json({
+            ...result,
+            serviceable: result.isServiceable,
+            status: canonicalStatus,
+            detailStatus: result.status,
+            reason: result.reason || result.inheritedStatus,
+        });
+    } catch (error: any) {
+        console.error("CANONICAL SERVICEABILITY CHECK ERROR:", error);
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+export const getLocationConfigVersion = async (req: Request, res: Response) => {
+    try {
+        const version = await LocationConfigService.getVersion();
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.status(200).json({ version, configurationVersion: version, timestamp: new Date().toISOString() });
+    } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
 };
@@ -352,10 +445,13 @@ export const getAvailableCities = async (req: Request, res: Response) => {
             isDeliveryEnabled: d.isDeliveryEnabled,
         }));
 
+        const configurationVersion = await LocationConfigService.getVersion();
+        res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json({
             cities,
             states: activeStates,
-            totalAvailable: cities.length
+            totalAvailable: cities.length,
+            configurationVersion,
         });
     } catch (error: any) {
         console.error("GET AVAILABLE CITIES ERROR:", error);
@@ -435,7 +531,9 @@ export const getStatesList = async (req: Request, res: Response) => {
             select: { id: true, name: true },
             orderBy: { name: "asc" }
         });
-        return res.status(200).json({ states });
+        const configurationVersion = await LocationConfigService.getVersion();
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.status(200).json({ states, configurationVersion });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -460,7 +558,9 @@ export const getDistrictsList = async (req: Request, res: Response) => {
             orderBy: [{ displayOrder: "asc" }, { name: "asc" }]
         });
 
-        return res.status(200).json({ districts });
+        const configurationVersion = await LocationConfigService.getVersion();
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.status(200).json({ districts, configurationVersion });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }

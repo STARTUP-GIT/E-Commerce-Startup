@@ -10,7 +10,16 @@ import Loading from '@/app/loading';
 
 export default function Home() {
   const { isLoading: isBrandingLoading } = useSiteLayout();
-  const { isServiceable, isCheckingServiceability, initLocationFromStorage } = useLocationStore();
+  const {
+    isServiceable,
+    availabilityStatus,
+    selectedDistrict,
+    selectedPostalCode,
+    detectedCoordinates,
+    isCheckingServiceability,
+    isDetectingLocation,
+    initLocationFromStorage,
+  } = useLocationStore();
 
   useEffect(() => {
     initLocationFromStorage();
@@ -20,7 +29,13 @@ export default function Home() {
     return <Loading />;
   }
 
-  const showComingSoon = !isServiceable && !isCheckingServiceability;
+  const hasResolvedLocation = Boolean(selectedDistrict || selectedPostalCode || detectedCoordinates);
+  const showComingSoon =
+    hasResolvedLocation &&
+    !isServiceable &&
+    !isCheckingServiceability &&
+    !isDetectingLocation &&
+    availabilityStatus === 'COMING_SOON';
 
   return (
     <main className="bg-zinc-950/20 min-h-[calc(100dvh-64px)] flex flex-col justify-between animate-fade-in">

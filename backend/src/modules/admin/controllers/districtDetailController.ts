@@ -2,6 +2,51 @@ import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
 import { invalidatePublicCache } from "../../../middleware/cache.js";
 import { AUTHORITATIVE_LOCATION_CATALOGUE } from "../../../services/location/locationCatalogueData.js";
+import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
+import { extractBoundaryCircle, extractBoundaryPolygon } from "../../../services/location/serviceability.service.js";
+
+// Sanitize geographic coverage boundary JSON stored in ServiceArea.boundaries
+function normalizeCoverageBoundaries(raw: any): any | null {
+    if (raw === null || raw === undefined || raw === "") return null;
+    let parsed = raw;
+    if (typeof raw === "string") {
+        try {
+            parsed = JSON.parse(raw);
+        } catch {
+            throw new Error("Invalid boundaries JSON format.");
+        }
+    }
+    if (typeof parsed !== "object") {
+        throw new Error("Boundaries must be a valid JSON object.");
+    }
+
+    const polygon = extractBoundaryPolygon(parsed);
+    const circle = extractBoundaryCircle(parsed);
+
+    if (parsed.polygon !== undefined && Array.isArray(parsed.polygon) && parsed.polygon.length > 0 && (!polygon || polygon.length < 3)) {
+        throw new Error("Coverage polygon requires at least 3 valid latitude/longitude vertices.");
+    }
+
+    const sanitized: Record<string, any> = {};
+    if (polygon && polygon.length >= 3) {
+        sanitized.polygon = polygon;
+        sanitized.geoJson = {
+            type: "Polygon",
+            coordinates: [[...polygon.map(p => [p.lng, p.lat]), [polygon[0].lng, polygon[0].lat]]]
+        };
+    }
+    if (circle) {
+        sanitized.center = circle.center;
+        if (circle.radiusMeters !== null) {
+            sanitized.radiusMeters = Math.round(circle.radiusMeters);
+        }
+    }
+    if (typeof parsed.notes === "string" && parsed.notes.trim()) {
+        sanitized.notes = parsed.notes.trim();
+    }
+
+    return Object.keys(sanitized).length > 0 ? sanitized : null;
+}
 
 // Helper to record an audit log
 const logAudit = async (
@@ -28,6 +73,13 @@ const logAudit = async (
             }
         }
 
+        const reason = typeof req.body?.reason === "string" && req.body.reason.trim()
+            ? req.body.reason.trim()
+            : undefined;
+        const payloadNewValues = newValues && reason
+            ? { ...newValues, reason }
+            : (reason ? { reason } : newValues);
+
         await prisma.locationAuditLog.create({
             data: {
                 adminId: adminId || null,
@@ -37,7 +89,7 @@ const logAudit = async (
                 entityId,
                 action,
                 previousValues: previousValues ? JSON.parse(JSON.stringify(previousValues)) : null,
-                newValues: newValues ? JSON.parse(JSON.stringify(newValues)) : null,
+                newValues: payloadNewValues ? JSON.parse(JSON.stringify(payloadNewValues)) : null,
             }
         });
     } catch (err) {
@@ -304,10 +356,89 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
             })
         ]);
 
+        const configurationVersion = await LocationConfigService.getVersion();
+        const isDistrictLive = Boolean(isParentStateActive && district.isActive && !district.maintenanceMode && district.launchStatus === "LAUNCHED");
+        const townMap = new Map(district.cityTowns.map((t: any) => [t.id, t]));
+
+        // Compute hierarchical effective status per town and locality
+        const annotatedTowns = district.cityTowns.map((t: any) => {
+            const townAreas = district.serviceAreas.filter((a: any) => a.cityTownId === t.id);
+            const effectiveIsActive = Boolean(isDistrictLive && t.isActive);
+            let effectiveReason = "ENABLED";
+            if (!isParentStateActive) effectiveReason = "DISABLED_BY_STATE";
+            else if (!district.isActive) effectiveReason = "DISABLED_BY_DISTRICT";
+            else if (district.maintenanceMode) effectiveReason = "MAINTENANCE";
+            else if (!t.isActive) effectiveReason = "DISABLED_BY_TOWN";
+
+            return {
+                ...t,
+                effectiveIsActive,
+                effectiveReason,
+                localitiesCount: townAreas.length,
+                enabledLocalitiesCount: townAreas.filter((a: any) => a.isActive).length,
+                disabledLocalitiesCount: townAreas.filter((a: any) => !a.isActive).length,
+            };
+        });
+
+        const uniquePostalCodesSet = new Set<string>();
+        const pinToAreaNames = new Map<string, string[]>();
+        let missingBoundariesCount = 0;
+
+        const annotatedServiceAreas = district.serviceAreas.map((a: any) => {
+            for (const pin of (a.postalCodes || [])) {
+                const clean = String(pin).trim();
+                if (clean) {
+                    uniquePostalCodesSet.add(clean);
+                    const arr = pinToAreaNames.get(clean) || [];
+                    arr.push(a.name);
+                    pinToAreaNames.set(clean, arr);
+                }
+            }
+            if (!a.boundaries) {
+                missingBoundariesCount++;
+            }
+            const parentTown: any = a.cityTownId ? townMap.get(a.cityTownId) : null;
+            const parentTownActive = parentTown ? Boolean(parentTown.isActive) : true;
+            const effectiveIsActive = Boolean(isDistrictLive && parentTownActive && a.isActive);
+
+            let effectiveReason = "ENABLED";
+            if (!isParentStateActive) effectiveReason = "DISABLED_BY_STATE";
+            else if (!district.isActive) effectiveReason = "DISABLED_BY_DISTRICT";
+            else if (district.maintenanceMode) effectiveReason = "MAINTENANCE";
+            else if (!parentTownActive) effectiveReason = "DISABLED_BY_TOWN";
+            else if (!a.isActive) effectiveReason = "DISABLED_BY_LOCALITY";
+
+            return {
+                ...a,
+                effectiveIsActive,
+                effectiveReason,
+                parentTownName: parentTown ? (parentTown.displayName || parentTown.name) : null,
+                parentTownIsActive: parentTownActive,
+            };
+        });
+
+        const overlappingPostalCodes = Array.from(pinToAreaNames.entries())
+            .filter(([, names]) => names.length > 1)
+            .map(([postalCode, areas]) => ({ postalCode, areas }));
+
+        const uniquePostalCodes = Array.from(uniquePostalCodesSet).sort();
+
+        res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json({
-            district,
+            district: {
+                ...district,
+                cityTowns: annotatedTowns,
+                serviceAreas: annotatedServiceAreas,
+            },
             parentState: stateRecord,
             isParentStateActive,
+            configurationVersion,
+            coverageAnalysis: {
+                uniquePostalCodes,
+                uniquePostalCodesCount: uniquePostalCodes.length,
+                overlappingPostalCodes,
+                missingBoundariesCount,
+            },
             overview: {
                 districtName: district.displayName || district.name,
                 canonicalName: district.name,
@@ -323,8 +454,13 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
                             : district.launchStatus,
                 townsCount: district.cityTowns.length,
                 activeTownsCount: district.cityTowns.filter(t => t.isActive).length,
+                disabledTownsCount: district.cityTowns.filter(t => !t.isActive).length,
                 serviceAreasCount: district.serviceAreas.length,
                 activeServiceAreasCount: district.serviceAreas.filter(a => a.isActive).length,
+                disabledServiceAreasCount: district.serviceAreas.filter(a => !a.isActive).length,
+                effectivelyActiveServiceAreasCount: annotatedServiceAreas.filter((a: any) => a.effectiveIsActive).length,
+                uniquePostalCodesCount: uniquePostalCodes.length,
+                uniquePostalCodes,
                 customerCount,
                 sellerCount,
                 activeShopsCount,
@@ -352,12 +488,14 @@ export const updateDistrictGeneralSettings = async (req: Request, res: Response)
             maintenanceMode,
             isActive,
             isCustomerEnabled,
-            isSellerEnabled
+            isSellerEnabled,
+            bulkApplyToChildren
         } = req.body;
 
         const existing = await prisma.city.findUnique({ where: { id } });
         if (!existing) return res.status(404).json({ message: "District not found" });
 
+        // Never overwrite individual child town/locality toggles unless bulkApplyToChildren === true
         const updated = await prisma.$transaction(async (tx) => {
             const city = await tx.city.update({
                 where: { id },
@@ -373,7 +511,7 @@ export const updateDistrictGeneralSettings = async (req: Request, res: Response)
                 }
             });
 
-            if (isActive !== undefined) {
+            if (isActive !== undefined && bulkApplyToChildren === true) {
                 await tx.serviceArea.updateMany({
                     where: { districtId: id },
                     data: {
@@ -392,8 +530,15 @@ export const updateDistrictGeneralSettings = async (req: Request, res: Response)
 
         await logAudit(req, "DISTRICT", id, "UPDATE_GENERAL_SETTINGS", existing, updated);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "DISTRICT",
+            entityId: id,
+            districtId: id,
+            stateName: updated.state,
+            reason: req.body?.reason || "District general settings updated",
+        });
 
-        return res.status(200).json({ message: "District general settings updated", district: updated });
+        return res.status(200).json({ message: "District general settings updated", district: updated, configurationVersion });
     } catch (error: any) {
         console.error("UPDATE DISTRICT GENERAL SETTINGS ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -408,7 +553,7 @@ export const updateDistrictGeneralSettings = async (req: Request, res: Response)
 export const toggleDistrictMaster = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
-        const { isActive } = req.body;
+        const { isActive, bulkApplyToChildren, reason } = req.body;
 
         if (isActive === undefined) {
             return res.status(400).json({ message: "isActive status boolean is required" });
@@ -418,18 +563,18 @@ export const toggleDistrictMaster = async (req: Request, res: Response) => {
 
         const existing = await prisma.city.findUnique({
             where: { id },
-            select: { id: true, name: true, displayName: true, isActive: true }
+            select: { id: true, name: true, displayName: true, state: true, isActive: true }
         });
         if (!existing) return res.status(404).json({ message: "District not found" });
 
-        // Update district and all child service areas in a single database transaction
+        // Rule 2E.5: Toggling parent District must NEVER silently overwrite child Town/Locality toggles
+        // unless caller explicitly opts in with bulkApplyToChildren: true.
         const updated = await prisma.$transaction(async (tx) => {
             const districtUpdateData: any = {
                 isActive: targetActive,
             };
 
             if (targetActive) {
-                // When enabling entire district, ensure it is marked as launched and operational
                 districtUpdateData.launchStatus = "LAUNCHED";
                 districtUpdateData.isCustomerEnabled = true;
                 districtUpdateData.isSellerEnabled = true;
@@ -439,7 +584,6 @@ export const toggleDistrictMaster = async (req: Request, res: Response) => {
                 districtUpdateData.allowSellerRegistration = true;
                 districtUpdateData.allowShopCreation = true;
             } else {
-                // When disabling entire district, suspend customer and seller operations
                 districtUpdateData.isCustomerEnabled = false;
                 districtUpdateData.isSellerEnabled = false;
                 districtUpdateData.isDeliveryEnabled = false;
@@ -451,34 +595,44 @@ export const toggleDistrictMaster = async (req: Request, res: Response) => {
                 data: districtUpdateData
             });
 
-            await tx.serviceArea.updateMany({
-                where: { districtId: id },
-                data: {
-                    isActive: targetActive,
-                    deliveryEligible: targetActive
-                }
-            });
+            if (bulkApplyToChildren === true) {
+                await tx.serviceArea.updateMany({
+                    where: { districtId: id },
+                    data: {
+                        isActive: targetActive,
+                        deliveryEligible: targetActive
+                    }
+                });
 
-            await tx.cityTown.updateMany({
-                where: { districtId: id },
-                data: {
-                    isActive: targetActive,
-                    ...(targetActive ? { launchStatus: "LAUNCHED" } : {})
-                }
-            });
+                await tx.cityTown.updateMany({
+                    where: { districtId: id },
+                    data: {
+                        isActive: targetActive,
+                        ...(targetActive ? { launchStatus: "LAUNCHED" } : {})
+                    }
+                });
+            }
 
             return city;
         });
 
         const districtName = existing.displayName || existing.name;
-        const actionMessage = `${districtName} district ${targetActive ? "enabled" : "disabled"}.`;
+        const actionMessage = `${districtName} district ${targetActive ? "enabled" : "disabled"} (individual town and locality configurations preserved).`;
 
         await logAudit(req, "DISTRICT", id, "MASTER_TOGGLE", existing, updated);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "DISTRICT",
+            entityId: id,
+            districtId: id,
+            stateName: existing.state,
+            reason: reason || actionMessage,
+        });
 
         return res.status(200).json({
             message: actionMessage,
-            district: updated
+            district: updated,
+            configurationVersion,
         });
     } catch (error: any) {
         console.error("TOGGLE DISTRICT MASTER ERROR:", error);
@@ -514,8 +668,15 @@ export const updateDistrictCustomerSettings = async (req: Request, res: Response
 
         await logAudit(req, "DISTRICT", id, "UPDATE_CUSTOMER_SETTINGS", existing, updated);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "DISTRICT",
+            entityId: id,
+            districtId: id,
+            stateName: updated.state,
+            reason: "Customer availability settings updated",
+        });
 
-        return res.status(200).json({ message: "Customer availability settings updated", district: updated });
+        return res.status(200).json({ message: "Customer availability settings updated", district: updated, configurationVersion });
     } catch (error: any) {
         console.error("UPDATE DISTRICT CUSTOMER SETTINGS ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -550,8 +711,15 @@ export const updateDistrictSellerSettings = async (req: Request, res: Response) 
 
         await logAudit(req, "DISTRICT", id, "UPDATE_SELLER_SETTINGS", existing, updated);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "DISTRICT",
+            entityId: id,
+            districtId: id,
+            stateName: updated.state,
+            reason: "Seller availability settings updated",
+        });
 
-        return res.status(200).json({ message: "Seller availability settings updated", district: updated });
+        return res.status(200).json({ message: "Seller availability settings updated", district: updated, configurationVersion });
     } catch (error: any) {
         console.error("UPDATE DISTRICT SELLER SETTINGS ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -578,8 +746,15 @@ export const updateDistrictDeliverySettings = async (req: Request, res: Response
 
         await logAudit(req, "DISTRICT", id, "UPDATE_DELIVERY_SETTINGS", existing, updated);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "DISTRICT",
+            entityId: id,
+            districtId: id,
+            stateName: updated.state,
+            reason: "Delivery availability settings updated",
+        });
 
-        return res.status(200).json({ message: "Delivery settings updated", district: updated });
+        return res.status(200).json({ message: "Delivery settings updated", district: updated, configurationVersion });
     } catch (error: any) {
         console.error("UPDATE DISTRICT DELIVERY SETTINGS ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -616,8 +791,15 @@ export const updateDistrictLaunchConfig = async (req: Request, res: Response) =>
 
         await logAudit(req, "DISTRICT", id, "UPDATE_LAUNCH_CONFIG", existing, updated);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "DISTRICT",
+            entityId: id,
+            districtId: id,
+            stateName: updated.state,
+            reason: "Launch configuration updated",
+        });
 
-        return res.status(200).json({ message: "Launch configuration updated", district: updated });
+        return res.status(200).json({ message: "Launch configuration updated", district: updated, configurationVersion });
     } catch (error: any) {
         console.error("UPDATE DISTRICT LAUNCH CONFIG ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
@@ -671,7 +853,7 @@ export const createCityTown = async (req: Request, res: Response) => {
                 name: normalizedName,
                 displayName: displayName?.trim() || null,
                 isActive: isActive !== undefined ? Boolean(isActive) : false,
-                launchStatus: launchStatus || "COMING_SOON",
+                launchStatus: launchStatus || (isActive ? "LAUNCHED" : "COMING_SOON"),
                 info: info?.trim() || null,
                 displayOrder: displayOrder !== undefined ? Number(displayOrder) : 0,
             }
@@ -679,8 +861,14 @@ export const createCityTown = async (req: Request, res: Response) => {
 
         await logAudit(req, "CITY_TOWN", town.id, "CREATE_CITY_TOWN", null, town);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "TOWN",
+            entityId: town.id,
+            districtId,
+            reason: `Town ${town.name} created`,
+        });
 
-        return res.status(201).json({ message: "Town created successfully", town });
+        return res.status(201).json({ message: "Town created successfully", town, configurationVersion });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -689,7 +877,7 @@ export const createCityTown = async (req: Request, res: Response) => {
 export const updateCityTown = async (req: Request, res: Response) => {
     try {
         const { id, townId } = req.params as { id: string; townId: string };
-        const { name, displayName, isActive, launchStatus, info, displayOrder } = req.body;
+        const { name, displayName, isActive, launchStatus, info, displayOrder, bulkApplyToChildren, reason } = req.body;
 
         const existing = await prisma.cityTown.findUnique({ where: { id: townId } });
         if (!existing || existing.districtId !== id) {
@@ -698,35 +886,33 @@ export const updateCityTown = async (req: Request, res: Response) => {
 
         const district = await prisma.city.findUnique({
             where: { id },
-            select: { id: true, name: true, displayName: true, isActive: true }
+            select: { id: true, name: true, displayName: true, state: true, isActive: true, maintenanceMode: true }
         });
         if (!district) {
             return res.status(404).json({ message: "District not found" });
         }
 
-        // Validate parent district state: cannot enable a town while district master is disabled
-        if (isActive !== undefined && Boolean(isActive) && !district.isActive) {
-            return res.status(400).json({
-                message: "Cannot enable town while district master is disabled."
-            });
-        }
-
         const data: any = {};
         if (name?.trim()) data.name = name.trim();
         if (displayName !== undefined) data.displayName = displayName?.trim() || null;
-        if (isActive !== undefined) data.isActive = Boolean(isActive);
+        if (isActive !== undefined) {
+            data.isActive = Boolean(isActive);
+            if (Boolean(isActive) && !launchStatus) {
+                data.launchStatus = "LAUNCHED";
+            }
+        }
         if (launchStatus) data.launchStatus = launchStatus;
         if (info !== undefined) data.info = info?.trim() || null;
         if (displayOrder !== undefined) data.displayOrder = Number(displayOrder);
 
-        // Transactional bulk update: updating town isActive also synchronizes all child service areas belonging to this town
+        // Rule 2B & 2E.5: Disabling/enabling a town must NOT overwrite individual child locality toggles unless bulkApplyToChildren === true
         const updated = await prisma.$transaction(async (tx) => {
             const town = await tx.cityTown.update({
                 where: { id: townId },
                 data
             });
 
-            if (isActive !== undefined) {
+            if (isActive !== undefined && bulkApplyToChildren === true) {
                 const targetTownActive = Boolean(isActive);
                 await tx.serviceArea.updateMany({
                     where: { cityTownId: townId },
@@ -742,13 +928,27 @@ export const updateCityTown = async (req: Request, res: Response) => {
 
         await logAudit(req, "CITY_TOWN", townId, "UPDATE_CITY_TOWN", existing, updated);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "TOWN",
+            entityId: townId,
+            districtId: id,
+            stateName: district.state,
+            reason: reason || (isActive !== undefined ? `Town ${updated.name} ${Boolean(isActive) ? "enabled" : "disabled"}` : `Town ${updated.name} updated`),
+        });
 
         const townLabel = updated.displayName || updated.name;
+        const effectiveIsActive = Boolean(district.isActive && !district.maintenanceMode && updated.isActive);
         const actionMessage = isActive !== undefined
-            ? `${townLabel} town ${Boolean(isActive) ? "enabled" : "disabled"}.`
+            ? (Boolean(isActive) && !district.isActive
+                ? `${townLabel} town toggle saved as ON (currently unavailable because parent district ${district.displayName || district.name} is disabled).`
+                : `${townLabel} town ${Boolean(isActive) ? "enabled" : "disabled"} (individual locality toggles preserved).`)
             : "Town updated successfully";
 
-        return res.status(200).json({ message: actionMessage, town: updated });
+        return res.status(200).json({
+            message: actionMessage,
+            town: { ...updated, effectiveIsActive },
+            configurationVersion,
+        });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -765,8 +965,14 @@ export const deleteCityTown = async (req: Request, res: Response) => {
         await prisma.cityTown.delete({ where: { id: townId } });
         await logAudit(req, "CITY_TOWN", townId, "DELETE_CITY_TOWN", existing, null);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "TOWN",
+            entityId: townId,
+            districtId: id,
+            reason: `Town ${existing.name} deleted`,
+        });
 
-        return res.status(200).json({ message: "Town deleted successfully" });
+        return res.status(200).json({ message: "Town deleted successfully", configurationVersion });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -819,22 +1025,36 @@ export const createServiceArea = async (req: Request, res: Response) => {
                 ? postalCodes.split(",").map(p => p.trim()).filter(Boolean)
                 : [];
 
+        let normalizedBoundaries: any = null;
+        try {
+            normalizedBoundaries = normalizeCoverageBoundaries(boundaries);
+        } catch (bErr: any) {
+            return res.status(400).json({ message: bErr?.message || "Invalid coverage boundaries" });
+        }
+
+        const effectiveActive = isActive !== undefined ? Boolean(isActive) : false;
         const area = await prisma.serviceArea.create({
             data: {
                 districtId,
                 cityTownId: cityTownId || null,
                 name: normalizedName,
                 postalCodes: normalizedPostalCodes,
-                boundaries: boundaries || null,
-                isActive: isActive !== undefined ? Boolean(isActive) : false,
-                deliveryEligible: deliveryEligible !== undefined ? Boolean(deliveryEligible) : false,
+                boundaries: normalizedBoundaries,
+                isActive: effectiveActive,
+                deliveryEligible: deliveryEligible !== undefined ? Boolean(deliveryEligible) : effectiveActive,
             }
         });
 
         await logAudit(req, "SERVICE_AREA", area.id, "CREATE_SERVICE_AREA", null, area);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: normalizedBoundaries ? "COVERAGE" : "SERVICE_AREA",
+            entityId: area.id,
+            districtId,
+            reason: req.body?.reason || `Locality ${area.name} created`,
+        });
 
-        return res.status(201).json({ message: "Service area created successfully", serviceArea: area });
+        return res.status(201).json({ message: "Service area created successfully", serviceArea: area, configurationVersion });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -843,7 +1063,7 @@ export const createServiceArea = async (req: Request, res: Response) => {
 export const updateServiceArea = async (req: Request, res: Response) => {
     try {
         const { id, areaId } = req.params as { id: string; areaId: string };
-        const { name, cityTownId, postalCodes, boundaries, isActive, deliveryEligible } = req.body;
+        const { name, cityTownId, postalCodes, boundaries, isActive, deliveryEligible, reason } = req.body;
 
         const existing = await prisma.serviceArea.findUnique({ where: { id: areaId } });
         if (!existing || existing.districtId !== id) {
@@ -852,30 +1072,14 @@ export const updateServiceArea = async (req: Request, res: Response) => {
 
         const district = await prisma.city.findUnique({
             where: { id },
-            select: { id: true, name: true, displayName: true, isActive: true }
+            select: { id: true, name: true, displayName: true, state: true, isActive: true, maintenanceMode: true }
         });
         if (!district) {
             return res.status(404).json({ message: "District not found" });
         }
 
-        // Validate the master state on every individual activation request.
-        // Do not allow an individual area to become available while its district master is OFF.
-        if (isActive !== undefined && Boolean(isActive) && !district.isActive) {
-            return res.status(400).json({
-                message: "Cannot enable service area while district master is disabled."
-            });
-        }
-
-        // Validate parent town state: cannot enable service area while parent town is disabled
         const targetTownId = cityTownId !== undefined ? (cityTownId || null) : existing.cityTownId;
-        if (isActive !== undefined && Boolean(isActive) && targetTownId) {
-            const parentTown = await prisma.cityTown.findUnique({ where: { id: targetTownId } });
-            if (parentTown && !parentTown.isActive) {
-                return res.status(400).json({
-                    message: `Cannot enable service area while parent town ${parentTown.displayName || parentTown.name} is disabled.`
-                });
-            }
-        }
+        const parentTown = targetTownId ? await prisma.cityTown.findUnique({ where: { id: targetTownId } }) : null;
 
         const data: any = {};
         if (name?.trim()) data.name = name.trim();
@@ -887,8 +1091,19 @@ export const updateServiceArea = async (req: Request, res: Response) => {
                     ? postalCodes.split(",").map(p => p.trim()).filter(Boolean)
                     : [];
         }
-        if (boundaries !== undefined) data.boundaries = boundaries;
-        if (isActive !== undefined) data.isActive = Boolean(isActive);
+        if (boundaries !== undefined) {
+            try {
+                data.boundaries = normalizeCoverageBoundaries(boundaries);
+            } catch (bErr: any) {
+                return res.status(400).json({ message: bErr?.message || "Invalid coverage boundaries" });
+            }
+        }
+        if (isActive !== undefined) {
+            data.isActive = Boolean(isActive);
+            if (deliveryEligible === undefined) {
+                data.deliveryEligible = Boolean(isActive);
+            }
+        }
         if (deliveryEligible !== undefined) data.deliveryEligible = Boolean(deliveryEligible);
 
         const updated = await prisma.serviceArea.update({
@@ -896,15 +1111,38 @@ export const updateServiceArea = async (req: Request, res: Response) => {
             data
         });
 
-        await logAudit(req, "SERVICE_AREA", areaId, "UPDATE_SERVICE_AREA", existing, updated);
+        await logAudit(req, "SERVICE_AREA", areaId, boundaries !== undefined ? "UPDATE_COVERAGE_AREA" : "UPDATE_SERVICE_AREA", existing, updated);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: boundaries !== undefined ? "COVERAGE" : "SERVICE_AREA",
+            entityId: areaId,
+            districtId: id,
+            stateName: district.state,
+            reason: reason || (isActive !== undefined ? `Locality ${updated.name} ${Boolean(isActive) ? "enabled" : "disabled"}` : `Locality ${updated.name} updated`),
+        });
+
+        const parentTownActive = parentTown ? Boolean(parentTown.isActive) : true;
+        const effectiveIsActive = Boolean(district.isActive && !district.maintenanceMode && parentTownActive && updated.isActive);
 
         const areaLabel = updated.name;
-        const actionMessage = isActive !== undefined
-            ? `${areaLabel} service area ${Boolean(isActive) ? "enabled" : "disabled"}.`
-            : "Service area updated successfully";
+        let actionMessage = "Service area updated successfully";
+        if (isActive !== undefined) {
+            if (Boolean(isActive) && !district.isActive) {
+                actionMessage = `${areaLabel} toggle saved as ON (currently unavailable because parent district ${district.displayName || district.name} is disabled).`;
+            } else if (Boolean(isActive) && parentTown && !parentTown.isActive) {
+                actionMessage = `${areaLabel} toggle saved as ON (currently unavailable because parent town ${parentTown.displayName || parentTown.name} is disabled).`;
+            } else {
+                actionMessage = `${areaLabel} service area ${Boolean(isActive) ? "enabled" : "disabled"}.`;
+            }
+        } else if (boundaries !== undefined) {
+            actionMessage = `Geographic coverage boundary saved for ${areaLabel}.`;
+        }
 
-        return res.status(200).json({ message: actionMessage, serviceArea: updated });
+        return res.status(200).json({
+            message: actionMessage,
+            serviceArea: { ...updated, effectiveIsActive, parentTownIsActive: parentTownActive },
+            configurationVersion,
+        });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -921,8 +1159,14 @@ export const deleteServiceArea = async (req: Request, res: Response) => {
         await prisma.serviceArea.delete({ where: { id: areaId } });
         await logAudit(req, "SERVICE_AREA", areaId, "DELETE_SERVICE_AREA", existing, null);
         invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "SERVICE_AREA",
+            entityId: areaId,
+            districtId: id,
+            reason: `Locality ${existing.name} deleted`,
+        });
 
-        return res.status(200).json({ message: "Service area deleted successfully" });
+        return res.status(200).json({ message: "Service area deleted successfully", configurationVersion });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -957,18 +1201,52 @@ export const getDistrictRequests = async (req: Request, res: Response) => {
 export const getDistrictAuditLogs = async (req: Request, res: Response) => {
     try {
         const id = req.params.id as string;
-        const logs = await prisma.locationAuditLog.findMany({
-            where: {
-                OR: [
-                    { entityId: id },
-                    { entityType: "DISTRICT", entityId: id }
-                ]
-            },
-            orderBy: { createdAt: "desc" },
-            take: 100
+        const district = await prisma.city.findUnique({
+            where: { id },
+            select: {
+                id: true,
+                state: true,
+                cityTowns: { select: { id: true, name: true, displayName: true } },
+                serviceAreas: { select: { id: true, name: true } }
+            }
         });
 
-        return res.status(200).json({ logs });
+        const townIds = (district?.cityTowns || []).map((t: any) => t.id);
+        const areaIds = (district?.serviceAreas || []).map((a: any) => a.id);
+        let stateId: string | null = null;
+        if (district?.state) {
+            const stateRec = await prisma.state.findFirst({
+                where: { name: { equals: district.state, mode: "insensitive" } },
+                select: { id: true }
+            });
+            stateId = stateRec?.id || null;
+        }
+
+        const entityIds = [id, ...townIds, ...areaIds, ...(stateId ? [stateId] : [])];
+        const logs = await prisma.locationAuditLog.findMany({
+            where: {
+                entityId: { in: entityIds }
+            },
+            orderBy: { createdAt: "desc" },
+            take: 150
+        });
+
+        const townNameMap = new Map((district?.cityTowns || []).map((t: any) => [t.id, t.displayName || t.name]));
+        const areaNameMap = new Map((district?.serviceAreas || []).map((a: any) => [a.id, a.name]));
+
+        const enrichedLogs = logs.map((l: any) => ({
+            ...l,
+            entityLabel:
+                l.entityType === "CITY_TOWN"
+                    ? (townNameMap.get(l.entityId) || "Town")
+                    : l.entityType === "SERVICE_AREA"
+                        ? (areaNameMap.get(l.entityId) || "Locality")
+                        : l.entityType === "STATE"
+                            ? (district?.state || "State")
+                            : "District",
+        }));
+
+        return res.status(200).json({ logs: enrichedLogs });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }

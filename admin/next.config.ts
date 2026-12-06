@@ -44,6 +44,14 @@ const nextConfig: NextConfig = {
         destination: `${adminBackendUrl.replace(/\/$/, "")}/api/admin/:path*`,
       },
       {
+        source: "/api/locations/:path*",
+        destination: `${adminBackendUrl.replace(/\/$/, "")}/api/locations/:path*`,
+      },
+      {
+        source: "/api/serviceability/:path*",
+        destination: `${adminBackendUrl.replace(/\/$/, "")}/api/serviceability/:path*`,
+      },
+      {
         source: "/api/storage/:path*",
         destination: `${storageBackendUrl.replace(/\/$/, "")}/api/storage/:path*`,
       },
