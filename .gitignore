@@ -28,7 +28,7 @@ node_modules/
 /playwright/.auth/
 playwright.config.ts
 playwright-report
-tests
+/tests/
 
 # ==============================================================================
 # Scratch Files
