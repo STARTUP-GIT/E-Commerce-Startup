@@ -9,11 +9,31 @@ interface UseShopListProps {
 }
 
 export function useShopList({ searchQuery, coords, radius }: UseShopListProps = {}) {
-  const { selectedState, selectedDistrict } = useLocationStore();
+  const {
+    selectedState,
+    selectedDistrict,
+    selectedLocality,
+    selectedLatitude,
+    selectedLongitude,
+    configurationVersion,
+  } = useLocationStore();
   const isSearch = !!searchQuery?.trim();
   const isNearby = !!coords?.lat && !!coords?.lng;
 
-  const queryKey = ['shops', { searchQuery, coords, radius, selectedState, selectedDistrict }];
+  const queryKey = [
+    'shops',
+    {
+      searchQuery,
+      coords,
+      radius,
+      selectedState,
+      selectedDistrict,
+      selectedLocality,
+      selectedLatitude,
+      selectedLongitude,
+      configurationVersion,
+    },
+  ];
 
   const query = useQuery({
     queryKey,

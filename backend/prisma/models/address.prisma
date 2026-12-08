@@ -24,6 +24,8 @@ model CustomerAddress {
   street                String?         @db.VarChar(200)
   cross                 String?         @db.VarChar(200)
   area                  String?         @db.VarChar(200)
+  locality              String?         @db.VarChar(200)
+  serviceAreaId         String?
   landmark              String?         @db.VarChar(200)
   locationSource        String?         @db.VarChar(50)
   accuracyMeters        Float?

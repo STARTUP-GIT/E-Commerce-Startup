@@ -14,10 +14,14 @@ export default function Home() {
     isServiceable,
     availabilityStatus,
     selectedDistrict,
+    selectedLocality,
     selectedPostalCode,
+    selectedLatitude,
     detectedCoordinates,
     isCheckingServiceability,
     isDetectingLocation,
+    isLocationHydrated,
+    setAddressSelectorOpen,
     initLocationFromStorage,
   } = useLocationStore();
 
@@ -29,17 +33,43 @@ export default function Home() {
     return <Loading />;
   }
 
-  const hasResolvedLocation = Boolean(selectedDistrict || selectedPostalCode || detectedCoordinates);
+  const hasResolvedLocation = Boolean(
+    selectedDistrict || selectedLocality || selectedPostalCode || detectedCoordinates || selectedLatitude !== undefined
+  );
   const showComingSoon =
     hasResolvedLocation &&
     !isServiceable &&
     !isCheckingServiceability &&
     !isDetectingLocation &&
-    availabilityStatus === 'COMING_SOON';
+    (availabilityStatus === 'COMING_SOON' || availabilityStatus === 'DISABLED' || availabilityStatus === 'UNCONFIGURED');
+
+  const needsLocationVerification =
+    isLocationHydrated &&
+    !isCheckingServiceability &&
+    !isDetectingLocation &&
+    (availabilityStatus === 'LOCATION_REQUIRED' || availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED');
 
   return (
     <main className="bg-zinc-950/20 min-h-[calc(100dvh-64px)] flex flex-col justify-between animate-fade-in">
       <div className="flex-1">
+        {needsLocationVerification && (
+          <div className="bg-amber-500/10 border-b border-amber-500/20 px-4 py-2.5 text-center">
+            <p className="text-xs sm:text-sm text-amber-200 inline-flex items-center gap-3 flex-wrap justify-center">
+              <span>
+                {availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED'
+                  ? 'We could not pinpoint your exact delivery area. Please select or verify your location.'
+                  : 'Select your delivery location to see accurate store availability in your neighborhood.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setAddressSelectorOpen(true)}
+                className="px-3 py-1 rounded-full bg-amber-400 text-zinc-950 text-xs font-semibold hover:bg-amber-300 transition-colors cursor-pointer"
+              >
+                Select Location
+              </button>
+            </p>
+          </div>
+        )}
         {showComingSoon ? <ComingSoonScreen /> : <HomePage />}
       </div>
       <Footer />

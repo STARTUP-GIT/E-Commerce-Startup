@@ -457,33 +457,33 @@ async function runTests() {
     assert.strictEqual(res.serviceArea, "Vijayanagar");
   });
 
-  await test("4. Disabled District -> COMING_SOON regardless of active towns/localities", async () => {
+  await test("4. Disabled District -> DISABLED regardless of active towns/localities", async () => {
     store.cities[0].isActive = false;
     const req = { method: "GET", query: { district: "Mysuru", serviceArea: "Vijayanagar" } };
     const res = makeMockRes();
     await checkCanonicalServiceability(req, res);
     assert.strictEqual(res.out.body.serviceable, false);
-    assert.strictEqual(res.out.body.status, "COMING_SOON");
+    assert.strictEqual(res.out.body.status, "DISABLED");
     assert.strictEqual(res.out.body.detailStatus, "DISTRICT_DISABLED");
     store.cities[0].isActive = true;
   });
 
-  await test("5. Enabled District -> Disabled Town (Hunsur) -> Individually Enabled Locality -> COMING_SOON (DISABLED_BY_CITY)", async () => {
+  await test("5. Enabled District -> Disabled Town (Hunsur) -> Individually Enabled Locality -> DISABLED (DISABLED_BY_CITY)", async () => {
     const req = { method: "GET", query: { district: "Mysuru", postalCode: "571105" } };
     const res = makeMockRes();
     await checkCanonicalServiceability(req, res);
     assert.strictEqual(res.out.body.serviceable, false);
-    assert.strictEqual(res.out.body.status, "COMING_SOON");
+    assert.strictEqual(res.out.body.status, "DISABLED");
     assert.strictEqual(res.out.body.detailStatus, "TOWN_DISABLED");
     assert.strictEqual(res.out.body.inheritedStatus, "DISABLED_BY_CITY");
   });
 
-  await test("6. Enabled District -> Enabled Town -> Disabled Locality (Hebbal Industrial) -> COMING_SOON (SERVICE_AREA_DISABLED)", async () => {
+  await test("6. Enabled District -> Enabled Town -> Disabled Locality (Hebbal Industrial) -> DISABLED (SERVICE_AREA_DISABLED)", async () => {
     const req = { method: "GET", query: { district: "Mysuru", locality: "Hebbal Industrial" } };
     const res = makeMockRes();
     await checkCanonicalServiceability(req, res);
     assert.strictEqual(res.out.body.serviceable, false);
-    assert.strictEqual(res.out.body.status, "COMING_SOON");
+    assert.strictEqual(res.out.body.status, "DISABLED");
     assert.strictEqual(res.out.body.detailStatus, "SERVICE_AREA_DISABLED");
   });
 
@@ -528,7 +528,8 @@ async function runTests() {
     // Point inside Hebbal Industrial polygon (12.37, 76.605) sharing same PIN 570017!
     const insideDisabled = await ServiceabilityService.checkServiceability({ lat: 12.370, lng: 76.605, postalCode: "570017" });
     assert.strictEqual(insideDisabled.isServiceable, false);
-    assert.strictEqual(insideDisabled.status, "SERVICE_AREA_DISABLED");
+    assert.strictEqual(insideDisabled.status, "DISABLED");
+    assert.strictEqual(insideDisabled.detailStatus, "SERVICE_AREA_DISABLED");
     assert.strictEqual(insideDisabled.matchedServiceArea.name, "Hebbal Industrial");
   });
 
@@ -570,9 +571,9 @@ async function runTests() {
     assert.strictEqual(res.out.body.status, "LOCATION_VERIFICATION_REQUIRED");
   });
 
-  await test("14. Empty inputs -> LOCATION_REQUIRED on /api/serviceability/check and UNKNOWN/NOT_CONFIGURED on legacy SSOT", async () => {
+  await test("14. Empty inputs -> LOCATION_REQUIRED on /api/serviceability/check and SSOT", async () => {
     const legacy = await ServiceabilityService.checkServiceability({});
-    assert.strictEqual(legacy.status, "UNKNOWN");
+    assert.strictEqual(legacy.status, "LOCATION_REQUIRED");
     assert.strictEqual(legacy.availabilityStatus, "LOCATION_REQUIRED");
 
     const req = { method: "GET", query: {} };
@@ -582,13 +583,13 @@ async function runTests() {
     assert.strictEqual(res.out.body.serviceable, false);
   });
 
-  await test("15. Disabled Parent State disables all Districts/Towns/Localities -> COMING_SOON (DISABLED_BY_STATE)", async () => {
+  await test("15. Disabled Parent State disables all Districts/Towns/Localities -> DISABLED (DISABLED_BY_STATE)", async () => {
     await updateState({ params: { id: "state-ka" }, body: { isActive: false }, adminId: "adm-1" }, makeMockRes());
     const req = { method: "GET", query: { state: "Karnataka", district: "Mysuru", serviceArea: "Vijayanagar" } };
     const res = makeMockRes();
     await checkCanonicalServiceability(req, res);
     assert.strictEqual(res.out.body.serviceable, false);
-    assert.strictEqual(res.out.body.status, "COMING_SOON");
+    assert.strictEqual(res.out.body.status, "DISABLED");
     assert.strictEqual(res.out.body.reason, "DISABLED_BY_STATE");
     await updateState({ params: { id: "state-ka" }, body: { isActive: true }, adminId: "adm-1" }, makeMockRes());
   });

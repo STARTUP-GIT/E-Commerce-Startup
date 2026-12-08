@@ -11,9 +11,10 @@ import { Button } from '@/shared/components/Button';
 import { Input } from '@/shared/components/Input';
 import { Skeleton } from '@/shared/components/Skeleton';
 import { useUIStore } from '@/lib/store/uiStore';
-import { MapPin, Plus, Trash2, Filter, AlertCircle, Sliders, Search } from 'lucide-react';
+import { MapPin, Plus, Trash2, Filter, AlertCircle, Sliders, Search, Compass, List } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { DistrictDetailModal } from './DistrictDetailModal';
+import { CoverageDiagnosticsTool } from './CoverageDiagnosticsTool';
 
 function CitiesForm() {
   const queryClient = useQueryClient();
@@ -23,6 +24,10 @@ function CitiesForm() {
   const [showForm, setShowForm] = useState(false);
   const [selectedDistrictId, setSelectedDistrictId] = useState<string | null>(null);
   const [districtSearch, setDistrictSearch] = useState('');
+  const [viewMode, setViewMode] = useState<'districts' | 'directory' | 'diagnostics'>('districts');
+  const [dirSearch, setDirSearch] = useState('');
+  const [dirStatus, setDirStatus] = useState<string>('');
+  const [dirPostal, setDirPostal] = useState('');
 
   // Read stateName from dynamic path /[stateName]/districts
   const pathStateNameRaw = (params.stateName as string) || 'karnataka';
@@ -40,6 +45,18 @@ function CitiesForm() {
     queryKey: ['states'],
     queryFn: stateApi.getStates,
     staleTime: 5 * 60 * 1000,
+  });
+
+  const { data: directoryData, isLoading: isDirectoryLoading } = useQuery({
+    queryKey: ['service-area-directory', pathStateName, dirStatus, dirPostal, dirSearch],
+    queryFn: () =>
+      cityApi.getServiceAreaDirectory({
+        state: pathStateName,
+        status: dirStatus || undefined,
+        postalCode: dirPostal.trim() || undefined,
+        search: dirSearch.trim() || undefined,
+      }),
+    enabled: viewMode === 'directory',
   });
 
   const cities = citiesData?.cities ?? citiesData?.data ?? citiesData ?? [];
@@ -159,6 +176,117 @@ function CitiesForm() {
           </Button>
         </div>
       </div>
+
+      {/* View Mode Switcher: Districts | Service Area Directory | Coverage Diagnostics */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
+        <button
+          type="button"
+          onClick={() => setViewMode('districts')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+            viewMode === 'districts' ? 'bg-purple-500/20 text-purple-200 border border-purple-500/30' : 'text-white/50 hover:text-white bg-white/[0.02] border border-white/5'
+          }`}
+        >
+          <MapPin className="h-3.5 w-3.5" /> Districts ({stateCities.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('directory')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+            viewMode === 'directory' ? 'bg-purple-500/20 text-purple-200 border border-purple-500/30' : 'text-white/50 hover:text-white bg-white/[0.02] border border-white/5'
+          }`}
+        >
+          <List className="h-3.5 w-3.5" /> Service Area Directory
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('diagnostics')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+            viewMode === 'diagnostics' ? 'bg-purple-500/20 text-purple-200 border border-purple-500/30' : 'text-white/50 hover:text-white bg-white/[0.02] border border-white/5'
+          }`}
+        >
+          <Compass className="h-3.5 w-3.5" /> Coverage Diagnostics
+        </button>
+      </div>
+
+      {viewMode === 'diagnostics' ? (
+        <CoverageDiagnosticsTool defaultState={pathStateName} />
+      ) : viewMode === 'directory' ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <Input
+              value={dirSearch}
+              onChange={(e) => setDirSearch(e.target.value)}
+              placeholder="Search district, town, locality, area..."
+              className="text-xs"
+            />
+            <Input
+              value={dirPostal}
+              onChange={(e) => setDirPostal(e.target.value)}
+              placeholder="Filter by PIN code (e.g. 570023)"
+              className="text-xs"
+            />
+            <select
+              value={dirStatus}
+              onChange={(e) => setDirStatus(e.target.value)}
+              className="bg-[#14141f] border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none"
+            >
+              <option value="">All Statuses (Enabled, Disabled, Unconfigured)</option>
+              <option value="ENABLED">Enabled</option>
+              <option value="DISABLED">Disabled</option>
+              <option value="UNCONFIGURED">Unconfigured Locations</option>
+            </select>
+          </div>
+          {isDirectoryLoading ? (
+            <Skeleton className="h-40" />
+          ) : (directoryData?.items || []).length === 0 ? (
+            <div className="text-center py-12 border border-dashed border-white/10 rounded-2xl text-xs text-white/40">
+              No matching service areas or unconfigured requests found in {pathStateName}.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {(directoryData?.items || []).map((item: any) => (
+                <Card key={`${item.type}-${item.id}`} className="border border-white/10 bg-white/[0.01]">
+                  <CardContent className="p-4 flex items-center justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-white truncate">{item.name}</span>
+                        <Badge
+                          variant={item.status === 'ENABLED' ? 'success' : item.status === 'UNCONFIGURED' ? 'destructive' : 'secondary'}
+                          className="text-[9px]"
+                        >
+                          {item.status}
+                        </Badge>
+                      </div>
+                      <p className="text-[11px] text-white/60">
+                        {[item.localityName, item.townName, item.districtName, item.state].filter(Boolean).join(' • ')}
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {(item.postalCodes || []).map((pin: string) => (
+                          <span key={pin} className="px-1.5 py-0.5 rounded bg-white/5 font-mono text-[9px] text-white/70">
+                            {pin}
+                          </span>
+                        ))}
+                        {item.geometryType && item.geometryType !== 'NONE' && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 text-[9px]">
+                            {item.geometryType}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {item.districtId && (
+                      <Button size="sm" variant="outline" className="text-[10px] shrink-0" onClick={() => setSelectedDistrictId(item.districtId)}>
+                        Inspect
+                      </Button>
+                    )}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {viewMode === 'districts' && (<>
 
       {/* Warning banner if State is disabled */}
       {!isStateEnabled && (
@@ -352,6 +480,7 @@ function CitiesForm() {
           />
         </div>
       )}
+      </>)}
     </div>
   );
 }

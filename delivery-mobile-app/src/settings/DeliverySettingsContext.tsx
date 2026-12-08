@@ -19,10 +19,13 @@ export interface MobileResolvedLocation {
   townId?: string;
   serviceArea?: string;
   serviceAreaId?: string;
+  locality?: string;
   postalCode?: string;
   formattedAddress?: string;
+  placeId?: string;
   latitude?: number;
   longitude?: number;
+  configurationVersion?: number;
   isEligible?: boolean;
   status?: string;
   message?: string;
@@ -173,30 +176,36 @@ export function DeliverySettingsProvider({ children }: React.PropsWithChildren) 
       const saved = await AsyncStorage.getItem(LOCATION_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as MobileResolvedLocation;
-        if (parsed?.district || parsed?.districtId || parsed?.postalCode || parsed?.latitude !== undefined) {
+        if (parsed?.district || parsed?.districtId || parsed?.locality || parsed?.postalCode || parsed?.latitude !== undefined) {
           const checkRes = await apiClient.post("/api/delivery/serviceability/check", {
             state: parsed.state,
             district: parsed.district,
-            districtId: parsed.districtId,
+            districtId: parsed.latitude === undefined ? parsed.districtId : undefined,
             town: parsed.town,
-            townId: parsed.townId,
+            townId: parsed.latitude === undefined ? parsed.townId : undefined,
             serviceArea: parsed.serviceArea,
-            serviceAreaId: parsed.serviceAreaId,
+            serviceAreaId: parsed.latitude === undefined ? parsed.serviceAreaId : undefined,
+            locality: parsed.locality,
             postalCode: parsed.postalCode,
             latitude: parsed.latitude,
             longitude: parsed.longitude,
+            placeId: parsed.placeId,
+            formattedAddress: parsed.formattedAddress,
+            source: "DELIVERY_MOBILE",
           });
           if (checkRes?.data) {
             const refreshed: MobileResolvedLocation = {
               ...parsed,
               state: checkRes.data.resolvedLocation?.state || parsed.state,
               district: checkRes.data.resolvedLocation?.district || parsed.district,
-              districtId: checkRes.data.resolvedLocation?.districtId || parsed.districtId,
+              districtId: checkRes.data.resolvedLocation?.districtId ?? null,
               town: checkRes.data.resolvedLocation?.town || parsed.town,
-              townId: checkRes.data.resolvedLocation?.townId || parsed.townId,
+              townId: checkRes.data.resolvedLocation?.townId ?? null,
               serviceArea: checkRes.data.resolvedLocation?.serviceArea || parsed.serviceArea,
-              serviceAreaId: checkRes.data.resolvedLocation?.serviceAreaId || parsed.serviceAreaId,
+              serviceAreaId: checkRes.data.resolvedLocation?.serviceAreaId ?? null,
+              locality: checkRes.data.locality || checkRes.data.resolvedLocation?.locality || parsed.locality,
               postalCode: checkRes.data.resolvedLocation?.postalCode || parsed.postalCode,
+              configurationVersion: checkRes.data.configurationVersion ?? parsed.configurationVersion,
               isEligible: Boolean(checkRes.data.isDeliveryEligible),
               status: checkRes.data.status,
               message: checkRes.data.message,
@@ -223,7 +232,7 @@ export function DeliverySettingsProvider({ children }: React.PropsWithChildren) 
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       const lat = pos.coords.latitude;
       const lng = pos.coords.longitude;
-      const { data } = await apiClient.get(`/api/delivery/serviceability/resolve-gps?lat=${lat}&lng=${lng}`);
+      const { data } = await apiClient.get(`/api/delivery/serviceability/resolve-gps?lat=${lat}&lng=${lng}&source=DELIVERY_MOBILE`);
       if (data) {
         const resolved: MobileResolvedLocation = {
           state: data.resolvedLocation?.state,
@@ -233,10 +242,12 @@ export function DeliverySettingsProvider({ children }: React.PropsWithChildren) 
           townId: data.resolvedLocation?.townId,
           serviceArea: data.resolvedLocation?.serviceArea,
           serviceAreaId: data.resolvedLocation?.serviceAreaId,
+          locality: data.locality || data.resolvedLocation?.locality,
           postalCode: data.resolvedLocation?.postalCode,
           formattedAddress: data.resolvedLocation?.formattedAddress,
           latitude: lat,
           longitude: lng,
+          configurationVersion: data.configurationVersion,
           isEligible: data.isDeliveryEligible,
           status: data.status,
           message: data.message,

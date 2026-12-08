@@ -103,8 +103,60 @@ export const cityApi = {
     const response = await axiosInstance.patch(`/api/admin/location-requests/${id}`, payload);
     return response.data;
   },
+  createServiceAreaFromRequest: async (id: string, payload: any) => {
+    const response = await axiosInstance.post(`/api/admin/location-requests/${id}/create-service-area`, payload);
+    return response.data;
+  },
+  assignRequestToArea: async (id: string, payload: { serviceAreaId: string; addPostalCode?: boolean; addLocalityAlias?: boolean; boundaries?: any }) => {
+    const response = await axiosInstance.post(`/api/admin/location-requests/${id}/assign-area`, payload);
+    return response.data;
+  },
+  dismissDuplicateRequests: async (id: string) => {
+    const response = await axiosInstance.post(`/api/admin/location-requests/${id}/dismiss-duplicates`);
+    return response.data;
+  },
   getLocationRequestsSummary: async () => {
     const response = await axiosInstance.get('/api/admin/location-requests/summary');
+    return response.data;
+  },
+
+  // Localities (District -> Town -> Locality -> ServiceArea)
+  listLocalities: async (districtId: string) => {
+    const response = await axiosInstance.get(`/api/admin/cities/${districtId}/localities`);
+    return response.data;
+  },
+  createLocality: async (districtId: string, payload: any) => {
+    const response = await axiosInstance.post(`/api/admin/cities/${districtId}/localities`, payload);
+    return response.data;
+  },
+  updateLocality: async (districtId: string, localityId: string, payload: any) => {
+    const response = await axiosInstance.put(`/api/admin/cities/${districtId}/localities/${localityId}`, payload);
+    return response.data;
+  },
+  deleteLocality: async (districtId: string, localityId: string) => {
+    const response = await axiosInstance.delete(`/api/admin/cities/${districtId}/localities/${localityId}`);
+    return response.data;
+  },
+
+  // Service Area Directory & Coverage Diagnostics
+  getServiceAreaDirectory: async (params?: { state?: string; districtId?: string; townId?: string; localityId?: string; postalCode?: string; status?: string; search?: string }) => {
+    const response = await axiosInstance.get('/api/admin/cities/service-areas/directory', { params });
+    return response.data;
+  },
+  diagnoseCoverage: async (params: {
+    state?: string;
+    district?: string;
+    city?: string;
+    town?: string;
+    locality?: string;
+    postalCode?: string;
+    address?: string;
+    placeId?: string;
+    lat?: number;
+    lng?: number;
+    userRole?: string;
+  }) => {
+    const response = await axiosInstance.post('/api/admin/cities/diagnostics', params);
     return response.data;
   },
 

@@ -1,5 +1,23 @@
 import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
+import { normalizeDistrictName } from "../../../services/location/serviceability.service.js";
+
+function buildPickupLocationFilter(district?: string, state?: string): Record<string, any> | undefined {
+    const filter: Record<string, any> = {};
+    if (district?.trim()) {
+        const raw = district.trim();
+        const canonical = normalizeDistrictName(raw);
+        const terms = canonical && canonical.toLowerCase() !== raw.toLowerCase() ? [raw, canonical] : [raw];
+        filter.OR = terms.flatMap((t) => [
+            { district: { equals: t, mode: "insensitive" } },
+            { city: { equals: t, mode: "insensitive" } },
+        ]);
+    }
+    if (state?.trim()) {
+        filter.state = { equals: state.trim(), mode: "insensitive" };
+    }
+    return Object.keys(filter).length > 0 ? filter : undefined;
+}
 
 const SORTABLE_PRODUCT_FIELDS = new Set(["createdAt", "updatedAt", "price", "name", "stockQuantity"]);
 const MAX_PAGE_SIZE = 100;
@@ -69,28 +87,12 @@ export const getNearbyShops = async (req: Request, res: Response) => {
         const lngMin = lng1 - dLng;
         const lngMax = lng1 + dLng;
 
-        if (district) {
-            whereClause.defaultPickupAddress = {
-                city: { equals: district.trim(), mode: "insensitive" }
-            };
-        }
-
-        if (state) {
-            if (!whereClause.defaultPickupAddress) {
-                whereClause.defaultPickupAddress = {};
-            }
-            whereClause.defaultPickupAddress.state = { equals: state.trim(), mode: "insensitive" };
-        }
-
-        if (district || state) {
-            whereClause.defaultPickupAddress.latitude = { gte: latMin, lte: latMax };
-            whereClause.defaultPickupAddress.longitude = { gte: lngMin, lte: lngMax };
-        } else {
-            whereClause.defaultPickupAddress = {
-                latitude: { gte: latMin, lte: latMax },
-                longitude: { gte: lngMin, lte: lngMax }
-            };
-        }
+        const locFilter = buildPickupLocationFilter(district, state);
+        whereClause.defaultPickupAddress = {
+            ...(locFilter || {}),
+            latitude: { gte: latMin, lte: latMax },
+            longitude: { gte: lngMin, lte: lngMax },
+        };
 
         const shops = await prisma.shop.findMany({
             where: whereClause,
@@ -146,17 +148,9 @@ export const searchShops = async (req: Request, res: Response) => {
             ]
         };
 
-        if (district) {
-            whereClause.defaultPickupAddress = {
-                city: { equals: district.trim(), mode: "insensitive" }
-            };
-        }
-
-        if (state) {
-            if (!whereClause.defaultPickupAddress) {
-                whereClause.defaultPickupAddress = {};
-            }
-            whereClause.defaultPickupAddress.state = { equals: state.trim(), mode: "insensitive" };
+        const searchLocFilter = buildPickupLocationFilter(district, state);
+        if (searchLocFilter) {
+            whereClause.defaultPickupAddress = searchLocFilter;
         }
 
         const shops = await prisma.shop.findMany({
@@ -399,17 +393,9 @@ export const getFeaturedShops = async (req: Request, res: Response) => {
             }
         };
 
-        if (district) {
-            whereClause.defaultPickupAddress = {
-                city: { equals: district.trim(), mode: "insensitive" }
-            };
-        }
-
-        if (state) {
-            if (!whereClause.defaultPickupAddress) {
-                whereClause.defaultPickupAddress = {};
-            }
-            whereClause.defaultPickupAddress.state = { equals: state.trim(), mode: "insensitive" };
+        const searchLocFilter = buildPickupLocationFilter(district, state);
+        if (searchLocFilter) {
+            whereClause.defaultPickupAddress = searchLocFilter;
         }
 
         const shops = await prisma.shop.findMany({

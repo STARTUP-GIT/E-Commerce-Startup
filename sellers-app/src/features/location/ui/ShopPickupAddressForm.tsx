@@ -143,6 +143,9 @@ export function ShopPickupAddressForm({
   const [streetMissingWarning, setStreetMissingWarning] = useState(false);
   const [pinCodeError, setPinCodeError] = useState<string | null>(null);
   const [candidateAreas, setCandidateAreas] = useState<string[]>([]);
+  const [shopServiceability, setShopServiceability] = useState<any | null>(null);
+  const [submittingRequest, setSubmittingRequest] = useState(false);
+  const [requestSubmitted, setRequestSubmitted] = useState(false);
   const [isConfirmed, setIsConfirmed] = useState(Boolean(initialAddress?.latitude && initialAddress?.longitude));
   const [pendingPinAddress, setPendingPinAddress] = useState<{
     doorNo?: string;
@@ -485,7 +488,7 @@ export function ShopPickupAddressForm({
       const res = await fetch('/api/locations/resolve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ latitude: lat, longitude: lng, userRole: 'SELLER' }),
+        body: JSON.stringify({ latitude: lat, longitude: lng, role: 'SELLER', userRole: 'SELLER', source: 'SELLER_WEB' }),
       });
 
       if (!res.ok) {
@@ -497,7 +500,12 @@ export function ShopPickupAddressForm({
       const data = await res.json();
       if (reqId !== activeGeocodeReqId.current) return;
 
-      const loc = data?.resolvedLocation;
+      if (data?.serviceability) {
+        setShopServiceability(data.serviceability);
+        setRequestSubmitted(false);
+      }
+
+      const loc = data?.resolvedLocation || data?.place;
       const geocodeStatus = data?.geocodeStatus || loc?.geocodeStatus;
       const geocodeError = data?.geocodeError || loc?.geocodeError;
 
@@ -1357,6 +1365,69 @@ export function ShopPickupAddressForm({
             />
           </div>
         </div>
+
+        {/* Geographic Serviceability Result */}
+        {shopServiceability && (
+          <div
+            className={`rounded-xl border p-3 space-y-1.5 ${
+              shopServiceability.serviceable
+                ? 'border-emerald-500/30 bg-emerald-500/10'
+                : 'border-amber-500/30 bg-amber-500/10'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span
+                className={`text-xs font-bold ${
+                  shopServiceability.serviceable ? 'text-emerald-300' : 'text-amber-300'
+                }`}
+              >
+                {shopServiceability.serviceable
+                  ? `Serviceable Area: ${shopServiceability.matchedServiceArea?.name || shopServiceability.locality || shopServiceability.district}`
+                  : `Coverage Status: ${shopServiceability.status}`}
+              </span>
+              {!shopServiceability.serviceable && shopServiceability.status === 'UNCONFIGURED' && (
+                <Button
+                  type="button"
+                  disabled={submittingRequest || requestSubmitted}
+                  onClick={async () => {
+                    setSubmittingRequest(true);
+                    try {
+                      await fetch('/api/locations/request', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          state: selectedState,
+                          district: selectedDistrict || city,
+                          city,
+                          locality: area || sublocality,
+                          postalCode,
+                          latitude,
+                          longitude,
+                          formattedAddress: formattedAddressOverride || undefined,
+                          placeId: placeId || undefined,
+                          requestType: 'SELLER',
+                          source: 'SELLER_WEB',
+                        }),
+                      });
+                      setRequestSubmitted(true);
+                      showToast('Location request submitted to Admin for coverage review.', 'success');
+                    } catch {
+                      showToast('Failed to submit location request.', 'error');
+                    } finally {
+                      setSubmittingRequest(false);
+                    }
+                  }}
+                  className="h-7 px-2.5 text-[11px] bg-amber-500 hover:bg-amber-400 text-black font-semibold"
+                >
+                  {requestSubmitted ? 'Submitted to Admin' : submittingRequest ? 'Submitting...' : 'Submit Location to Admin'}
+                </Button>
+              )}
+            </div>
+            {shopServiceability.reason && (
+              <p className="text-[11px] text-white/75">{shopServiceability.reason}</p>
+            )}
+          </div>
+        )}
 
         {/* Live Formatted Address Preview & Coordinates Confirmation */}
         <div className="rounded-xl border border-white/10 bg-zinc-900/80 p-3 space-y-1.5">

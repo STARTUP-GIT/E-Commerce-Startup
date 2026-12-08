@@ -14,6 +14,7 @@ export const resolveLocation = async (req: Request, res: Response) => {
             longitude,
             districtId,
             townId,
+            localityId,
             serviceAreaId,
             stateId,
             state,
@@ -21,12 +22,19 @@ export const resolveLocation = async (req: Request, res: Response) => {
             city,
             town,
             serviceArea,
+            locality,
+            road,
+            street,
+            address,
+            placeId,
             postalCode: inputPostalCode,
             userRole,
-            role
+            role,
+            source,
+            recordUnknown
         } = req.body ?? {};
 
-        const effectiveRole = (userRole || role || "CUSTOMER").toUpperCase() as "CUSTOMER" | "SELLER" | "GUEST";
+        const effectiveRole = (userRole || role || "CUSTOMER").toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
 
         let resolvedState = state?.trim();
         let resolvedDistrict = district?.trim();
@@ -101,18 +109,24 @@ export const resolveLocation = async (req: Request, res: Response) => {
         const serviceability = await ServiceabilityService.checkServiceability({
             districtId,
             townId,
+            localityId,
             serviceAreaId,
             stateId,
             state: resolvedState,
             district: resolvedDistrict,
             city: resolvedCity,
             town: resolvedTown,
-            serviceArea: resolvedServiceArea,
-            locality: resolvedArea || resolvedSublocality || resolvedLocality,
+            serviceArea: resolvedServiceArea || locality,
+            locality: resolvedArea || resolvedSublocality || resolvedLocality || locality || resolvedServiceArea,
+            road: resolvedStreet || resolvedNearestRoadName || road || street,
+            address: formattedAddress || address,
+            placeId: resolvedPlaceId || placeId,
             postalCode,
             latitude: latitude !== undefined ? Number(latitude) : undefined,
             longitude: longitude !== undefined ? Number(longitude) : undefined,
-            userRole: effectiveRole
+            userRole: effectiveRole,
+            source: typeof source === "string" ? source : undefined,
+            recordUnknown: recordUnknown !== false,
         });
 
         const hasResolvedLocation = Boolean(
@@ -231,12 +245,19 @@ export const getPlaceDetails = async (req: Request, res: Response) => {
             state: place.state,
             district: place.district || place.city,
             city: place.city,
+            serviceArea: place.area || place.locality,
+            locality: place.area || place.sublocality || place.locality,
+            road: place.street,
+            address: place.formattedAddress,
+            placeId: place.placeId,
             postalCode: place.postalCode,
             latitude: place.latitude,
             longitude: place.longitude,
-            userRole: (userRole === "SELLER" ? "SELLER" : userRole === "GUEST" ? "GUEST" : "CUSTOMER"),
+            userRole: (userRole === "SELLER" ? "SELLER" : userRole === "DELIVERY" ? "DELIVERY" : userRole === "ADMIN" ? "ADMIN" : userRole === "GUEST" ? "GUEST" : "CUSTOMER"),
+            recordUnknown: userRole !== "ADMIN",
         });
 
+        res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json({
             place,
             serviceability,
@@ -253,10 +274,11 @@ export const getPlaceDetails = async (req: Request, res: Response) => {
  */
 export const checkServiceability = async (req: Request, res: Response) => {
     try {
-        const source = req.method === "GET" ? req.query : req.body ?? {};
+        const sourceObj = req.method === "GET" ? req.query : req.body ?? {};
         const {
             districtId,
             townId,
+            localityId,
             serviceAreaId,
             stateId,
             state,
@@ -266,24 +288,31 @@ export const checkServiceability = async (req: Request, res: Response) => {
             serviceArea,
             locality,
             area,
+            road,
+            street,
             postalCode,
             pincode,
             address,
+            placeId,
             latitude,
             longitude,
             lat,
             lng,
             userRole,
-            role
-        } = source;
+            role,
+            source,
+            recordUnknown
+        } = sourceObj;
 
-        const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST";
+        const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
         const effectiveLat = latitude !== undefined ? Number(latitude) : (lat !== undefined ? Number(lat) : undefined);
         const effectiveLng = longitude !== undefined ? Number(longitude) : (lng !== undefined ? Number(lng) : undefined);
+        const shouldRecordUnknown = recordUnknown === "false" || recordUnknown === false ? false : true;
 
         const result = await ServiceabilityService.checkServiceability({
             districtId: districtId ? String(districtId).trim() : undefined,
             townId: townId ? String(townId).trim() : undefined,
+            localityId: localityId ? String(localityId).trim() : undefined,
             serviceAreaId: serviceAreaId ? String(serviceAreaId).trim() : undefined,
             stateId: stateId ? String(stateId).trim() : undefined,
             state: state ? String(state).trim() : undefined,
@@ -293,11 +322,15 @@ export const checkServiceability = async (req: Request, res: Response) => {
             serviceArea: serviceArea ? String(serviceArea).trim() : undefined,
             locality: locality ? String(locality).trim() : undefined,
             area: area ? String(area).trim() : undefined,
+            road: (road || street) ? String(road || street).trim() : undefined,
             postalCode: (postalCode || pincode) ? String(postalCode || pincode).trim() : undefined,
             address: address ? String(address).trim() : undefined,
+            placeId: placeId ? String(placeId).trim() : undefined,
             latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
             longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
-            userRole: effectiveRole
+            userRole: effectiveRole,
+            source: source ? String(source).trim() : undefined,
+            recordUnknown: shouldRecordUnknown
         });
 
         res.setHeader("Cache-Control", "no-store, max-age=0");
@@ -314,10 +347,11 @@ export const checkServiceability = async (req: Request, res: Response) => {
  */
 export const checkCanonicalServiceability = async (req: Request, res: Response) => {
     try {
-        const source = req.method === "GET" ? req.query : req.body ?? {};
+        const sourceObj = req.method === "GET" ? req.query : req.body ?? {};
         const {
             districtId,
             townId,
+            localityId,
             serviceAreaId,
             stateId,
             state,
@@ -327,24 +361,31 @@ export const checkCanonicalServiceability = async (req: Request, res: Response) 
             serviceArea,
             locality,
             area,
+            road,
+            street,
             postalCode,
             pincode,
             address,
+            placeId,
             latitude,
             longitude,
             lat,
             lng,
             userRole,
-            role
-        } = source;
+            role,
+            source,
+            recordUnknown
+        } = sourceObj;
 
-        const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST";
+        const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
         const effectiveLat = latitude !== undefined ? Number(latitude) : (lat !== undefined ? Number(lat) : undefined);
         const effectiveLng = longitude !== undefined ? Number(longitude) : (lng !== undefined ? Number(lng) : undefined);
+        const shouldRecordUnknown = recordUnknown === "false" || recordUnknown === false ? false : true;
 
         const result = await ServiceabilityService.checkServiceability({
             districtId: districtId ? String(districtId).trim() : undefined,
             townId: townId ? String(townId).trim() : undefined,
+            localityId: localityId ? String(localityId).trim() : undefined,
             serviceAreaId: serviceAreaId ? String(serviceAreaId).trim() : undefined,
             stateId: stateId ? String(stateId).trim() : undefined,
             state: state ? String(state).trim() : undefined,
@@ -354,23 +395,23 @@ export const checkCanonicalServiceability = async (req: Request, res: Response) 
             serviceArea: serviceArea ? String(serviceArea).trim() : undefined,
             locality: locality ? String(locality).trim() : undefined,
             area: area ? String(area).trim() : undefined,
+            road: (road || street) ? String(road || street).trim() : undefined,
             postalCode: (postalCode || pincode) ? String(postalCode || pincode).trim() : undefined,
             address: address ? String(address).trim() : undefined,
+            placeId: placeId ? String(placeId).trim() : undefined,
             latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
             longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
-            userRole: effectiveRole
+            userRole: effectiveRole,
+            source: source ? String(source).trim() : undefined,
+            recordUnknown: shouldRecordUnknown
         });
-
-        const canonicalStatus =
-            result.availabilityStatus ||
-            (result.isServiceable ? "AVAILABLE" : "COMING_SOON");
 
         res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json({
             ...result,
             serviceable: result.isServiceable,
-            status: canonicalStatus,
-            detailStatus: result.status,
+            status: result.status,
+            detailStatus: result.detailStatus,
             reason: result.reason || result.inheritedStatus,
         });
     } catch (error: any) {
@@ -467,13 +508,21 @@ export const submitLocationRequest = async (req: Request, res: Response) => {
     try {
         const {
             requestType = "CUSTOMER",
+            source,
             name,
+            requesterName,
             email,
+            requesterEmail,
             phone,
+            requesterPhone,
             state,
             district,
             city,
+            locality,
+            road,
+            address,
             postalCode,
+            placeId,
             latitude,
             longitude,
             notes
@@ -499,16 +548,21 @@ export const submitLocationRequest = async (req: Request, res: Response) => {
         }
 
         const result = await ServiceabilityService.submitLocationRequest({
-            requestType: requestType === "SELLER" ? "SELLER" : "CUSTOMER",
+            requestType: requestType === "SELLER" ? "SELLER" : requestType === "DELIVERY" ? "DELIVERY" : "CUSTOMER",
+            source,
             customerId,
             sellerId,
-            name,
-            email,
-            phone,
+            name: name || requesterName,
+            email: email || requesterEmail,
+            phone: phone || requesterPhone,
             state,
             district,
             city,
+            locality,
+            road,
+            address,
             postalCode,
+            placeId,
             latitude: latitude !== undefined ? Number(latitude) : undefined,
             longitude: longitude !== undefined ? Number(longitude) : undefined,
             notes

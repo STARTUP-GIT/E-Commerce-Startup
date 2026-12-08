@@ -41,6 +41,11 @@ export const ComingSoonModal: React.FC = () => {
     comingSoonDistrict,
     selectedState,
     selectedDistrict,
+    selectedLocality,
+    selectedPostalCode,
+    selectedLatitude,
+    selectedLongitude,
+    formattedAddress,
     serviceabilityDetails,
     setComingSoon,
     setAddressSelectorOpen,
@@ -63,6 +68,8 @@ export const ComingSoonModal: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const displayDistrict = comingSoonDistrict || selectedDistrict || 'Your Location';
+  const displayLocality = selectedLocality || '';
+  const displayLabel = [displayLocality, displayDistrict].filter(Boolean).join(', ') || 'Your Location';
   const displayState = comingSoonState || selectedState || 'Region';
 
   useEffect(() => {
@@ -117,11 +124,17 @@ export const ComingSoonModal: React.FC = () => {
       await locationService.submitLocationRequest({
         state: displayState,
         district: displayDistrict,
+        locality: displayLocality || undefined,
+        postalCode: selectedPostalCode || undefined,
+        latitude: selectedLatitude,
+        longitude: selectedLongitude,
+        formattedAddress: formattedAddress || undefined,
         requesterName: requesterName.trim() || undefined,
         requesterEmail: requesterEmail.trim(),
         requesterPhone: requesterPhone.trim() || undefined,
         notes: notes.trim() || undefined,
         requestType: 'CUSTOMER',
+        source: 'CUSTOMER_MOBILE',
       });
       setSubmitted(true);
     } catch (err: any) {
@@ -154,7 +167,7 @@ export const ComingSoonModal: React.FC = () => {
               <View style={styles.activeDot} />
               <MapPin size={12} color={colors.primary} />
               <Text style={styles.locationBadgeText}>
-                {displayDistrict}, {displayState}
+                {displayLabel}, {displayState}
               </Text>
               <TouchableOpacity onPress={handleChooseAnother}>
                 <Text style={styles.changeLinkText}>Change</Text>

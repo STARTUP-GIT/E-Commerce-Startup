@@ -17,7 +17,19 @@ interface AvailableCity {
 }
 
 export function ComingSoonDialog() {
-  const { comingSoonOpen, comingSoonState, comingSoonDistrict, setComingSoon, onChooseAnotherState, onClose } = useLocationStore();
+  const {
+    comingSoonOpen,
+    comingSoonState,
+    comingSoonDistrict,
+    selectedLocality,
+    selectedPostalCode,
+    selectedLatitude,
+    selectedLongitude,
+    formattedAddress,
+    setComingSoon,
+    onChooseAnotherState,
+    onClose,
+  } = useLocationStore();
   const [notified, setNotified] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -61,7 +73,13 @@ export function ComingSoonDialog() {
         body: JSON.stringify({
           state: comingSoonState,
           district: comingSoonDistrict || undefined,
+          locality: selectedLocality || undefined,
+          postalCode: selectedPostalCode || undefined,
+          latitude: selectedLatitude,
+          longitude: selectedLongitude,
+          formattedAddress: formattedAddress || undefined,
           requestType: 'SELLER',
+          source: 'SELLER_WEB',
         }),
       });
 

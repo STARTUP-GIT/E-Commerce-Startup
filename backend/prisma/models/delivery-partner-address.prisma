@@ -8,9 +8,13 @@ model DeliveryPartnerAddress {
   addressLine1      String                     @db.VarChar(300)
   addressLine2      String?                    @db.VarChar(300)
   city              String                     @db.VarChar(100)
+  district          String?                    @db.VarChar(100)
   state             String                     @db.VarChar(100)
   postalCode        String                     @db.VarChar(20)
   country           String                     @db.VarChar(100)
+  area              String?                    @db.VarChar(200)
+  locality          String?                    @db.VarChar(200)
+  serviceAreaId     String?
   latitude          Decimal?                   @db.Decimal(10, 8)
   longitude         Decimal?                   @db.Decimal(11, 8)
   isDefault         Boolean                    @default(false)

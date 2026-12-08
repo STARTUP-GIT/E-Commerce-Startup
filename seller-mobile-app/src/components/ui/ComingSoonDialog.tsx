@@ -30,6 +30,11 @@ export function ComingSoonDialog() {
     comingSoonDistrict,
     selectedState,
     selectedDistrict,
+    selectedLocality,
+    selectedPostalCode,
+    selectedLatitude,
+    selectedLongitude,
+    formattedAddress,
     serviceabilityDetails,
     setComingSoon,
     onChooseAnotherState,
@@ -78,7 +83,13 @@ export function ComingSoonDialog() {
       await axiosInstance.post('/api/locations/request', {
         state: displayState,
         district: displayDistrict,
+        locality: selectedLocality || undefined,
+        postalCode: selectedPostalCode || undefined,
+        latitude: selectedLatitude,
+        longitude: selectedLongitude,
+        formattedAddress: formattedAddress || undefined,
         requestType: 'SELLER',
+        source: 'SELLER_MOBILE',
       });
       setNotified(true);
       setTimeout(() => {

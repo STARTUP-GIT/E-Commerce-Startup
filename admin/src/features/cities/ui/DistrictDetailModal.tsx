@@ -11,6 +11,7 @@ import { Skeleton } from '@/shared/components/Skeleton';
 import { useUIStore } from '@/lib/store/uiStore';
 import { ImageUploadField } from '@/shared/components/ImageUploadField';
 import { DistrictCoverageMap } from './DistrictCoverageMap';
+import { CoverageDiagnosticsTool } from './CoverageDiagnosticsTool';
 import {
   MapPin, ShieldAlert, CheckCircle2, AlertTriangle, Building2,
   Users, Store, ShoppingBag, Settings, Truck, Rocket, MessageSquare,
@@ -335,6 +336,7 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
     { id: 'general', label: 'General Settings', icon: Settings },
     { id: 'areas', label: `Service Cities & Areas (${district?.serviceAreas?.length || 0})`, icon: MapPin },
     { id: 'map', label: 'Coverage Map', icon: Compass },
+    { id: 'diagnostics', label: 'Coverage Diagnostics', icon: Search },
     { id: 'customer', label: 'Customer Availability', icon: Users },
     { id: 'seller', label: 'Seller Availability', icon: Store },
     { id: 'delivery', label: 'Delivery Settings', icon: Truck },
@@ -1153,10 +1155,29 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
               isParentStateActive={Boolean(isParentStateActive)}
               serviceAreas={district.serviceAreas || []}
               overlappingPostalCodes={data?.coverageAnalysis?.overlappingPostalCodes || []}
+              overlappingBoundaries={data?.coverageAnalysis?.overlappingBoundaries || []}
+              unconfiguredRequests={data?.unconfiguredRequests || []}
               isSavingBoundary={saveBoundaryMutation.isPending}
               onSaveBoundary={async (payload) => {
                 await saveBoundaryMutation.mutateAsync(payload);
               }}
+              onToggleAreaStatus={async (areaId, isActive) => {
+                await toggleAreaMutation.mutateAsync({ areaId, isActive });
+              }}
+              onSelectUnconfiguredPin={(reqPin) => {
+                setNewAreaName(reqPin.locality || reqPin.city || '');
+                setNewAreaPins(reqPin.postalCode || '');
+                setShowAddArea(true);
+                setActiveTab('areas');
+              }}
+            />
+          )}
+
+          {/* TAB: COVERAGE DIAGNOSTICS */}
+          {activeTab === 'diagnostics' && (
+            <CoverageDiagnosticsTool
+              defaultState={district.state}
+              defaultDistrict={district.displayName || district.name}
             />
           )}
 
@@ -1426,12 +1447,16 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                           <Badge variant={req.requestType === 'SELLER' ? 'warning' : 'default'} className="text-[8px]">
                             {req.requestType}
                           </Badge>
-                          <span className="text-xs font-bold text-white">{req.name || req.email || 'Anonymous Guest'}</span>
-                          <span className="text-[10px] text-white/40">{req.city || req.district}</span>
+                          <span className="text-xs font-bold text-white">
+                            {req.locality || req.city || req.district || 'Unknown Location'}
+                          </span>
+                          <span className="text-[10px] text-white/40">
+                            {req.requesterLabel || req.name || 'Identity Protected'} • {req.occurrenceCount || 1}x
+                          </span>
                         </div>
-                        <div className="text-[10px] text-white/50 mt-1 flex items-center gap-3">
-                          {req.email && <span>{req.email}</span>}
-                          {req.phone && <span>{req.phone}</span>}
+                        <div className="text-[10px] text-white/50 mt-1 flex flex-wrap items-center gap-3">
+                          {req.address && <span className="truncate max-w-sm">{req.address}</span>}
+                          {req.postalCode && <span>PIN: {req.postalCode}</span>}
                           <span>{new Date(req.createdAt).toLocaleDateString()}</span>
                         </div>
                       </div>
@@ -1444,8 +1469,10 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
                         >
                           <option value="PENDING">PENDING</option>
                           <option value="REVIEWED">REVIEWED</option>
+                          <option value="APPROVED">APPROVED</option>
                           <option value="APPROVED_FOR_FUTURE">APPROVED_FOR_FUTURE</option>
                           <option value="REJECTED">REJECTED</option>
+                          <option value="DISMISSED">DISMISSED</option>
                         </select>
                       </div>
                     </div>

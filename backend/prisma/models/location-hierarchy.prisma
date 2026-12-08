@@ -10,6 +10,7 @@ model CityTown {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   district     City          @relation(fields: [districtId], references: [id], onDelete: Cascade)
+  localities   Locality[]
   serviceAreas ServiceArea[]
 
   @@unique([districtId, name])
@@ -19,52 +20,110 @@ model CityTown {
   @@map("city_towns")
 }
 
+model Locality {
+  id             String        @id @default(cuid())
+  districtId     String
+  cityTownId     String?
+  name           String        @db.VarChar(150)
+  normalizedName String        @db.VarChar(150)
+  displayName    String?       @db.VarChar(150)
+  aliases        String[]      @default([])
+  postalCodes    String[]      @default([])
+  isActive       Boolean       @default(false)
+  latitude       Decimal?      @db.Decimal(10, 8)
+  longitude      Decimal?      @db.Decimal(11, 8)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  district       City          @relation(fields: [districtId], references: [id], onDelete: Cascade)
+  cityTown       CityTown?     @relation(fields: [cityTownId], references: [id], onDelete: SetNull)
+  serviceAreas   ServiceArea[]
+
+  @@unique([districtId, normalizedName])
+  @@index([districtId])
+  @@index([cityTownId])
+  @@index([isActive])
+  @@index([normalizedName])
+  @@map("localities")
+}
+
 model ServiceArea {
   id               String    @id @default(cuid())
   districtId       String
   cityTownId       String?
-  name             String    @db.VarChar(100)
+  localityId       String?
+  name             String    @db.VarChar(150)
   postalCodes      String[]  @default([])
   boundaries       Json?
+  geometryType     String    @default("NONE") @db.VarChar(20) // POLYGON, CIRCLE, NONE
+  polygonGeoJson   Json?
+  centerLat        Float?
+  centerLng        Float?
+  radiusMeters     Int?
+  minLat           Float?
+  maxLat           Float?
+  minLng           Float?
+  maxLng           Float?
+  priority         Int       @default(0)
   isActive         Boolean   @default(false)
   deliveryEligible Boolean   @default(false)
+  source           String    @default("ADMIN") @db.VarChar(40)
+  version          Int       @default(1)
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
   district         City      @relation(fields: [districtId], references: [id], onDelete: Cascade)
   cityTown         CityTown? @relation(fields: [cityTownId], references: [id], onDelete: SetNull)
+  locality         Locality? @relation(fields: [localityId], references: [id], onDelete: SetNull)
 
   @@unique([districtId, name])
   @@index([districtId])
   @@index([cityTownId])
+  @@index([localityId])
   @@index([isActive])
+  @@index([geometryType])
+  @@index([minLat, maxLat, minLng, maxLng])
   @@map("service_areas")
 }
 
 model LocationRequest {
-  id          String    @id @default(cuid())
-  requestType String    @default("CUSTOMER") // CUSTOMER or SELLER
-  customerId  String?
-  sellerId    String?
-  name        String?   @db.VarChar(150)
-  email       String?   @db.VarChar(320)
-  phone       String?   @db.VarChar(30)
-  state       String    @db.VarChar(100)
-  district    String?   @db.VarChar(100)
-  city        String?   @db.VarChar(100)
-  postalCode  String?   @db.VarChar(20)
-  latitude    Decimal?  @db.Decimal(10, 8)
-  longitude   Decimal?  @db.Decimal(11, 8)
-  status      String    @default("PENDING") // PENDING, REVIEWED, APPROVED_FOR_FUTURE, REJECTED
-  adminNotes  String?
-  priority    Int       @default(0)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  customer    Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  seller      Seller?   @relation(fields: [sellerId], references: [id], onDelete: SetNull)
+  id                   String    @id @default(cuid())
+  requestType          String    @default("CUSTOMER") // CUSTOMER, SELLER, DELIVERY
+  customerId           String?
+  sellerId             String?
+  name                 String?   @db.VarChar(150)
+  email                String?   @db.VarChar(320)
+  phone                String?   @db.VarChar(30)
+  state                String    @db.VarChar(100)
+  district             String?   @db.VarChar(100)
+  city                 String?   @db.VarChar(100)
+  locality             String?   @db.VarChar(200)
+  road                 String?   @db.VarChar(200)
+  address              String?   @db.VarChar(500)
+  postalCode           String?   @db.VarChar(20)
+  placeId              String?   @db.VarChar(255)
+  latitude             Decimal?  @db.Decimal(10, 8)
+  longitude            Decimal?  @db.Decimal(11, 8)
+  source               String    @default("CUSTOMER_WEB") @db.VarChar(50)
+  classification       String    @default("UNCONFIGURED") @db.VarChar(50)
+  normalizedKey        String?   @db.VarChar(300)
+  occurrenceCount      Int       @default(1)
+  lastRequestedAt      DateTime  @default(now())
+  matchedServiceAreaId String?
+  reviewedByAdminId    String?   @db.VarChar(30)
+  reviewedAt           DateTime?
+  status               String    @default("PENDING") // PENDING, REVIEWED, APPROVED, APPROVED_FOR_FUTURE, REJECTED, DISMISSED
+  adminNotes           String?
+  priority             Int       @default(0)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+  customer             Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  seller               Seller?   @relation(fields: [sellerId], references: [id], onDelete: SetNull)
 
   @@index([state, district])
   @@index([status])
+  @@index([classification])
   @@index([requestType])
+  @@index([normalizedKey])
+  @@index([latitude, longitude])
   @@index([customerId])
   @@index([sellerId])
   @@index([createdAt])

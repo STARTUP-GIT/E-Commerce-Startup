@@ -206,10 +206,12 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
         const res = await axiosInstance.post('/api/locations/resolve', {
           latitude: lat,
           longitude: lng,
+          role: 'SELLER',
           userRole: 'SELLER',
+          source: 'SELLER_MOBILE',
         });
         if (reqId !== mobileGeocodeReqId.current) return;
-        const loc = res.data?.resolvedLocation;
+        const loc = res.data?.resolvedLocation || res.data?.place;
         if (loc) {
           if (loc.placeId) setPlaceId(loc.placeId);
           // Preserve manual seller edits if already populated
@@ -294,10 +296,13 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
         const rev = await axiosInstance.post('/api/locations/resolve', {
           latitude: lat,
           longitude: lng,
+          role: 'SELLER',
           userRole: 'SELLER',
+          source: 'SELLER_MOBILE',
         });
-        if (rev.data?.resolvedLocation) {
-          resolved = { ...resolved, ...rev.data.resolvedLocation, placeId: resolved.placeId || rev.data.resolvedLocation.placeId };
+        const revLoc = rev.data?.resolvedLocation || rev.data?.place;
+        if (revLoc) {
+          resolved = { ...resolved, ...revLoc, placeId: resolved.placeId || revLoc.placeId };
         }
       } catch {
         // fallback to prediction/place details
@@ -337,10 +342,12 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
       const res = await axiosInstance.post('/api/locations/resolve', {
         latitude: lat,
         longitude: lng,
+        role: 'SELLER',
         userRole: 'SELLER',
+        source: 'SELLER_MOBILE',
       });
       if (reqId !== mobileGeocodeReqId.current) return;
-      const loc = res.data?.resolvedLocation;
+      const loc = res.data?.resolvedLocation || res.data?.place;
       if (loc) {
         if (loc.placeId) setPlaceId(loc.placeId);
         // Preserve seller-entered values unless empty

@@ -1,57 +1,22 @@
 import type { Request, Response } from "express";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../../../config/prisma.js";
 import { invalidatePublicCache } from "../../../middleware/cache.js";
 import { AUTHORITATIVE_LOCATION_CATALOGUE } from "../../../services/location/locationCatalogueData.js";
 import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
-import { extractBoundaryCircle, extractBoundaryPolygon } from "../../../services/location/serviceability.service.js";
+import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
+import { doAreasGeographicallyOverlap, normalizeGeometryFromInput } from "../../../services/location/spatial.service.js";
+import { LocationRequestService, normalizeTextKey } from "../../../services/location/locationRequest.service.js";
 
 // Sanitize geographic coverage boundary JSON stored in ServiceArea.boundaries
-function normalizeCoverageBoundaries(raw: any): any | null {
-    if (raw === null || raw === undefined || raw === "") return null;
-    let parsed = raw;
-    if (typeof raw === "string") {
-        try {
-            parsed = JSON.parse(raw);
-        } catch {
-            throw new Error("Invalid boundaries JSON format.");
-        }
-    }
-    if (typeof parsed !== "object") {
-        throw new Error("Boundaries must be a valid JSON object.");
-    }
-
-    const polygon = extractBoundaryPolygon(parsed);
-    const circle = extractBoundaryCircle(parsed);
-
-    if (parsed.polygon !== undefined && Array.isArray(parsed.polygon) && parsed.polygon.length > 0 && (!polygon || polygon.length < 3)) {
-        throw new Error("Coverage polygon requires at least 3 valid latitude/longitude vertices.");
-    }
-
-    const sanitized: Record<string, any> = {};
-    if (polygon && polygon.length >= 3) {
-        sanitized.polygon = polygon;
-        sanitized.geoJson = {
-            type: "Polygon",
-            coordinates: [[...polygon.map(p => [p.lng, p.lat]), [polygon[0].lng, polygon[0].lat]]]
-        };
-    }
-    if (circle) {
-        sanitized.center = circle.center;
-        if (circle.radiusMeters !== null) {
-            sanitized.radiusMeters = Math.round(circle.radiusMeters);
-        }
-    }
-    if (typeof parsed.notes === "string" && parsed.notes.trim()) {
-        sanitized.notes = parsed.notes.trim();
-    }
-
-    return Object.keys(sanitized).length > 0 ? sanitized : null;
+function normalizeCoverageBoundaries(raw: any) {
+    return normalizeGeometryFromInput(raw);
 }
 
 // Helper to record an audit log
 const logAudit = async (
     req: Request,
-    entityType: "STATE" | "DISTRICT" | "CITY_TOWN" | "SERVICE_AREA",
+    entityType: "STATE" | "DISTRICT" | "CITY_TOWN" | "LOCALITY" | "SERVICE_AREA",
     entityId: string,
     action: string,
     previousValues?: any,
@@ -360,7 +325,40 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
         const isDistrictLive = Boolean(isParentStateActive && district.isActive && !district.maintenanceMode && district.launchStatus === "LAUNCHED");
         const townMap = new Map(district.cityTowns.map((t: any) => [t.id, t]));
 
-        // Compute hierarchical effective status per town and locality
+        // Load Localities for this district if table exists
+        let localities: any[] = [];
+        if ((prisma as any).locality?.findMany) {
+            try {
+                localities = await (prisma as any).locality.findMany({
+                    where: { districtId: id },
+                    orderBy: { name: "asc" },
+                });
+            } catch {
+                localities = [];
+            }
+        }
+        const localityMap = new Map(localities.map((l: any) => [l.id, l]));
+
+        // Load open unconfigured location requests in this district (privacy-sanitized)
+        let unconfiguredRequests: any[] = [];
+        if (prisma.locationRequest?.findMany) {
+            try {
+                const rawReqs = await prisma.locationRequest.findMany({
+                    where: {
+                        state: { equals: district.state, mode: "insensitive" },
+                        district: { equals: district.name, mode: "insensitive" },
+                        status: { in: ["PENDING", "REVIEWED"] },
+                    },
+                    orderBy: [{ occurrenceCount: "desc" }, { createdAt: "desc" }],
+                    take: 50,
+                });
+                unconfiguredRequests = rawReqs.map((r: any) => LocationRequestService.sanitizeForAdmin(r, false));
+            } catch {
+                unconfiguredRequests = [];
+            }
+        }
+
+        // Compute hierarchical effective status per town, locality, and service area
         const annotatedTowns = district.cityTowns.map((t: any) => {
             const townAreas = district.serviceAreas.filter((a: any) => a.cityTownId === t.id);
             const effectiveIsActive = Boolean(isDistrictLive && t.isActive);
@@ -380,6 +378,26 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
             };
         });
 
+        const annotatedLocalities = localities.map((loc: any) => {
+            const parentTown: any = loc.cityTownId ? townMap.get(loc.cityTownId) : null;
+            const parentTownActive = parentTown ? Boolean(parentTown.isActive) : true;
+            const effectiveIsActive = Boolean(isDistrictLive && parentTownActive && loc.isActive);
+            let effectiveReason = "ENABLED";
+            if (!isParentStateActive) effectiveReason = "DISABLED_BY_STATE";
+            else if (!district.isActive) effectiveReason = "DISABLED_BY_DISTRICT";
+            else if (district.maintenanceMode) effectiveReason = "MAINTENANCE";
+            else if (!parentTownActive) effectiveReason = "DISABLED_BY_TOWN";
+            else if (!loc.isActive) effectiveReason = "DISABLED_BY_LOCALITY";
+
+            return {
+                ...loc,
+                effectiveIsActive,
+                effectiveReason,
+                parentTownName: parentTown ? (parentTown.displayName || parentTown.name) : null,
+                serviceAreasCount: district.serviceAreas.filter((a: any) => a.localityId === loc.id).length,
+            };
+        });
+
         const uniquePostalCodesSet = new Set<string>();
         const pinToAreaNames = new Map<string, string[]>();
         let missingBoundariesCount = 0;
@@ -394,19 +412,22 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
                     pinToAreaNames.set(clean, arr);
                 }
             }
-            if (!a.boundaries) {
+            if (!a.boundaries && !a.polygonGeoJson) {
                 missingBoundariesCount++;
             }
             const parentTown: any = a.cityTownId ? townMap.get(a.cityTownId) : null;
             const parentTownActive = parentTown ? Boolean(parentTown.isActive) : true;
-            const effectiveIsActive = Boolean(isDistrictLive && parentTownActive && a.isActive);
+            const parentLocality: any = a.localityId ? localityMap.get(a.localityId) : null;
+            const parentLocalityActive = parentLocality ? Boolean(parentLocality.isActive) : true;
+            const effectiveIsActive = Boolean(isDistrictLive && parentTownActive && parentLocalityActive && a.isActive);
 
             let effectiveReason = "ENABLED";
             if (!isParentStateActive) effectiveReason = "DISABLED_BY_STATE";
             else if (!district.isActive) effectiveReason = "DISABLED_BY_DISTRICT";
             else if (district.maintenanceMode) effectiveReason = "MAINTENANCE";
             else if (!parentTownActive) effectiveReason = "DISABLED_BY_TOWN";
-            else if (!a.isActive) effectiveReason = "DISABLED_BY_LOCALITY";
+            else if (!parentLocalityActive) effectiveReason = "DISABLED_BY_LOCALITY";
+            else if (!a.isActive) effectiveReason = "DISABLED_BY_SERVICE_AREA";
 
             return {
                 ...a,
@@ -414,8 +435,25 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
                 effectiveReason,
                 parentTownName: parentTown ? (parentTown.displayName || parentTown.name) : null,
                 parentTownIsActive: parentTownActive,
+                parentLocalityName: parentLocality ? (parentLocality.displayName || parentLocality.name) : null,
+                parentLocalityIsActive: parentLocalityActive,
             };
         });
+
+        // Detect overlapping geographic boundaries
+        const overlappingBoundaries: Array<{ areaA: string; areaB: string; areaAId: string; areaBId: string }> = [];
+        for (let i = 0; i < annotatedServiceAreas.length; i++) {
+            for (let j = i + 1; j < annotatedServiceAreas.length; j++) {
+                if (doAreasGeographicallyOverlap(annotatedServiceAreas[i], annotatedServiceAreas[j])) {
+                    overlappingBoundaries.push({
+                        areaAId: annotatedServiceAreas[i].id,
+                        areaBId: annotatedServiceAreas[j].id,
+                        areaA: annotatedServiceAreas[i].name,
+                        areaB: annotatedServiceAreas[j].name,
+                    });
+                }
+            }
+        }
 
         const overlappingPostalCodes = Array.from(pinToAreaNames.entries())
             .filter(([, names]) => names.length > 1)
@@ -428,8 +466,10 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
             district: {
                 ...district,
                 cityTowns: annotatedTowns,
+                localities: annotatedLocalities,
                 serviceAreas: annotatedServiceAreas,
             },
+            unconfiguredRequests,
             parentState: stateRecord,
             isParentStateActive,
             configurationVersion,
@@ -437,7 +477,9 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
                 uniquePostalCodes,
                 uniquePostalCodesCount: uniquePostalCodes.length,
                 overlappingPostalCodes,
+                overlappingBoundaries,
                 missingBoundariesCount,
+                unconfiguredRequestsCount: unconfiguredRequests.length,
             },
             overview: {
                 districtName: district.displayName || district.name,
@@ -1004,7 +1046,7 @@ export const listServiceAreas = async (req: Request, res: Response) => {
 export const createServiceArea = async (req: Request, res: Response) => {
     try {
         const districtId = req.params.id as string;
-        const { name, cityTownId, postalCodes, boundaries, isActive, deliveryEligible } = req.body;
+        const { name, cityTownId, localityId, postalCodes, boundaries, isActive, deliveryEligible, priority, source } = req.body;
 
         if (!name?.trim()) {
             return res.status(400).json({ message: "Service area name is required" });
@@ -1025,9 +1067,9 @@ export const createServiceArea = async (req: Request, res: Response) => {
                 ? postalCodes.split(",").map(p => p.trim()).filter(Boolean)
                 : [];
 
-        let normalizedBoundaries: any = null;
+        let geom: ReturnType<typeof normalizeCoverageBoundaries>;
         try {
-            normalizedBoundaries = normalizeCoverageBoundaries(boundaries);
+            geom = normalizeCoverageBoundaries(boundaries);
         } catch (bErr: any) {
             return res.status(400).json({ message: bErr?.message || "Invalid coverage boundaries" });
         }
@@ -1037,9 +1079,21 @@ export const createServiceArea = async (req: Request, res: Response) => {
             data: {
                 districtId,
                 cityTownId: cityTownId || null,
+                localityId: localityId || null,
                 name: normalizedName,
                 postalCodes: normalizedPostalCodes,
-                boundaries: normalizedBoundaries,
+                boundaries: geom.boundaries ?? Prisma.JsonNull,
+                geometryType: geom.geometryType,
+                polygonGeoJson: geom.polygonGeoJson ?? Prisma.JsonNull,
+                centerLat: geom.centerLat,
+                centerLng: geom.centerLng,
+                radiusMeters: geom.radiusMeters,
+                minLat: geom.minLat,
+                maxLat: geom.maxLat,
+                minLng: geom.minLng,
+                maxLng: geom.maxLng,
+                priority: priority !== undefined ? Number(priority) || 0 : 0,
+                source: typeof source === "string" && source.trim() ? source.trim() : "ADMIN",
                 isActive: effectiveActive,
                 deliveryEligible: deliveryEligible !== undefined ? Boolean(deliveryEligible) : effectiveActive,
             }
@@ -1048,10 +1102,10 @@ export const createServiceArea = async (req: Request, res: Response) => {
         await logAudit(req, "SERVICE_AREA", area.id, "CREATE_SERVICE_AREA", null, area);
         invalidatePublicCache();
         const configurationVersion = await LocationConfigService.bumpVersion({
-            entityType: normalizedBoundaries ? "COVERAGE" : "SERVICE_AREA",
+            entityType: geom.boundaries ? "COVERAGE" : "SERVICE_AREA",
             entityId: area.id,
             districtId,
-            reason: req.body?.reason || `Locality ${area.name} created`,
+            reason: req.body?.reason || `Service area ${area.name} created`,
         });
 
         return res.status(201).json({ message: "Service area created successfully", serviceArea: area, configurationVersion });
@@ -1063,7 +1117,7 @@ export const createServiceArea = async (req: Request, res: Response) => {
 export const updateServiceArea = async (req: Request, res: Response) => {
     try {
         const { id, areaId } = req.params as { id: string; areaId: string };
-        const { name, cityTownId, postalCodes, boundaries, isActive, deliveryEligible, reason } = req.body;
+        const { name, cityTownId, localityId, postalCodes, boundaries, isActive, deliveryEligible, priority, reason } = req.body;
 
         const existing = await prisma.serviceArea.findUnique({ where: { id: areaId } });
         if (!existing || existing.districtId !== id) {
@@ -1084,6 +1138,8 @@ export const updateServiceArea = async (req: Request, res: Response) => {
         const data: any = {};
         if (name?.trim()) data.name = name.trim();
         if (cityTownId !== undefined) data.cityTownId = cityTownId || null;
+        if (localityId !== undefined) data.localityId = localityId || null;
+        if (priority !== undefined) data.priority = Number(priority) || 0;
         if (postalCodes !== undefined) {
             data.postalCodes = Array.isArray(postalCodes)
                 ? postalCodes.map((p: any) => String(p).trim()).filter(Boolean)
@@ -1093,7 +1149,17 @@ export const updateServiceArea = async (req: Request, res: Response) => {
         }
         if (boundaries !== undefined) {
             try {
-                data.boundaries = normalizeCoverageBoundaries(boundaries);
+                const geom = normalizeCoverageBoundaries(boundaries);
+                data.boundaries = geom.boundaries ?? Prisma.JsonNull;
+                data.geometryType = geom.geometryType;
+                data.polygonGeoJson = geom.polygonGeoJson ?? Prisma.JsonNull;
+                data.centerLat = geom.centerLat;
+                data.centerLng = geom.centerLng;
+                data.radiusMeters = geom.radiusMeters;
+                data.minLat = geom.minLat;
+                data.maxLat = geom.maxLat;
+                data.minLng = geom.minLng;
+                data.maxLng = geom.maxLng;
             } catch (bErr: any) {
                 return res.status(400).json({ message: bErr?.message || "Invalid coverage boundaries" });
             }
@@ -1105,6 +1171,7 @@ export const updateServiceArea = async (req: Request, res: Response) => {
             }
         }
         if (deliveryEligible !== undefined) data.deliveryEligible = Boolean(deliveryEligible);
+        data.version = Number((existing as any).version || 1) + 1;
 
         const updated = await prisma.serviceArea.update({
             where: { id: areaId },
@@ -1407,6 +1474,328 @@ export const getCatalogueAreas = async (req: Request, res: Response) => {
         return res.status(200).json({ areas: result });
     } catch (error: any) {
         console.error("GET CATALOGUE AREAS ERROR:", error);
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+// ─── Localities (District -> Town -> Locality -> ServiceArea) ───────────────
+
+export const listLocalities = async (req: Request, res: Response) => {
+    try {
+        const districtId = req.params.id as string;
+        const localities = await (prisma as any).locality.findMany({
+            where: { districtId },
+            include: {
+                cityTown: { select: { id: true, name: true, displayName: true, isActive: true } },
+                serviceAreas: { select: { id: true, name: true, isActive: true, geometryType: true } },
+            },
+            orderBy: { name: "asc" },
+        });
+        return res.status(200).json({ localities });
+    } catch (error: any) {
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+export const createLocality = async (req: Request, res: Response) => {
+    try {
+        const districtId = req.params.id as string;
+        const { name, displayName, cityTownId, aliases, postalCodes, isActive, latitude, longitude } = req.body;
+        if (!name?.trim()) {
+            return res.status(400).json({ message: "Locality name is required" });
+        }
+
+        const cleanName = name.trim();
+        const normalizedName = normalizeTextKey(cleanName) || cleanName.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const existing = await (prisma as any).locality.findFirst({
+            where: { districtId, normalizedName },
+        });
+        if (existing) {
+            return res.status(400).json({ message: "A locality with this normalized name already exists in this district" });
+        }
+
+        const parsedAliases: string[] = Array.isArray(aliases)
+            ? aliases.map((a: any) => String(a).trim()).filter(Boolean)
+            : typeof aliases === "string"
+            ? aliases.split(",").map((a) => a.trim()).filter(Boolean)
+            : [];
+        const parsedPins: string[] = Array.isArray(postalCodes)
+            ? postalCodes.map((p: any) => String(p).trim()).filter(Boolean)
+            : typeof postalCodes === "string"
+            ? postalCodes.split(",").map((p) => p.trim()).filter(Boolean)
+            : [];
+
+        const locality = await (prisma as any).locality.create({
+            data: {
+                districtId,
+                cityTownId: cityTownId || null,
+                name: cleanName,
+                normalizedName,
+                displayName: displayName?.trim() || cleanName,
+                aliases: parsedAliases,
+                postalCodes: parsedPins,
+                isActive: isActive !== undefined ? Boolean(isActive) : false,
+                latitude: latitude !== undefined && latitude !== null ? Number(latitude) : null,
+                longitude: longitude !== undefined && longitude !== null ? Number(longitude) : null,
+            },
+        });
+
+        await logAudit(req, "LOCALITY", locality.id, "CREATE_LOCALITY", null, locality);
+        invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "LOCALITY",
+            entityId: locality.id,
+            districtId,
+            reason: `Locality ${locality.name} created`,
+        });
+
+        return res.status(201).json({ message: "Locality created successfully", locality, configurationVersion });
+    } catch (error: any) {
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+export const updateLocality = async (req: Request, res: Response) => {
+    try {
+        const { id, localityId } = req.params as { id: string; localityId: string };
+        const { name, displayName, cityTownId, aliases, postalCodes, isActive, bulkApplyToChildren, reason } = req.body;
+
+        const existing = await (prisma as any).locality.findUnique({ where: { id: localityId } });
+        if (!existing || existing.districtId !== id) {
+            return res.status(404).json({ message: "Locality not found in this district" });
+        }
+
+        const data: any = {};
+        if (name?.trim()) {
+            data.name = name.trim();
+            data.normalizedName = normalizeTextKey(name.trim()) || name.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+        }
+        if (displayName !== undefined) data.displayName = displayName?.trim() || null;
+        if (cityTownId !== undefined) data.cityTownId = cityTownId || null;
+        if (aliases !== undefined) {
+            data.aliases = Array.isArray(aliases)
+                ? aliases.map((a: any) => String(a).trim()).filter(Boolean)
+                : typeof aliases === "string"
+                ? aliases.split(",").map((a) => a.trim()).filter(Boolean)
+                : [];
+        }
+        if (postalCodes !== undefined) {
+            data.postalCodes = Array.isArray(postalCodes)
+                ? postalCodes.map((p: any) => String(p).trim()).filter(Boolean)
+                : typeof postalCodes === "string"
+                ? postalCodes.split(",").map((p) => p.trim()).filter(Boolean)
+                : [];
+        }
+        if (isActive !== undefined) data.isActive = Boolean(isActive);
+
+        const updated = await prisma.$transaction(async (tx: any) => {
+            const loc = await tx.locality.update({ where: { id: localityId }, data });
+            if (isActive !== undefined && bulkApplyToChildren === true) {
+                await tx.serviceArea.updateMany({
+                    where: { localityId },
+                    data: { isActive: Boolean(isActive), deliveryEligible: Boolean(isActive) },
+                });
+            }
+            return loc;
+        });
+
+        await logAudit(req, "LOCALITY", localityId, "UPDATE_LOCALITY", existing, updated);
+        invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "LOCALITY",
+            entityId: localityId,
+            districtId: id,
+            reason: reason || `Locality ${updated.name} updated`,
+        });
+
+        return res.status(200).json({ message: "Locality updated successfully", locality: updated, configurationVersion });
+    } catch (error: any) {
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+export const deleteLocality = async (req: Request, res: Response) => {
+    try {
+        const { id, localityId } = req.params as { id: string; localityId: string };
+        const existing = await (prisma as any).locality.findUnique({ where: { id: localityId } });
+        if (!existing || existing.districtId !== id) {
+            return res.status(404).json({ message: "Locality not found" });
+        }
+        await (prisma as any).locality.delete({ where: { id: localityId } });
+        await logAudit(req, "LOCALITY", localityId, "DELETE_LOCALITY", existing, null);
+        invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "LOCALITY",
+            entityId: localityId,
+            districtId: id,
+            reason: `Locality ${existing.name} deleted`,
+        });
+        return res.status(200).json({ message: "Locality deleted successfully", configurationVersion });
+    } catch (error: any) {
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+// ─── Global Service Area Directory & Coverage Diagnostics ───────────────────
+
+export const getServiceAreaDirectory = async (req: Request, res: Response) => {
+    try {
+        const { state, districtId, townId, localityId, postalCode, status, search } = req.query as Record<string, string>;
+
+        const [states, districts, areas, unconfiguredReqs] = await Promise.all([
+            prisma.state.findMany({ select: { name: true, isActive: true } }),
+            prisma.city.findMany({
+                where: {
+                    ...(state ? { state: { equals: state.trim(), mode: "insensitive" } } : {}),
+                    ...(districtId ? { id: districtId } : {}),
+                },
+                include: { cityTowns: true },
+            }),
+            prisma.serviceArea.findMany({
+                where: {
+                    ...(districtId ? { districtId } : {}),
+                    ...(townId ? { cityTownId: townId } : {}),
+                    ...(localityId ? { localityId } : {}),
+                    ...(postalCode ? { postalCodes: { has: postalCode.trim() } } : {}),
+                },
+                include: {
+                    district: true,
+                    cityTown: true,
+                    locality: true,
+                },
+                orderBy: { name: "asc" },
+            }),
+            prisma.locationRequest.findMany({
+                where: {
+                    status: { in: ["PENDING", "REVIEWED"] },
+                    ...(state ? { state: { equals: state.trim(), mode: "insensitive" } } : {}),
+                },
+                orderBy: [{ occurrenceCount: "desc" }, { createdAt: "desc" }],
+                take: 100,
+            }),
+        ]);
+
+        const stateActiveMap = new Map(states.map((s) => [s.name.toLowerCase(), s.isActive]));
+        const q = search?.trim().toLowerCase() || "";
+
+        const directoryItems = areas
+            .map((a: any) => {
+                const sActive = stateActiveMap.get(String(a.district?.state || "").toLowerCase()) ?? true;
+                const dActive = Boolean(a.district?.isActive && !a.district?.maintenanceMode && a.district?.launchStatus === "LAUNCHED");
+                const tActive = a.cityTown ? Boolean(a.cityTown.isActive) : true;
+                const lActive = a.locality ? Boolean(a.locality.isActive) : true;
+                const effectiveActive = Boolean(sActive && dActive && tActive && lActive && a.isActive);
+
+                return {
+                    id: a.id,
+                    type: "SERVICE_AREA" as const,
+                    name: a.name,
+                    state: a.district?.state || "",
+                    districtId: a.districtId,
+                    districtName: a.district?.displayName || a.district?.name || "",
+                    townId: a.cityTownId,
+                    townName: a.cityTown?.displayName || a.cityTown?.name || null,
+                    localityId: a.localityId,
+                    localityName: a.locality?.displayName || a.locality?.name || null,
+                    postalCodes: a.postalCodes || [],
+                    geometryType: a.geometryType || (a.boundaries ? "POLYGON" : "NONE"),
+                    isActive: Boolean(a.isActive),
+                    effectiveActive,
+                    status: effectiveActive ? "ENABLED" : "DISABLED",
+                    priority: a.priority || 0,
+                };
+            })
+            .filter((item: any) => {
+                if (state && item.state.toLowerCase() !== state.trim().toLowerCase()) return false;
+                if (status === "ENABLED" && !item.effectiveActive) return false;
+                if (status === "DISABLED" && item.effectiveActive) return false;
+                if (status === "UNCONFIGURED") return false;
+                if (q) {
+                    const hit =
+                        item.name.toLowerCase().includes(q) ||
+                        item.districtName.toLowerCase().includes(q) ||
+                        (item.townName || "").toLowerCase().includes(q) ||
+                        (item.localityName || "").toLowerCase().includes(q) ||
+                        item.postalCodes.some((p: string) => p.includes(q));
+                    if (!hit) return false;
+                }
+                return true;
+            });
+
+        const unconfiguredItems =
+            status === "ENABLED" || status === "DISABLED"
+                ? []
+                : unconfiguredReqs
+                      .map((r: any) => ({
+                          id: r.id,
+                          type: "UNCONFIGURED" as const,
+                          name: r.locality || r.city || r.district || r.address || "Unknown Location",
+                          state: r.state,
+                          districtId: null,
+                          districtName: r.district || "",
+                          townId: null,
+                          townName: r.city || null,
+                          localityId: null,
+                          localityName: r.locality || null,
+                          postalCodes: r.postalCode ? [r.postalCode] : [],
+                          geometryType: "NONE",
+                          isActive: false,
+                          effectiveActive: false,
+                          status: "UNCONFIGURED",
+                          occurrenceCount: r.occurrenceCount || 1,
+                          latitude: r.latitude ? Number(r.latitude) : null,
+                          longitude: r.longitude ? Number(r.longitude) : null,
+                      }))
+                      .filter((item: any) => {
+                          if (postalCode && !item.postalCodes.includes(postalCode.trim())) return false;
+                          if (q) {
+                              return (
+                                  item.name.toLowerCase().includes(q) ||
+                                  item.districtName.toLowerCase().includes(q) ||
+                                  (item.localityName || "").toLowerCase().includes(q) ||
+                                  item.postalCodes.some((p: string) => p.includes(q))
+                              );
+                          }
+                          return true;
+                      });
+
+        return res.status(200).json({
+            items: status === "UNCONFIGURED" ? unconfiguredItems : [...directoryItems, ...unconfiguredItems],
+            serviceAreasCount: directoryItems.length,
+            unconfiguredCount: unconfiguredItems.length,
+            districtsCount: districts.length,
+        });
+    } catch (error: any) {
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+export const diagnoseCoverage = async (req: Request, res: Response) => {
+    try {
+        const src = req.method === "GET" ? req.query : req.body ?? {};
+        const lat = src.lat ?? src.latitude;
+        const lng = src.lng ?? src.longitude;
+        const effectiveLat = lat !== undefined && lat !== "" ? Number(lat) : undefined;
+        const effectiveLng = lng !== undefined && lng !== "" ? Number(lng) : undefined;
+
+        const result = await ServiceabilityService.checkServiceability({
+            state: src.state ? String(src.state).trim() : undefined,
+            district: src.district ? String(src.district).trim() : undefined,
+            city: src.city ? String(src.city).trim() : undefined,
+            town: src.town ? String(src.town).trim() : undefined,
+            locality: (src.locality || src.serviceArea || src.area) ? String(src.locality || src.serviceArea || src.area).trim() : undefined,
+            postalCode: (src.postalCode || src.pincode) ? String(src.postalCode || src.pincode).trim() : undefined,
+            address: src.address ? String(src.address).trim() : undefined,
+            placeId: src.placeId ? String(src.placeId).trim() : undefined,
+            latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
+            longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
+            userRole: (src.userRole || src.role || "CUSTOMER").toString().toUpperCase() as any,
+            recordUnknown: false,
+        });
+
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.status(200).json(result);
+    } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
 };

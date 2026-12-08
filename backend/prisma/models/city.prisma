@@ -25,6 +25,7 @@ model City {
   updatedAt               DateTime  @updatedAt
 
   cityTowns    CityTown[]
+  localities   Locality[]
   serviceAreas ServiceArea[]
 
   @@index([name])

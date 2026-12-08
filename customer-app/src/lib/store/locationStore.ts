@@ -1,10 +1,18 @@
 import { create } from 'zustand';
 
+export type AvailabilityStatus =
+  | 'AVAILABLE'
+  | 'DISABLED'
+  | 'UNCONFIGURED'
+  | 'COMING_SOON'
+  | 'LOCATION_REQUIRED'
+  | 'LOCATION_VERIFICATION_REQUIRED';
+
 export interface ServiceabilityDetails {
   isServiceable?: boolean;
   serviceable?: boolean;
   status?: string;
-  availabilityStatus?: 'AVAILABLE' | 'COMING_SOON' | 'LOCATION_REQUIRED' | 'LOCATION_VERIFICATION_REQUIRED';
+  availabilityStatus?: AvailabilityStatus;
   detailStatus?: string;
   reason?: string;
   inheritedStatus?: string;
@@ -28,11 +36,50 @@ export interface ServiceabilityDetails {
   serviceArea?: string;
   locality?: string;
   postalCode?: string;
+  pincode?: string;
   districtId?: string;
   townId?: string;
   serviceAreaId?: string;
+  localityId?: string | null;
+  matchedServiceArea?: {
+    id: string;
+    name: string;
+    slug?: string;
+    locality?: string | null;
+    geometryType?: string | null;
+    priority?: number;
+  } | null;
+  resolvedAddress?: {
+    formattedAddress?: string;
+    road?: string;
+    locality?: string;
+    city?: string;
+    town?: string;
+    district?: string;
+    state?: string;
+    pincode?: string;
+    placeId?: string;
+  } | null;
+  coordinates?: { lat: number; lng: number } | null;
+  unknownRequestRecorded?: boolean;
+  unknownRequestId?: string | null;
   configurationVersion?: number;
   message?: string;
+}
+
+export function normalizeAvailabilityStatus(status: unknown, serviceable: boolean): AvailabilityStatus {
+  const upper = String(status || '').toUpperCase();
+  if (
+    upper === 'AVAILABLE' ||
+    upper === 'DISABLED' ||
+    upper === 'UNCONFIGURED' ||
+    upper === 'COMING_SOON' ||
+    upper === 'LOCATION_REQUIRED' ||
+    upper === 'LOCATION_VERIFICATION_REQUIRED'
+  ) {
+    return upper as AvailabilityStatus;
+  }
+  return serviceable ? 'AVAILABLE' : 'UNCONFIGURED';
 }
 
 export interface DetectedCoordinates {
@@ -81,6 +128,7 @@ interface LocationState {
   selectedDistrictId: string | null;
   selectedTownId: string | null;
   selectedServiceAreaId: string | null;
+  selectedPlaceId?: string;
   selectedState: string;
   selectedDistrict: string;
   selectedTown: string;
@@ -90,10 +138,11 @@ interface LocationState {
   selectedLongitude?: number;
   formattedAddress?: string;
   isManualSelection: boolean;
-  
+  isLocationHydrated: boolean;
+
   // 5. Location availability & serviceability status
   isServiceable: boolean;
-  availabilityStatus: 'AVAILABLE' | 'COMING_SOON' | 'LOCATION_REQUIRED' | 'LOCATION_VERIFICATION_REQUIRED';
+  availabilityStatus: AvailabilityStatus;
   configurationVersion: number | null;
   isCheckingServiceability: boolean;
   isDetectingLocation: boolean;
@@ -125,6 +174,8 @@ interface LocationState {
       latitude?: number;
       longitude?: number;
       formattedAddress?: string;
+      placeId?: string;
+      source?: string;
     }
   ) => Promise<boolean>;
   checkLocationServiceability: (state?: string, district?: string, districtId?: string) => Promise<boolean>;
@@ -160,6 +211,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
   selectedDistrictId: null,
   selectedTownId: null,
   selectedServiceAreaId: null,
+  selectedPlaceId: undefined,
   selectedState: '',
   selectedDistrict: '',
   selectedTown: '',
@@ -169,6 +221,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
   selectedLongitude: undefined,
   formattedAddress: undefined,
   isManualSelection: false,
+  isLocationHydrated: false,
   
   // Serviceability state
   isServiceable: false,
@@ -197,8 +250,9 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     const postalCode = cur.selectedPostalCode;
     const lat = cur.selectedLatitude ?? cur.detectedCoordinates?.latitude;
     const lng = cur.selectedLongitude ?? cur.detectedCoordinates?.longitude;
+    const hasCoords = lat !== undefined && lng !== undefined && Number.isFinite(lat) && Number.isFinite(lng);
 
-    if (!state && !district && !districtId && !town && !locality && !postalCode && (lat === undefined || lng === undefined)) {
+    if (!state && !district && !districtId && !town && !locality && !postalCode && !hasCoords) {
       set({ isServiceable: false, availabilityStatus: 'LOCATION_REQUIRED', serviceabilityDetails: null });
       return false;
     }
@@ -208,45 +262,75 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       const queryParams = new URLSearchParams();
       if (state) queryParams.set('state', state);
       if (district) queryParams.set('district', district);
-      if (districtId) queryParams.set('districtId', districtId);
-      if (townId) queryParams.set('townId', townId);
-      if (serviceAreaId) queryParams.set('serviceAreaId', serviceAreaId);
+      if (districtId && !hasCoords) queryParams.set('districtId', districtId);
+      if (townId && !hasCoords) queryParams.set('townId', townId);
+      if (serviceAreaId && !hasCoords) queryParams.set('serviceAreaId', serviceAreaId);
       if (town) queryParams.set('town', town);
       if (locality) queryParams.set('locality', locality);
       if (postalCode) queryParams.set('postalCode', postalCode);
-      if (lat !== undefined && lng !== undefined) {
+      if (cur.selectedPlaceId) queryParams.set('placeId', cur.selectedPlaceId);
+      if (cur.formattedAddress) queryParams.set('formattedAddress', cur.formattedAddress);
+      if (hasCoords) {
         queryParams.set('lat', String(lat));
         queryParams.set('lng', String(lng));
       }
       queryParams.set('role', 'CUSTOMER');
       queryParams.set('userRole', 'CUSTOMER');
+      queryParams.set('source', 'CUSTOMER_WEB');
 
       const res = await fetch(`/api/serviceability/check?${queryParams.toString()}`, { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         const serviceable = Boolean(data.serviceable ?? data.isServiceable);
-        const availabilityStatus =
-          data.status === 'LOCATION_REQUIRED' ||
-          data.status === 'LOCATION_VERIFICATION_REQUIRED' ||
-          data.status === 'COMING_SOON' ||
-          data.status === 'AVAILABLE'
-            ? data.status
-            : serviceable
-              ? 'AVAILABLE'
-              : 'COMING_SOON';
+        const availabilityStatus = normalizeAvailabilityStatus(data.status, serviceable);
+        const updatedState = data.state || state || '';
+        const updatedDistrict = data.district || district || '';
+        const updatedTown = data.town || town || '';
+        const updatedLocality = data.locality || data.matchedServiceArea?.locality || data.serviceArea || locality || '';
+        const updatedPostalCode = data.postalCode || data.pincode || postalCode || '';
+        const updatedConfigVersion = data.configurationVersion ?? get().configurationVersion;
+        const updatedFormattedAddress = data.resolvedAddress?.formattedAddress || cur.formattedAddress;
+
         set({
           isServiceable: serviceable,
           availabilityStatus,
-          configurationVersion: data.configurationVersion ?? get().configurationVersion,
+          configurationVersion: updatedConfigVersion,
           serviceabilityDetails: data,
-          selectedDistrictId: data.districtId || districtId || null,
-          selectedTownId: data.townId || townId || null,
-          selectedServiceAreaId: data.serviceAreaId || serviceAreaId || null,
-          selectedTown: data.town || town || '',
-          selectedLocality: data.locality || data.serviceArea || locality || '',
-          selectedPostalCode: data.postalCode || postalCode || '',
+          selectedState: updatedState,
+          selectedDistrict: updatedDistrict,
+          selectedDistrictId: data.districtId || null,
+          selectedTownId: data.townId || null,
+          selectedServiceAreaId: data.serviceAreaId || null,
+          selectedTown: updatedTown,
+          selectedLocality: updatedLocality,
+          selectedPostalCode: updatedPostalCode,
+          formattedAddress: updatedFormattedAddress,
           isCheckingServiceability: false,
         });
+
+        if (typeof window !== 'undefined' && (updatedDistrict || updatedLocality || updatedPostalCode || hasCoords)) {
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+              addressId: cur.selectedAddressId,
+              districtId: data.districtId || null,
+              townId: data.townId || null,
+              serviceAreaId: data.serviceAreaId || null,
+              placeId: cur.selectedPlaceId,
+              state: updatedState,
+              district: updatedDistrict,
+              town: updatedTown,
+              locality: updatedLocality,
+              postalCode: updatedPostalCode,
+              latitude: lat,
+              longitude: lng,
+              formattedAddress: updatedFormattedAddress,
+              isManual: cur.isManualSelection,
+              configurationVersion: updatedConfigVersion,
+            }));
+          } catch {
+            // Storage quota or private browsing
+          }
+        }
         return serviceable;
       }
     } catch (err) {
@@ -258,7 +342,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
 
   revalidateIfConfigStale: async (force = false) => {
     const cur = get();
-    if (!cur.selectedDistrict && !cur.selectedPostalCode && !cur.selectedDistrictId && cur.selectedLatitude === undefined) {
+    if (!cur.selectedDistrict && !cur.selectedLocality && !cur.selectedPostalCode && !cur.selectedDistrictId && cur.selectedLatitude === undefined) {
       return;
     }
     if (force) {
@@ -292,38 +376,47 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     const sanitizedDistrict = district || extra?.city || '';
     const sanitizedState = state || '';
     const sanitizedTown = extra?.town || '';
-    const sanitizedLocality = extra?.serviceArea || extra?.locality || '';
+    const sanitizedLocality = extra?.locality || extra?.serviceArea || '';
     const sanitizedPostalCode = extra?.postalCode || '';
     const sanitizedLat = extra?.latitude;
     const sanitizedLng = extra?.longitude;
+    const hasCoords = sanitizedLat !== undefined && sanitizedLng !== undefined && Number.isFinite(sanitizedLat) && Number.isFinite(sanitizedLng);
 
-    if (!sanitizedState && !sanitizedDistrict && !districtId && !sanitizedPostalCode && sanitizedLat === undefined) {
+    if (!sanitizedState && !sanitizedDistrict && !sanitizedLocality && !districtId && !sanitizedPostalCode && !hasCoords) {
       set({
         selectedAddressId: addressId,
         selectedState: '',
         selectedDistrict: '',
+        selectedTown: '',
+        selectedLocality: '',
+        selectedPostalCode: '',
+        selectedLatitude: undefined,
+        selectedLongitude: undefined,
         isServiceable: false,
         availabilityStatus: 'LOCATION_REQUIRED',
+        isLocationHydrated: true,
         isCheckingServiceability: false,
       });
       return false;
     }
 
-    set({ 
+    set({
       selectedAddressId: addressId,
       selectedDistrictId: districtId,
       selectedTownId: townId,
       selectedServiceAreaId: serviceAreaId,
-      selectedState: sanitizedState, 
+      selectedPlaceId: extra?.placeId,
+      selectedState: sanitizedState,
       selectedDistrict: sanitizedDistrict,
       selectedTown: sanitizedTown,
       selectedLocality: sanitizedLocality,
       selectedPostalCode: sanitizedPostalCode,
       selectedLatitude: sanitizedLat,
       selectedLongitude: sanitizedLng,
-      formattedAddress: extra?.formattedAddress || get().formattedAddress,
+      formattedAddress: extra?.formattedAddress,
       confirmedLocation: sanitizedState && sanitizedDistrict ? { state: sanitizedState, district: sanitizedDistrict } : null,
       isManualSelection: isManual,
+      isLocationHydrated: true,
       isCheckingServiceability: true,
     });
 
@@ -338,15 +431,18 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       if (sanitizedTown) queryParams.set('town', sanitizedTown);
       if (sanitizedLocality) queryParams.set('locality', sanitizedLocality);
       if (sanitizedPostalCode) queryParams.set('postalCode', sanitizedPostalCode);
-      if (sanitizedLat !== undefined && sanitizedLng !== undefined) {
+      if (extra?.placeId) queryParams.set('placeId', extra.placeId);
+      if (extra?.formattedAddress) queryParams.set('formattedAddress', extra.formattedAddress);
+      if (hasCoords) {
         queryParams.set('lat', String(sanitizedLat));
         queryParams.set('lng', String(sanitizedLng));
       }
-      if (districtId) queryParams.set('districtId', districtId);
-      if (townId) queryParams.set('townId', townId);
-      if (serviceAreaId) queryParams.set('serviceAreaId', serviceAreaId);
+      if (districtId && !hasCoords) queryParams.set('districtId', districtId);
+      if (townId && !hasCoords) queryParams.set('townId', townId);
+      if (serviceAreaId && !hasCoords) queryParams.set('serviceAreaId', serviceAreaId);
       queryParams.set('role', 'CUSTOMER');
       queryParams.set('userRole', 'CUSTOMER');
+      queryParams.set('source', extra?.source || 'CUSTOMER_WEB');
 
       const res = await fetch(`/api/serviceability/check?${queryParams.toString()}`, { cache: 'no-store' });
       if (res.ok) {
@@ -357,23 +453,16 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       console.warn('Failed to verify serviceability during setLocation:', err);
     }
 
-    const finalDistrictId = details?.districtId || districtId;
-    const finalTownId = details?.townId || townId;
-    const finalServiceAreaId = details?.serviceAreaId || serviceAreaId;
+    const finalDistrictId = details?.districtId || (!hasCoords ? districtId : null);
+    const finalTownId = details?.townId || (!hasCoords ? townId : null);
+    const finalServiceAreaId = details?.serviceAreaId || (!hasCoords ? serviceAreaId : null);
     const finalState = details?.state || sanitizedState;
     const finalDistrict = details?.district || sanitizedDistrict;
     const finalTown = details?.town || sanitizedTown;
-    const finalLocality = details?.locality || details?.serviceArea || sanitizedLocality;
-    const finalPostalCode = details?.postalCode || sanitizedPostalCode;
-    const availabilityStatus =
-      details?.status === 'LOCATION_REQUIRED' ||
-      details?.status === 'LOCATION_VERIFICATION_REQUIRED' ||
-      details?.status === 'COMING_SOON' ||
-      details?.status === 'AVAILABLE'
-        ? (details.status as any)
-        : serviceable
-          ? 'AVAILABLE'
-          : 'COMING_SOON';
+    const finalLocality = details?.locality || details?.matchedServiceArea?.locality || details?.serviceArea || sanitizedLocality;
+    const finalPostalCode = details?.postalCode || details?.pincode || sanitizedPostalCode;
+    const finalFormattedAddress = details?.resolvedAddress?.formattedAddress || extra?.formattedAddress;
+    const availabilityStatus = normalizeAvailabilityStatus(details?.status, serviceable);
 
     set({
       isServiceable: serviceable,
@@ -385,19 +474,21 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       selectedTown: finalTown,
       selectedLocality: finalLocality,
       selectedPostalCode: finalPostalCode,
+      formattedAddress: finalFormattedAddress,
       selectedDistrictId: finalDistrictId || null,
       selectedTownId: finalTownId || null,
       selectedServiceAreaId: finalServiceAreaId || null,
       isCheckingServiceability: false,
     });
 
-    if (typeof window !== 'undefined' && (finalDistrict || finalPostalCode || sanitizedLat !== undefined)) {
+    if (typeof window !== 'undefined' && (finalDistrict || finalLocality || finalPostalCode || hasCoords)) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({
           addressId,
           districtId: finalDistrictId,
           townId: finalTownId,
           serviceAreaId: finalServiceAreaId,
+          placeId: extra?.placeId,
           state: finalState,
           district: finalDistrict,
           town: finalTown,
@@ -405,7 +496,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
           postalCode: finalPostalCode,
           latitude: sanitizedLat,
           longitude: sanitizedLng,
-          formattedAddress: extra?.formattedAddress,
+          formattedAddress: finalFormattedAddress,
           isManual,
           configurationVersion: details?.configurationVersion ?? get().configurationVersion,
         }));
@@ -453,62 +544,71 @@ export const useLocationStore = create<LocationState>((set, get) => ({
               longitude,
               userRole: 'CUSTOMER',
               role: 'CUSTOMER',
+              source: 'CUSTOMER_WEB',
             }),
           });
 
           if (res.ok) {
             const data = await res.json();
-            const resolved = data.resolvedLocation;
+            const resolved = data.resolvedLocation || data.place;
             const serviceability = data.serviceability;
 
-            if (resolved && (resolved.district || resolved.city || resolved.postalCode)) {
-              const district = resolved.district || resolved.city || '';
-              const state = resolved.state || '';
-              const isServiceable = serviceability ? Boolean(serviceability.isServiceable) : false;
+            if (resolved && (resolved.district || resolved.city || resolved.locality || resolved.postalCode)) {
+              const district = resolved.district || serviceability?.district || resolved.city || '';
+              const state = resolved.state || serviceability?.state || '';
+              const town = resolved.town || serviceability?.town || '';
+              const locality = resolved.locality || resolved.area || serviceability?.locality || resolved.serviceArea || '';
+              const postalCode = resolved.postalCode || resolved.pincode || serviceability?.postalCode || '';
+              const isServiceable = serviceability ? Boolean(serviceability.serviceable ?? serviceability.isServiceable) : false;
+              const availabilityStatus = normalizeAvailabilityStatus(serviceability?.status, isServiceable);
 
               set({
                 detectedCoordinates: coords,
                 selectedLatitude: latitude,
                 selectedLongitude: longitude,
                 actualLocation: {
-                  districtId: resolved.districtId || serviceability?.districtId,
-                  townId: resolved.townId || serviceability?.townId,
-                  serviceAreaId: resolved.serviceAreaId || serviceability?.serviceAreaId,
+                  districtId: serviceability?.districtId || resolved.districtId,
+                  townId: serviceability?.townId || resolved.townId,
+                  serviceAreaId: serviceability?.serviceAreaId || resolved.serviceAreaId,
                   state,
                   district,
                   city: resolved.city || district,
-                  town: resolved.town || serviceability?.town,
-                  serviceArea: resolved.serviceArea || resolved.area || serviceability?.serviceArea,
-                  postalCode: resolved.postalCode || serviceability?.postalCode,
+                  town,
+                  serviceArea: serviceability?.serviceArea || resolved.serviceArea || locality,
+                  postalCode,
                   formattedAddress: resolved.formattedAddress,
                 },
-                selectedDistrictId: resolved.districtId || serviceability?.districtId || null,
-                selectedTownId: resolved.townId || serviceability?.townId || null,
-                selectedServiceAreaId: resolved.serviceAreaId || serviceability?.serviceAreaId || null,
+                confirmedLocation: state && district ? { state, district } : null,
+                selectedDistrictId: serviceability?.districtId || resolved.districtId || null,
+                selectedTownId: serviceability?.townId || resolved.townId || null,
+                selectedServiceAreaId: serviceability?.serviceAreaId || resolved.serviceAreaId || null,
+                selectedPlaceId: resolved.placeId,
                 selectedState: state,
                 selectedDistrict: district,
-                selectedTown: resolved.town || serviceability?.town || '',
-                selectedLocality: resolved.serviceArea || resolved.area || serviceability?.locality || '',
-                selectedPostalCode: resolved.postalCode || serviceability?.postalCode || '',
+                selectedTown: town,
+                selectedLocality: locality,
+                selectedPostalCode: postalCode,
                 formattedAddress: resolved.formattedAddress,
                 isServiceable,
-                availabilityStatus: isServiceable ? 'AVAILABLE' : 'COMING_SOON',
+                availabilityStatus,
                 configurationVersion: serviceability?.configurationVersion ?? get().configurationVersion,
                 serviceabilityDetails: serviceability || null,
                 isDetectingLocation: false,
                 isManualSelection: false,
+                isLocationHydrated: true,
                 locationPermissionDenied: false,
               });
 
               localStorage.setItem(STORAGE_KEY, JSON.stringify({
-                districtId: resolved.districtId || serviceability?.districtId,
-                townId: resolved.townId || serviceability?.townId,
-                serviceAreaId: resolved.serviceAreaId || serviceability?.serviceAreaId,
+                districtId: serviceability?.districtId || resolved.districtId || null,
+                townId: serviceability?.townId || resolved.townId || null,
+                serviceAreaId: serviceability?.serviceAreaId || resolved.serviceAreaId || null,
+                placeId: resolved.placeId,
                 state,
                 district,
-                town: resolved.town || serviceability?.town || '',
-                locality: resolved.serviceArea || resolved.area || serviceability?.locality || '',
-                postalCode: resolved.postalCode || serviceability?.postalCode || '',
+                town,
+                locality,
+                postalCode,
                 latitude,
                 longitude,
                 formattedAddress: resolved.formattedAddress,
@@ -521,14 +621,16 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         } catch (err) {
           console.warn('Coordinates resolution failed:', err);
         }
-        
+
+        const hasExisting = Boolean(get().selectedDistrict || get().selectedPostalCode || get().selectedLatitude !== undefined);
         // If resolution failed without a resolved district, ask for verification rather than showing Coming Soon
         set({
           isDetectingLocation: false,
-          isServiceable: false,
-          availabilityStatus: get().selectedDistrict ? get().availabilityStatus : 'LOCATION_VERIFICATION_REQUIRED',
+          isLocationHydrated: true,
+          isServiceable: hasExisting ? get().isServiceable : false,
+          availabilityStatus: hasExisting ? get().availabilityStatus : 'LOCATION_VERIFICATION_REQUIRED',
         });
-        if (!get().selectedDistrict) {
+        if (!hasExisting) {
           set({ addressSelectorOpen: true });
         }
       },
@@ -539,11 +641,14 @@ export const useLocationStore = create<LocationState>((set, get) => ({
             localStorage.setItem(DENIED_KEY, 'true');
           } catch {}
         }
+        const hasExisting = Boolean(get().selectedDistrict || get().selectedPostalCode || get().selectedLatitude !== undefined);
         set({
           locationPermissionDenied: true,
           isDetectingLocation: false,
+          isLocationHydrated: true,
+          availabilityStatus: hasExisting ? get().availabilityStatus : 'LOCATION_REQUIRED',
         });
-        if (!get().selectedDistrict) {
+        if (!hasExisting) {
           set({ addressSelectorOpen: true });
         }
       },
@@ -560,12 +665,13 @@ export const useLocationStore = create<LocationState>((set, get) => ({
 
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (parsed.district || parsed.postalCode || parsed.latitude !== undefined) {
+        if (parsed.district || parsed.locality || parsed.postalCode || (parsed.latitude !== undefined && parsed.longitude !== undefined)) {
           set({
             selectedAddressId: parsed.addressId || null,
             selectedDistrictId: parsed.districtId || null,
             selectedTownId: parsed.townId || null,
             selectedServiceAreaId: parsed.serviceAreaId || null,
+            selectedPlaceId: parsed.placeId,
             selectedState: parsed.state || '',
             selectedDistrict: parsed.district || '',
             selectedTown: parsed.town || '',
@@ -577,6 +683,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
             isManualSelection: Boolean(parsed.isManual),
             configurationVersion: parsed.configurationVersion ?? null,
             locationPermissionDenied: isDenied,
+            isLocationHydrated: true,
           });
 
           // Always revalidate against backend Single Source of Truth
@@ -588,15 +695,17 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       // Fresh visit with no stored location: attempt GPS detection if not denied
       if (!isDenied) {
         await get().detectLocation(false);
+        set({ isLocationHydrated: true });
       } else {
         set({
           locationPermissionDenied: true,
           availabilityStatus: 'LOCATION_REQUIRED',
+          isLocationHydrated: true,
           addressSelectorOpen: true,
         });
       }
     } catch {
-      set({ availabilityStatus: 'LOCATION_REQUIRED', addressSelectorOpen: true });
+      set({ availabilityStatus: 'LOCATION_REQUIRED', isLocationHydrated: true, addressSelectorOpen: true });
     }
   },
 }));

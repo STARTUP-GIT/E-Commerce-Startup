@@ -121,9 +121,11 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
         const res = await axiosInstance.post('/api/locations/resolve', {
           latitude: lat,
           longitude: lng,
+          role: 'SELLER',
           userRole: 'SELLER',
+          source: 'SELLER_MOBILE',
         });
-        const loc = res.data?.resolvedLocation;
+        const loc = res.data?.resolvedLocation || res.data?.place;
         if (loc) {
           if (loc.placeId) setPlaceId(loc.placeId);
           // Preserve manual edits if already typed by seller

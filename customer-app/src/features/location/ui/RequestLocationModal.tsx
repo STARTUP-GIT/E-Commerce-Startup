@@ -9,7 +9,20 @@ import { Button } from '@/shared/components/Button';
 import { MapPin, Mail, User, Phone, FileText, CheckCircle2, AlertCircle, Loader2, X, Sparkles } from 'lucide-react';
 
 export function RequestLocationModal() {
-  const { requestModalOpen, setRequestModalOpen, selectedDistrict, selectedState } = useLocationStore();
+  const {
+    requestModalOpen,
+    setRequestModalOpen,
+    selectedDistrict,
+    selectedState,
+    selectedTown,
+    selectedLocality,
+    selectedPostalCode,
+    selectedLatitude,
+    selectedLongitude,
+    detectedCoordinates,
+    formattedAddress,
+    selectedPlaceId,
+  } = useLocationStore();
   const { data: session } = useSession();
 
   const [name, setName] = useState('');
@@ -53,11 +66,19 @@ export function RequestLocationModal() {
         body: JSON.stringify({
           state: selectedState,
           district: selectedDistrict,
+          city: selectedTown || selectedDistrict,
+          locality: selectedLocality || undefined,
+          postalCode: selectedPostalCode || undefined,
+          latitude: selectedLatitude ?? detectedCoordinates?.latitude,
+          longitude: selectedLongitude ?? detectedCoordinates?.longitude,
+          formattedAddress: formattedAddress || undefined,
+          placeId: selectedPlaceId || undefined,
           requesterName: name.trim() || undefined,
           requesterEmail: email.trim(),
           requesterPhone: phone.trim() || undefined,
           notes: notes.trim() || undefined,
           requestType: 'CUSTOMER',
+          source: 'CUSTOMER_WEB',
         }),
       });
 

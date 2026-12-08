@@ -7,12 +7,19 @@ export interface DeliveryEligibilityResult {
   isDeliveryEligible: boolean;
   status:
     | "AVAILABLE"
+    | "DISABLED"
+    | "UNCONFIGURED"
+    | "LOCATION_REQUIRED"
+    | "LOCATION_VERIFICATION_REQUIRED"
     | "COMING_SOON"
     | "DISTRICT_DISABLED"
     | "TOWN_DISABLED"
     | "SERVICE_AREA_DISABLED"
     | "MAINTENANCE"
     | "LOCATION_UNRESOLVED";
+  canonicalStatus?: "AVAILABLE" | "DISABLED" | "UNCONFIGURED" | "LOCATION_REQUIRED" | "LOCATION_VERIFICATION_REQUIRED";
+  reason?: string;
+  configurationVersion?: number;
   message: string;
   comingSoonMessage?: string | null;
   resolvedLocation: {
@@ -21,6 +28,8 @@ export interface DeliveryEligibilityResult {
     districtId?: string;
     town?: string;
     townId?: string;
+    locality?: string;
+    localityId?: string;
     serviceArea?: string;
     serviceAreaId?: string;
     postalCode?: string;
@@ -28,6 +37,7 @@ export interface DeliveryEligibilityResult {
     latitude?: number;
     longitude?: number;
   };
+  matchedServiceArea?: any;
   operationalCoverage?: {
     primaryActiveCity: string | null;
     totalOperationalDistricts: number;
@@ -142,28 +152,33 @@ export class DeliveryLocationService {
       latitude: params.latitude,
       longitude: params.longitude,
       userRole: "DELIVERY",
+      source: "DELIVERY_SERVICE",
     });
 
     let mappedStatus: DeliveryEligibilityResult["status"] = "AVAILABLE";
     if (!result.isServiceable) {
-      if (result.status === "UNKNOWN" || result.status === "LOCATION_UNRESOLVED" || result.status === "NOT_SERVICEABLE") {
+      if (result.status === "LOCATION_VERIFICATION_REQUIRED" || result.status === "LOCATION_REQUIRED") {
         mappedStatus = "LOCATION_UNRESOLVED";
+      } else if (result.status === "UNCONFIGURED") {
+        mappedStatus = "UNCONFIGURED";
       } else if (
-        result.status === "DISTRICT_DISABLED" ||
-        result.status === "TOWN_DISABLED" ||
-        result.status === "SERVICE_AREA_DISABLED" ||
-        result.status === "MAINTENANCE" ||
-        result.status === "COMING_SOON"
+        result.detailStatus === "DISTRICT_DISABLED" ||
+        result.detailStatus === "TOWN_DISABLED" ||
+        result.detailStatus === "SERVICE_AREA_DISABLED" ||
+        result.detailStatus === "MAINTENANCE"
       ) {
-        mappedStatus = result.status;
+        mappedStatus = result.detailStatus;
       } else {
-        mappedStatus = "COMING_SOON";
+        mappedStatus = "DISABLED";
       }
     }
 
     return {
       isDeliveryEligible: Boolean(result.isServiceable && result.deliveryEnabled),
       status: mappedStatus,
+      canonicalStatus: result.status,
+      reason: result.reason,
+      configurationVersion: result.configurationVersion,
       message: result.message,
       comingSoonMessage: result.comingSoonMessage,
       resolvedLocation: {
@@ -172,12 +187,16 @@ export class DeliveryLocationService {
         districtId: result.districtId,
         town: result.town || result.city,
         townId: result.townId,
+        locality: result.locality,
+        localityId: result.localityId,
         serviceArea: result.serviceArea,
         serviceAreaId: result.serviceAreaId,
         postalCode: result.postalCode,
+        formattedAddress: result.resolvedAddress?.formattedAddress,
         latitude: params.latitude,
         longitude: params.longitude,
       },
+      matchedServiceArea: result.matchedServiceArea,
       operationalCoverage: operationalCoverageSummary,
     };
   }

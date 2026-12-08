@@ -4,11 +4,12 @@ import {
   Text,
   Modal,
   TouchableOpacity,
+  TextInput,
   ScrollView,
   StyleSheet,
   ActivityIndicator,
 } from 'react-native';
-import { MapPin, X, Check, Plus, Globe } from 'lucide-react-native';
+import { MapPin, X, Search } from 'lucide-react-native';
 import { useLocation } from '../context/LocationContext';
 import { useAuth } from '../context/AuthContext';
 import { locationService, Address } from '../services/location.service';
@@ -37,6 +38,57 @@ export const AddressSelectorModal: React.FC = () => {
   const [customDistrict, setCustomDistrict] = useState('');
   const [districts, setDistricts] = useState<string[]>([]);
   const [isLoadingDistricts, setIsLoadingDistricts] = useState(false);
+
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [placeResults, setPlaceResults] = useState<any[]>([]);
+  const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
+
+  useEffect(() => {
+    const q = placeQuery.trim();
+    if (q.length < 3) {
+      setPlaceResults([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setIsSearchingPlaces(true);
+      try {
+        const results = await locationService.searchAddresses(q);
+        setPlaceResults(results);
+      } finally {
+        setIsSearchingPlaces(false);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [placeQuery]);
+
+  const handleSelectPrediction = async (prediction: any) => {
+    let resolved = prediction;
+    if (prediction.placeId) {
+      const details = await locationService.getPlaceDetails(prediction.placeId);
+      if (details?.place) {
+        resolved = details.place;
+      }
+    }
+    await setLocation(
+      null,
+      resolved.state || '',
+      resolved.district || resolved.city || '',
+      true,
+      {
+        city: resolved.city,
+        town: resolved.town,
+        locality: resolved.locality || resolved.area || '',
+        postalCode: resolved.postalCode || resolved.pincode || '',
+        latitude: resolved.latitude ?? resolved.lat,
+        longitude: resolved.longitude ?? resolved.lng,
+        formattedAddress: resolved.formattedAddress || prediction.formattedAddress || prediction.description,
+        placeId: resolved.placeId || prediction.placeId,
+      }
+    );
+    setPlaceQuery('');
+    setPlaceResults([]);
+    setAddressSelectorOpen(false);
+  };
 
   useEffect(() => {
     if (addressSelectorOpen && isAuthenticated) {
@@ -116,6 +168,42 @@ export const AddressSelectorModal: React.FC = () => {
           </View>
 
           <ScrollView style={styles.contentScroll} showsVerticalScrollIndicator={false}>
+            {/* Google Places Address / Locality Search */}
+            <View style={styles.section}>
+              <Text style={styles.sectionHeader}>Search Street, Locality or PIN</Text>
+              <View style={styles.searchBox}>
+                <Search size={15} color={colors.foregroundMuted} />
+                <TextInput
+                  value={placeQuery}
+                  onChangeText={setPlaceQuery}
+                  placeholder="e.g. Vivekananda Nagar, Mysuru"
+                  placeholderTextColor={colors.foregroundDim}
+                  style={styles.searchInput}
+                />
+                {isSearchingPlaces && <ActivityIndicator size="small" color={colors.primary} />}
+              </View>
+              {placeResults.length > 0 && (
+                <View style={styles.resultsList}>
+                  {placeResults.map((pred, idx) => (
+                    <TouchableOpacity
+                      key={pred.placeId || idx}
+                      onPress={() => handleSelectPrediction(pred)}
+                      style={styles.resultRow}
+                      activeOpacity={0.7}
+                    >
+                      <MapPin size={14} color={colors.primary} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.resultTitle}>{pred.mainText || pred.description}</Text>
+                        {pred.secondaryText ? (
+                          <Text style={styles.resultSub}>{pred.secondaryText}</Text>
+                        ) : null}
+                      </View>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+            </View>
+
             {/* Use Current GPS Location Button */}
             <TouchableOpacity
               onPress={async () => {
@@ -394,5 +482,47 @@ const styles = StyleSheet.create({
     color: colors.foregroundDim,
     fontSize: 12,
     fontStyle: 'italic',
+  },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.cardBorder,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+  },
+  searchInput: {
+    flex: 1,
+    color: colors.foreground,
+    fontSize: 13,
+  },
+  resultsList: {
+    marginTop: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.cardBorder,
+    backgroundColor: 'rgba(0, 0, 0, 0.35)',
+    overflow: 'hidden',
+  },
+  resultRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderMuted,
+  },
+  resultTitle: {
+    color: colors.foreground,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  resultSub: {
+    color: colors.foregroundMuted,
+    fontSize: 10,
+    marginTop: 2,
   },
 });

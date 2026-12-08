@@ -68,6 +68,8 @@ function LocationChip({ profile, short }: { profile: ProfileResponse | undefined
     selectedDistrict,
     selectedTown,
     selectedLocality,
+    selectedPostalCode,
+    selectedLatitude,
     selectedState,
     isServiceable,
     isCheckingServiceability,
@@ -91,15 +93,26 @@ function LocationChip({ profile, short }: { profile: ProfileResponse | undefined
     };
   }, [revalidateIfConfigStale]);
 
-  const activeAddress =
-    profile?.user?.addresses?.find((address) => address.id === selectedAddressId) ||
-    profile?.user?.addresses?.find((address) => address.isDefault) ||
-    profile?.user?.addresses?.[0];
+  const hasExplicitStoreLocation = Boolean(
+    selectedLocality || selectedTown || selectedDistrict || selectedState || selectedPostalCode || selectedLatitude !== undefined
+  );
+  const activeAddress = selectedAddressId
+    ? profile?.user?.addresses?.find((address) => address.id === selectedAddressId)
+    : !hasExplicitStoreLocation
+      ? profile?.user?.addresses?.find((address) => address.isDefault) || profile?.user?.addresses?.[0]
+      : undefined;
 
-  const primaryPlace = selectedLocality || selectedTown || selectedDistrict || (activeAddress as any)?.area || activeAddress?.city;
-  const secondaryPlace = selectedLocality || selectedTown
-    ? (selectedDistrict || (activeAddress as any)?.district || activeAddress?.state)
-    : (selectedState || activeAddress?.state);
+  const primaryPlace =
+    selectedLocality ||
+    selectedTown ||
+    selectedDistrict ||
+    selectedPostalCode ||
+    (activeAddress as any)?.area ||
+    activeAddress?.city;
+  const secondaryPlace =
+    selectedLocality || selectedTown
+      ? selectedDistrict || (activeAddress as any)?.district || selectedState || activeAddress?.state
+      : selectedState || activeAddress?.state;
   const hasLocation = Boolean(primaryPlace);
   const label = !hasLocation
     ? 'Select location'
@@ -115,7 +128,9 @@ function LocationChip({ profile, short }: { profile: ProfileResponse | undefined
         ? 'Delivery available'
         : availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED'
           ? 'Verify pin'
-          : 'Coming soon';
+          : availabilityStatus === 'LOCATION_REQUIRED'
+            ? 'Select location'
+            : 'Coming soon';
 
   const statusDotClass = !hasLocation
     ? 'bg-white/40'
@@ -210,45 +225,98 @@ export function Navbar() {
     refetchOnWindowFocus: false,
   });
 
-  // Load default address from profile if not set yet
-  const { selectedAddressId } = useLocationStore();
-  useEffect(() => {
-    if (session && profile?.user?.addresses?.length) {
-      const defaultAddr = profile.user.addresses.find((address) => address.isDefault) || profile.user.addresses[0];
-      if (defaultAddr && !selectedAddressId) {
-        setLocation(defaultAddr.id, defaultAddr.state, (defaultAddr as any).district || defaultAddr.city, true, null, null, null, {
-          city: defaultAddr.city,
-          locality: (defaultAddr as any).area || (defaultAddr as any).sublocality || '',
-          postalCode: defaultAddr.postalCode,
-          latitude: (defaultAddr as any).latitude !== undefined && (defaultAddr as any).latitude !== null ? Number((defaultAddr as any).latitude) : undefined,
-          longitude: (defaultAddr as any).longitude !== undefined && (defaultAddr as any).longitude !== null ? Number((defaultAddr as any).longitude) : undefined,
-          formattedAddress: (defaultAddr as any).formattedAddress || undefined,
-        });
-      }
-    }
-  }, [session, profile, selectedAddressId, setLocation]);
+  // Load default address from profile ONLY after storage hydration finishes and only if no explicit location is active
+  const {
+    selectedAddressId,
+    isLocationHydrated,
+    selectedDistrict,
+    selectedState,
+    selectedLocality,
+    selectedPostalCode,
+    selectedLatitude,
+    selectedLongitude,
+    configurationVersion,
+  } = useLocationStore();
 
-  // Invalidate queries when location actually changes after initial mount
-  const { selectedDistrict, selectedState } = useLocationStore();
-  const prevLocationRef = useRef<{ district: string; state: string } | null>(null);
+  useEffect(() => {
+    if (!isLocationHydrated || !session || !profile?.user?.addresses?.length) return;
+    const hasAnyLocation = Boolean(
+      selectedAddressId ||
+      selectedDistrict ||
+      selectedLocality ||
+      selectedPostalCode ||
+      selectedLatitude !== undefined
+    );
+    if (hasAnyLocation) return;
+
+    const defaultAddr = profile.user.addresses.find((address) => address.isDefault) || profile.user.addresses[0];
+    if (defaultAddr) {
+      setLocation(defaultAddr.id, defaultAddr.state, (defaultAddr as any).district || defaultAddr.city, true, null, null, null, {
+        city: defaultAddr.city,
+        locality: (defaultAddr as any).locality || (defaultAddr as any).area || (defaultAddr as any).sublocality || '',
+        postalCode: defaultAddr.postalCode,
+        latitude: (defaultAddr as any).latitude !== undefined && (defaultAddr as any).latitude !== null ? Number((defaultAddr as any).latitude) : undefined,
+        longitude: (defaultAddr as any).longitude !== undefined && (defaultAddr as any).longitude !== null ? Number((defaultAddr as any).longitude) : undefined,
+        formattedAddress: (defaultAddr as any).formattedAddress || undefined,
+      });
+    }
+  }, [
+    isLocationHydrated,
+    session,
+    profile,
+    selectedAddressId,
+    selectedDistrict,
+    selectedLocality,
+    selectedPostalCode,
+    selectedLatitude,
+    setLocation,
+  ]);
+
+  // Invalidate queries when location or serviceability configuration changes after initial mount
+  const prevLocationRef = useRef<{
+    district: string;
+    state: string;
+    locality: string;
+    lat?: number;
+    lng?: number;
+    version: number | null;
+  } | null>(null);
   useEffect(() => {
     if (!prevLocationRef.current) {
-      prevLocationRef.current = { district: selectedDistrict, state: selectedState };
+      prevLocationRef.current = {
+        district: selectedDistrict,
+        state: selectedState,
+        locality: selectedLocality,
+        lat: selectedLatitude,
+        lng: selectedLongitude,
+        version: configurationVersion,
+      };
       return;
     }
     const hasChanged =
       prevLocationRef.current.district !== selectedDistrict ||
-      prevLocationRef.current.state !== selectedState;
+      prevLocationRef.current.state !== selectedState ||
+      prevLocationRef.current.locality !== selectedLocality ||
+      prevLocationRef.current.lat !== selectedLatitude ||
+      prevLocationRef.current.lng !== selectedLongitude ||
+      prevLocationRef.current.version !== configurationVersion;
 
-    if (hasChanged && selectedDistrict && selectedState) {
-      prevLocationRef.current = { district: selectedDistrict, state: selectedState };
+    if (hasChanged && (selectedDistrict || selectedLocality || selectedLatitude !== undefined)) {
+      prevLocationRef.current = {
+        district: selectedDistrict,
+        state: selectedState,
+        locality: selectedLocality,
+        lat: selectedLatitude,
+        lng: selectedLongitude,
+        version: configurationVersion,
+      };
       queryClient.invalidateQueries({ queryKey: ['shops'] });
       queryClient.invalidateQueries({ queryKey: ['products'] });
       queryClient.invalidateQueries({ queryKey: ['featured-shops'] });
       queryClient.invalidateQueries({ queryKey: ['featured-products'] });
       queryClient.invalidateQueries({ queryKey: ['nearby-shops'] });
     }
-  }, [selectedDistrict, selectedState, queryClient]);
+  }, [selectedDistrict, selectedState, selectedLocality, selectedLatitude, selectedLongitude, configurationVersion, queryClient]);
 
   const { data: cartData } = useQuery<{ cart?: { items?: Array<{ quantity: number }> } }>({
     queryKey: ['cart'],

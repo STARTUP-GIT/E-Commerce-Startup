@@ -29,8 +29,88 @@ export function LocationSelectorModal() {
   const [selectedTownId, setSelectedTownId] = useState("");
   const [selectedServiceAreaId, setSelectedServiceAreaId] = useState("");
   const [postalCode, setPostalCode] = useState("");
+  const [placeQuery, setPlaceQuery] = useState("");
+  const [placeResults, setPlaceResults] = useState<any[]>([]);
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
+  const [selectedPlaceMeta, setSelectedPlaceMeta] = useState<{
+    lat?: number;
+    lng?: number;
+    locality?: string;
+    formattedAddress?: string;
+    placeId?: string;
+    state?: string;
+    district?: string;
+    town?: string;
+  } | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState<any>(null);
+
+  useEffect(() => {
+    const q = placeQuery.trim();
+    if (q.length < 3) {
+      setPlaceResults([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      setSearchingPlaces(true);
+      try {
+        const res = await apiClient.get(`/api/locations/search?q=${encodeURIComponent(q)}`);
+        setPlaceResults(res.data?.results || []);
+      } catch {
+        setPlaceResults([]);
+      } finally {
+        setSearchingPlaces(false);
+      }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [placeQuery]);
+
+  const handleSelectPrediction = async (pred: any) => {
+    setSearchingPlaces(true);
+    try {
+      let place = pred;
+      if (pred.placeId) {
+        const detRes = await apiClient.get(`/api/locations/place-details?placeId=${encodeURIComponent(pred.placeId)}&role=DELIVERY`);
+        place = detRes.data?.place || detRes.data?.resolvedLocation || pred;
+      }
+      const lat = place.latitude ?? place.lat;
+      const lng = place.longitude ?? place.lng;
+      const localityVal = place.locality || place.area || place.sublocality || "";
+      const postalVal = place.postalCode || place.pincode || "";
+      setSelectedPlaceMeta({
+        lat,
+        lng,
+        locality: localityVal,
+        formattedAddress: place.formattedAddress || pred.description,
+        placeId: place.placeId || pred.placeId,
+        state: place.state || "",
+        district: place.district || place.city || "",
+        town: place.town || "",
+      });
+      if (place.state) setSelectedState(place.state);
+      if (postalVal) setPostalCode(postalVal);
+      setPlaceQuery(place.formattedAddress || pred.description || "");
+      setPlaceResults([]);
+
+      const checkRes = await apiClient.post("/api/delivery/serviceability/check", {
+        state: place.state,
+        district: place.district || place.city,
+        town: place.town,
+        locality: localityVal,
+        postalCode: postalVal,
+        latitude: lat,
+        longitude: lng,
+        placeId: place.placeId || pred.placeId,
+        formattedAddress: place.formattedAddress || pred.description,
+        source: "DELIVERY_WEB",
+      });
+      setCheckResult(checkRes.data);
+    } catch {
+      // Keep manual options usable
+    } finally {
+      setSearchingPlaces(false);
+    }
+  };
 
   useEffect(() => {
     if (catalogue?.states?.length && !selectedState) {
@@ -93,21 +173,32 @@ export function LocationSelectorModal() {
   if (!isSelectorOpen) return null;
 
   const handleApply = () => {
-    if (!currentDistrict && !checkResult?.resolvedLocation?.district) return;
+    if (!currentDistrict && !checkResult?.resolvedLocation?.district && !selectedPlaceMeta) return;
 
     const chosenTown = availableTowns.find((t) => t.id === selectedTownId);
     const chosenArea = availableAreas.find((a) => a.id === selectedServiceAreaId);
 
     selectLocation({
-      state: selectedState || checkResult?.resolvedLocation?.state,
-      district: currentDistrict?.displayName || currentDistrict?.name || checkResult?.resolvedLocation?.district,
+      state: selectedPlaceMeta?.state || selectedState || checkResult?.resolvedLocation?.state,
+      district:
+        selectedPlaceMeta?.district ||
+        currentDistrict?.displayName ||
+        currentDistrict?.name ||
+        checkResult?.resolvedLocation?.district,
       districtId: currentDistrict?.id || checkResult?.resolvedLocation?.districtId,
-      town: chosenTown?.displayName || chosenTown?.name || checkResult?.resolvedLocation?.town,
+      town: selectedPlaceMeta?.town || chosenTown?.displayName || chosenTown?.name || checkResult?.resolvedLocation?.town,
       townId: chosenTown?.id || checkResult?.resolvedLocation?.townId,
-      serviceArea: chosenArea?.name || checkResult?.resolvedLocation?.serviceArea,
+      serviceArea: chosenArea?.name || checkResult?.resolvedLocation?.serviceArea || selectedPlaceMeta?.locality,
       serviceAreaId: chosenArea?.id || checkResult?.resolvedLocation?.serviceAreaId,
-      postalCode: postalCode || (chosenArea?.postalCodes ? chosenArea.postalCodes[0] : checkResult?.resolvedLocation?.postalCode),
-      formattedAddress: checkResult?.resolvedLocation?.formattedAddress,
+      locality: selectedPlaceMeta?.locality || checkResult?.locality || checkResult?.resolvedLocation?.locality,
+      postalCode:
+        postalCode ||
+        (chosenArea?.postalCodes ? chosenArea.postalCodes[0] : checkResult?.resolvedLocation?.postalCode),
+      formattedAddress: selectedPlaceMeta?.formattedAddress || checkResult?.resolvedLocation?.formattedAddress,
+      placeId: selectedPlaceMeta?.placeId,
+      latitude: selectedPlaceMeta?.lat,
+      longitude: selectedPlaceMeta?.lng,
+      configurationVersion: checkResult?.configurationVersion,
       isEligible: checkResult?.isDeliveryEligible,
       status: checkResult?.status,
       message: checkResult?.message,
@@ -154,8 +245,38 @@ export function LocationSelectorModal() {
 
           <div className="flex items-center gap-3">
             <div className="flex-1 h-px bg-white/10" />
-            <span className="text-[10px] text-zinc-500 uppercase tracking-wider font-semibold">Or Browse Catalogue</span>
+            <span className="text-[10px] text-zinc-500 uppercase tracking-wider font-semibold">Search Locality or Browse Catalogue</span>
             <div className="flex-1 h-px bg-white/10" />
+          </div>
+
+          {/* Google Places Address / Locality Search */}
+          <div className="relative">
+            <label className="block text-[11px] font-medium text-zinc-300 mb-1">Search Locality / Address (Google Maps)</label>
+            <input
+              type="text"
+              placeholder="e.g. Vivekananda Nagar, Mysuru"
+              value={placeQuery}
+              onChange={(e) => setPlaceQuery(e.target.value)}
+              className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-white/30"
+            />
+            {searchingPlaces && (
+              <p className="text-[11px] text-zinc-400 mt-1">Searching Google Maps...</p>
+            )}
+            {placeResults.length > 0 && (
+              <div className="mt-1.5 rounded-xl border border-white/10 bg-zinc-900/95 divide-y divide-white/10 max-h-40 overflow-y-auto">
+                {placeResults.map((pred, idx) => (
+                  <button
+                    key={pred.placeId || idx}
+                    type="button"
+                    onClick={() => handleSelectPrediction(pred)}
+                    className="w-full text-left px-3 py-2 text-xs text-white hover:bg-white/10 transition-colors"
+                  >
+                    <p className="font-medium truncate">{pred.mainText || pred.description}</p>
+                    {pred.secondaryText && <p className="text-[10px] text-zinc-400 truncate">{pred.secondaryText}</p>}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Form Selectors */}
@@ -306,7 +427,7 @@ export function LocationSelectorModal() {
           </button>
           <button
             onClick={handleApply}
-            disabled={!selectedDistrictId && !postalCode}
+            disabled={!selectedDistrictId && !postalCode && !selectedPlaceMeta}
             className="px-5 py-2 rounded-xl text-xs font-semibold bg-white text-zinc-950 hover:bg-zinc-200 transition-colors disabled:opacity-40"
           >
             Set Location

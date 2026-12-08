@@ -115,16 +115,18 @@ export function AddressSelectorDialog() {
       null,
       {
         city: addr.city,
-        locality: addr.area || addr.sublocality || '',
+        locality: addr.locality || addr.area || addr.sublocality || '',
         postalCode: addr.postalCode,
         latitude: addr.latitude !== undefined && addr.latitude !== null ? Number(addr.latitude) : undefined,
         longitude: addr.longitude !== undefined && addr.longitude !== null ? Number(addr.longitude) : undefined,
         formattedAddress: addr.formattedAddress || undefined,
+        source: 'CUSTOMER_WEB',
       }
     );
 
     invalidateLocationQueries();
-    if (!serviceable) {
+    const status = useLocationStore.getState().availabilityStatus;
+    if (!serviceable && status !== 'LOCATION_VERIFICATION_REQUIRED' && status !== 'LOCATION_REQUIRED') {
       setComingSoon(true, addr.state, addr.district || addr.city);
       return;
     }
@@ -135,32 +137,43 @@ export function AddressSelectorDialog() {
   const handleSelectPlacePrediction = async (place: any) => {
     try {
       let resolved = place;
+      let precomputedServiceability: any = null;
       if (place.placeId) {
-        const detRes = await fetch(`/api/locations/place-details?placeId=${encodeURIComponent(place.placeId)}`);
+        const detRes = await fetch(`/api/locations/place-details?placeId=${encodeURIComponent(place.placeId)}&role=CUSTOMER`, {
+          cache: 'no-store',
+        });
         if (detRes.ok) {
-          resolved = await detRes.json();
+          const payload = await detRes.json();
+          resolved = payload?.place || payload?.resolvedLocation || payload;
+          precomputedServiceability = payload?.serviceability || null;
         }
       }
+      const stateVal = resolved.state || precomputedServiceability?.state || '';
+      const districtVal = resolved.district || precomputedServiceability?.district || resolved.city || '';
       const serviceable = await setLocation(
         null,
-        resolved.state || '',
-        resolved.district || resolved.city || '',
+        stateVal,
+        districtVal,
         true,
         null,
         null,
         null,
         {
           city: resolved.city,
-          locality: resolved.area || resolved.locality || '',
-          postalCode: resolved.postalCode,
-          latitude: resolved.latitude,
-          longitude: resolved.longitude,
-          formattedAddress: resolved.formattedAddress || place.formattedAddress,
+          town: resolved.town,
+          locality: resolved.locality || resolved.area || resolved.sublocality || '',
+          postalCode: resolved.postalCode || resolved.pincode || '',
+          latitude: resolved.latitude ?? resolved.lat,
+          longitude: resolved.longitude ?? resolved.lng,
+          formattedAddress: resolved.formattedAddress || place.formattedAddress || place.description,
+          placeId: resolved.placeId || place.placeId,
+          source: 'CUSTOMER_WEB',
         }
       );
       invalidateLocationQueries();
-      if (!serviceable) {
-        setComingSoon(true, resolved.state || '', resolved.district || resolved.city || '');
+      const status = useLocationStore.getState().availabilityStatus;
+      if (!serviceable && status !== 'LOCATION_VERIFICATION_REQUIRED' && status !== 'LOCATION_REQUIRED') {
+        setComingSoon(true, stateVal, districtVal);
         return;
       }
       handleClose();

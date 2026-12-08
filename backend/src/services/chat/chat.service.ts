@@ -2,6 +2,8 @@ import { WebSocketServer, WebSocket } from "ws";
 import type { Server as HttpServer } from "http";
 import jwt from "jsonwebtoken";
 import { prisma } from "../../config/prisma.js";
+import { LocationConfigService } from "../location/locationConfig.service.js";
+import { invalidatePublicCache } from "../../middleware/cache.js";
 import { getJwtSecret, verifyAccessToken } from "../../config/token.js";
 import { MessageSenderType, ConversationType, NotificationType } from "@prisma/client";
 import { initRedis, getRedisClient, getRedisSubscriber, isRedisReady, isRedisOpen, isSubscriberReady, isSubscriberOpen } from "../../config/redis.js";
@@ -416,6 +418,8 @@ export function handleIncomingRedisEvent(rawMessage: string): void {
             }
             case "LOCATION_CONFIG_UPDATED": {
                 if (event.payload) {
+                    LocationConfigService.syncVersionFromRemote(event.payload.version);
+                    invalidatePublicCache();
                     broadcastLocalLocationConfigUpdated(event.payload);
                 }
                 break;
@@ -1267,7 +1271,7 @@ export async function sendRealtimeNotification(
  */
 export interface LocationConfigUpdatePayload {
     version: number;
-    entityType?: "STATE" | "DISTRICT" | "TOWN" | "SERVICE_AREA" | "COVERAGE" | "SYSTEM";
+    entityType?: "STATE" | "DISTRICT" | "TOWN" | "LOCALITY" | "SERVICE_AREA" | "COVERAGE" | "SYSTEM";
     entityId?: string;
     districtId?: string;
     stateName?: string;

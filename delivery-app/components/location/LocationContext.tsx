@@ -11,10 +11,13 @@ export interface ResolvedLocation {
   townId?: string;
   serviceArea?: string;
   serviceAreaId?: string;
+  locality?: string;
   postalCode?: string;
   formattedAddress?: string;
+  placeId?: string;
   latitude?: number;
   longitude?: number;
+  configurationVersion?: number;
   isEligible?: boolean;
   status?: string;
   message?: string;
@@ -99,7 +102,7 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
             return;
           }
           const res = await apiClient.get(
-            `/api/delivery/serviceability/resolve-gps?lat=${lat}&lng=${lng}`
+            `/api/delivery/serviceability/resolve-gps?lat=${lat}&lng=${lng}&source=DELIVERY_WEB`
           );
 
           if (res.data) {
@@ -111,10 +114,12 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
               townId: res.data.resolvedLocation?.townId,
               serviceArea: res.data.resolvedLocation?.serviceArea,
               serviceAreaId: res.data.resolvedLocation?.serviceAreaId,
+              locality: res.data.locality || res.data.resolvedLocation?.locality,
               postalCode: res.data.resolvedLocation?.postalCode,
               formattedAddress: res.data.resolvedLocation?.formattedAddress,
               latitude: lat,
               longitude: lng,
+              configurationVersion: res.data.configurationVersion,
               isEligible: res.data.isDeliveryEligible,
               status: res.data.status,
               message: res.data.message,
@@ -153,26 +158,32 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
       const res = await apiClient.post("/api/delivery/serviceability/check", {
         state: loc.state,
         district: loc.district,
-        districtId: loc.districtId,
+        districtId: loc.latitude === undefined ? loc.districtId : undefined,
         town: loc.town,
-        townId: loc.townId,
+        townId: loc.latitude === undefined ? loc.townId : undefined,
         serviceArea: loc.serviceArea,
-        serviceAreaId: loc.serviceAreaId,
+        serviceAreaId: loc.latitude === undefined ? loc.serviceAreaId : undefined,
+        locality: loc.locality,
         postalCode: loc.postalCode,
         latitude: loc.latitude,
         longitude: loc.longitude,
+        placeId: loc.placeId,
+        formattedAddress: loc.formattedAddress,
+        source: "DELIVERY_WEB",
       });
       if (res?.data) {
         const updated: ResolvedLocation = {
           ...loc,
           state: res.data.resolvedLocation?.state || loc.state,
           district: res.data.resolvedLocation?.district || loc.district,
-          districtId: res.data.resolvedLocation?.districtId || loc.districtId,
+          districtId: res.data.resolvedLocation?.districtId ?? null,
           town: res.data.resolvedLocation?.town || loc.town,
-          townId: res.data.resolvedLocation?.townId || loc.townId,
+          townId: res.data.resolvedLocation?.townId ?? null,
           serviceArea: res.data.resolvedLocation?.serviceArea || loc.serviceArea,
-          serviceAreaId: res.data.resolvedLocation?.serviceAreaId || loc.serviceAreaId,
+          serviceAreaId: res.data.resolvedLocation?.serviceAreaId ?? null,
+          locality: res.data.locality || res.data.resolvedLocation?.locality || loc.locality,
           postalCode: res.data.resolvedLocation?.postalCode || loc.postalCode,
+          configurationVersion: res.data.configurationVersion ?? loc.configurationVersion,
           isEligible: Boolean(res.data.isDeliveryEligible),
           status: res.data.status,
           message: res.data.message,

@@ -105,7 +105,9 @@ export const locationService = {
       const res = await axiosInstance.post(API_ROUTES.locations.resolve, {
         latitude,
         longitude,
+        role: 'CUSTOMER',
         userRole: 'CUSTOMER',
+        source: 'CUSTOMER_MOBILE',
       });
       return res.data;
     } catch (err: any) {
@@ -135,12 +137,17 @@ export const locationService = {
     }
   },
 
-  getPlaceDetails: async (placeId: string, sessionToken?: string): Promise<any> => {
+  getPlaceDetails: async (
+    placeId: string,
+    sessionToken?: string
+  ): Promise<{ place: any; serviceability?: any } | null> => {
     try {
       const res = await axiosInstance.get(API_ROUTES.locations.placeDetails, {
-        params: { placeId, sessionToken },
+        params: { placeId, sessionToken, role: 'CUSTOMER', userRole: 'CUSTOMER' },
       });
-      return res.data?.resolvedLocation || null;
+      const place = res.data?.place || res.data?.resolvedLocation || null;
+      if (!place) return null;
+      return { place, serviceability: res.data?.serviceability || null };
     } catch (err: any) {
       console.warn('Place details API failed:', err.message);
       return null;
@@ -159,24 +166,29 @@ export const locationService = {
       postalCode?: string;
       latitude?: number;
       longitude?: number;
+      placeId?: string;
+      formattedAddress?: string;
     }
   ): Promise<any> => {
     try {
       const queryParams = new URLSearchParams();
       if (state) queryParams.set('state', state);
       if (district) queryParams.set('district', district);
-      if (districtId) queryParams.set('districtId', districtId);
+      if (districtId && extra?.latitude === undefined) queryParams.set('districtId', districtId);
       if (extra?.city) queryParams.set('city', extra.city);
       if (extra?.town) queryParams.set('town', extra.town);
-      if (extra?.serviceArea) queryParams.set('serviceArea', extra.serviceArea);
+      if (extra?.serviceArea && extra?.latitude === undefined) queryParams.set('serviceArea', extra.serviceArea);
       if (extra?.locality) queryParams.set('locality', extra.locality);
       if (extra?.postalCode) queryParams.set('postalCode', extra.postalCode);
+      if (extra?.placeId) queryParams.set('placeId', extra.placeId);
+      if (extra?.formattedAddress) queryParams.set('formattedAddress', extra.formattedAddress);
       if (extra?.latitude !== undefined && extra?.longitude !== undefined) {
         queryParams.set('lat', String(extra.latitude));
         queryParams.set('lng', String(extra.longitude));
       }
       queryParams.set('role', 'CUSTOMER');
       queryParams.set('userRole', 'CUSTOMER');
+      queryParams.set('source', 'CUSTOMER_MOBILE');
 
       const res = await axiosInstance.get(
         `${API_ROUTES.locations.checkServiceability}?${queryParams.toString()}`,
@@ -217,15 +229,24 @@ export const locationService = {
   submitLocationRequest: async (payload: {
     state: string;
     district: string;
+    city?: string;
+    locality?: string;
+    postalCode?: string;
+    latitude?: number;
+    longitude?: number;
+    formattedAddress?: string;
+    placeId?: string;
     requesterName?: string;
     requesterEmail?: string;
     requesterPhone?: string;
     notes?: string;
     requestType?: 'CUSTOMER' | 'SELLER';
+    source?: string;
   }): Promise<any> => {
     const res = await axiosInstance.post(API_ROUTES.locations.request, {
       ...payload,
       requestType: payload.requestType || 'CUSTOMER',
+      source: payload.source || 'CUSTOMER_MOBILE',
     });
     return res.data;
   },

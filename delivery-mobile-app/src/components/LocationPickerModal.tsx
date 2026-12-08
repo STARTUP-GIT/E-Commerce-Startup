@@ -26,8 +26,87 @@ export function LocationPickerModal({ visible, onClose }: Props) {
   const [selectedTownId, setSelectedTownId] = useState("");
   const [selectedServiceAreaId, setSelectedServiceAreaId] = useState("");
   const [pincode, setPincode] = useState("");
+  const [placeQuery, setPlaceQuery] = useState("");
+  const [placeResults, setPlaceResults] = useState<any[]>([]);
+  const [searchingPlaces, setSearchingPlaces] = useState(false);
+  const [selectedPlaceMeta, setSelectedPlaceMeta] = useState<{
+    lat?: number;
+    lng?: number;
+    locality?: string;
+    formattedAddress?: string;
+    placeId?: string;
+    state?: string;
+    district?: string;
+    town?: string;
+  } | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState<any>(null);
+
+  useEffect(() => {
+    const q = placeQuery.trim();
+    if (q.length < 3) {
+      setPlaceResults([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      setSearchingPlaces(true);
+      try {
+        const res = await apiClient.get(`/api/locations/search?q=${encodeURIComponent(q)}`);
+        setPlaceResults(res.data?.results || []);
+      } catch {
+        setPlaceResults([]);
+      } finally {
+        setSearchingPlaces(false);
+      }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [placeQuery]);
+
+  const handleSelectPrediction = async (pred: any) => {
+    setSearchingPlaces(true);
+    try {
+      let place = pred;
+      if (pred.placeId) {
+        const detRes = await apiClient.get(`/api/locations/place-details?placeId=${encodeURIComponent(pred.placeId)}&role=DELIVERY`);
+        place = detRes.data?.place || detRes.data?.resolvedLocation || pred;
+      }
+      const lat = place.latitude ?? place.lat;
+      const lng = place.longitude ?? place.lng;
+      const localityVal = place.locality || place.area || place.sublocality || "";
+      const postalVal = place.postalCode || place.pincode || "";
+      setSelectedPlaceMeta({
+        lat,
+        lng,
+        locality: localityVal,
+        formattedAddress: place.formattedAddress || pred.description,
+        placeId: place.placeId || pred.placeId,
+        state: place.state || "",
+        district: place.district || place.city || "",
+        town: place.town || "",
+      });
+      if (postalVal) setPincode(postalVal);
+      setPlaceQuery(place.formattedAddress || pred.description || "");
+      setPlaceResults([]);
+
+      const res = await apiClient.post("/api/delivery/serviceability/check", {
+        state: place.state,
+        district: place.district || place.city,
+        town: place.town,
+        locality: localityVal,
+        postalCode: postalVal,
+        latitude: lat,
+        longitude: lng,
+        placeId: place.placeId || pred.placeId,
+        formattedAddress: place.formattedAddress || pred.description,
+        source: "DELIVERY_MOBILE",
+      });
+      setCheckResult(res.data);
+    } catch {
+      // Keep manual selection usable
+    } finally {
+      setSearchingPlaces(false);
+    }
+  };
 
   const districts = catalogue?.districts || [];
   const currentDistrict = districts.find((d) => d.id === selectedDistrictId);
@@ -75,21 +154,30 @@ export function LocationPickerModal({ visible, onClose }: Props) {
   }, [selectedDistrictId, selectedTownId, selectedServiceAreaId, pincode]);
 
   const handleApply = async () => {
-    if (!currentDistrict && !checkResult?.resolvedLocation?.district) return;
+    if (!currentDistrict && !checkResult?.resolvedLocation?.district && !selectedPlaceMeta) return;
 
     const chosenTown = towns.find((t) => t.id === selectedTownId);
     const chosenArea = areas.find((a) => a.id === selectedServiceAreaId);
 
     const resolved: MobileResolvedLocation = {
-      state: currentDistrict?.state || checkResult?.resolvedLocation?.state || "Karnataka",
-      district: currentDistrict?.displayName || currentDistrict?.name || checkResult?.resolvedLocation?.district,
+      state: selectedPlaceMeta?.state || currentDistrict?.state || checkResult?.resolvedLocation?.state || "",
+      district:
+        selectedPlaceMeta?.district ||
+        currentDistrict?.displayName ||
+        currentDistrict?.name ||
+        checkResult?.resolvedLocation?.district,
       districtId: currentDistrict?.id || checkResult?.resolvedLocation?.districtId,
-      town: chosenTown?.displayName || chosenTown?.name || checkResult?.resolvedLocation?.town,
+      town: selectedPlaceMeta?.town || chosenTown?.displayName || chosenTown?.name || checkResult?.resolvedLocation?.town,
       townId: chosenTown?.id || checkResult?.resolvedLocation?.townId,
-      serviceArea: chosenArea?.name || checkResult?.resolvedLocation?.serviceArea,
+      serviceArea: chosenArea?.name || checkResult?.resolvedLocation?.serviceArea || selectedPlaceMeta?.locality,
       serviceAreaId: chosenArea?.id || checkResult?.resolvedLocation?.serviceAreaId,
+      locality: selectedPlaceMeta?.locality || checkResult?.locality || checkResult?.resolvedLocation?.locality,
       postalCode: pincode || (chosenArea?.postalCodes ? chosenArea.postalCodes[0] : checkResult?.resolvedLocation?.postalCode),
-      formattedAddress: checkResult?.resolvedLocation?.formattedAddress,
+      formattedAddress: selectedPlaceMeta?.formattedAddress || checkResult?.resolvedLocation?.formattedAddress,
+      placeId: selectedPlaceMeta?.placeId,
+      latitude: selectedPlaceMeta?.lat,
+      longitude: selectedPlaceMeta?.lng,
+      configurationVersion: checkResult?.configurationVersion,
       isEligible: checkResult?.isDeliveryEligible,
       status: checkResult?.status,
       message: checkResult?.message,
@@ -132,9 +220,34 @@ export function LocationPickerModal({ visible, onClose }: Props) {
 
             <View style={styles.dividerRow}>
               <View style={styles.divider} />
-              <Text style={styles.dividerText}>OR SELECT DISTRICT</Text>
+              <Text style={styles.dividerText}>SEARCH LOCALITY OR SELECT DISTRICT</Text>
               <View style={styles.divider} />
             </View>
+
+            {/* Google Places Locality Search */}
+            <Text style={styles.sectionLabel}>Search Locality / Address</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="e.g. Vivekananda Nagar, Mysuru"
+              placeholderTextColor={colors.muted}
+              value={placeQuery}
+              onChangeText={setPlaceQuery}
+            />
+            {searchingPlaces && <ActivityIndicator size="small" color={colors.foreground} />}
+            {placeResults.length > 0 && (
+              <View style={styles.resultsBox}>
+                {placeResults.map((pred, idx) => (
+                  <Pressable
+                    key={pred.placeId || idx}
+                    onPress={() => handleSelectPrediction(pred)}
+                    style={styles.resultRow}
+                  >
+                    <Text style={styles.resultTitle}>{pred.mainText || pred.description}</Text>
+                    {pred.secondaryText ? <Text style={styles.resultSub}>{pred.secondaryText}</Text> : null}
+                  </Pressable>
+                ))}
+              </View>
+            )}
 
             {/* Districts List */}
             <Text style={styles.sectionLabel}>Operational District *</Text>
@@ -265,10 +378,10 @@ export function LocationPickerModal({ visible, onClose }: Props) {
             </Pressable>
             <Pressable
               onPress={handleApply}
-              disabled={!selectedDistrictId && !pincode}
+              disabled={!selectedDistrictId && !pincode && !selectedPlaceMeta}
               style={[
                 styles.applyButton,
-                (!selectedDistrictId && !pincode) && styles.applyDisabled,
+                (!selectedDistrictId && !pincode && !selectedPlaceMeta) && styles.applyDisabled,
               ]}
             >
               <Text style={styles.applyText}>Confirm Location</Text>
@@ -478,5 +591,28 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "700",
     color: "#000",
+  },
+  resultsBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.12)",
+    backgroundColor: "rgba(0, 0, 0, 0.45)",
+    overflow: "hidden",
+  },
+  resultRow: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: "rgba(255, 255, 255, 0.08)",
+  },
+  resultTitle: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: colors.foreground,
+  },
+  resultSub: {
+    fontSize: 10,
+    color: colors.muted,
+    marginTop: 2,
   },
 });

@@ -36,6 +36,8 @@ export function ComingSoonScreen() {
   const {
     selectedState,
     selectedDistrict,
+    selectedLocality,
+    selectedTown,
     serviceabilityDetails,
     setAddressSelectorOpen,
     setRequestModalOpen,
@@ -59,7 +61,7 @@ export function ComingSoonScreen() {
   });
 
   const availableCities = availableData?.cities || [];
-  const currentCityDisplay = selectedDistrict || 'Your Location';
+  const currentCityDisplay = [selectedLocality || selectedTown, selectedDistrict].filter(Boolean).join(', ') || 'Your Location';
   const currentStateDisplay = selectedState || 'Karnataka';
 
   const handleCitySelect = async (city: AvailableCity) => {
@@ -157,6 +159,7 @@ export function ComingSoonScreen() {
           className="text-sm sm:text-base text-muted-foreground max-w-xl mx-auto mb-6 leading-relaxed"
         >
           {serviceabilityDetails?.comingSoonMessage ||
+            serviceabilityDetails?.reason ||
             `AtlasBasket is not yet available in ${currentCityDisplay}, ${currentStateDisplay}. We are actively expanding to bring neighborhood craft makers, 3D printing artisans, and lightning-fast local delivery to your door.`}
         </motion.p>
 

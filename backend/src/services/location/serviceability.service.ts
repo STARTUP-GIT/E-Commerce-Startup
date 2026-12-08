@@ -2,18 +2,32 @@ import { prisma } from "../../config/prisma.js";
 import { logger } from "../../config/logger.js";
 import { GoogleMapsService, parseGoogleAddressComponents } from "../../modules/delivery/services/googleMaps.service.js";
 import { LocationConfigService } from "./locationConfig.service.js";
+import {
+    computeDistanceMeters,
+    evaluateAreaBoundaryMatch,
+    extractBoundaryCircle,
+    extractBoundaryPolygon,
+    isPointInPolygon,
+    isValidCoordinatePair,
+    type LatLngPoint,
+} from "./spatial.service.js";
+import { LocationRequestService, normalizeTextKey } from "./locationRequest.service.js";
 
 export type CanonicalAvailabilityStatus =
     | "AVAILABLE"
-    | "COMING_SOON"
+    | "DISABLED"
+    | "UNCONFIGURED"
     | "LOCATION_REQUIRED"
     | "LOCATION_VERIFICATION_REQUIRED";
 
 export type ServiceabilityStatus =
     | "AVAILABLE"
+    | "DISABLED"
+    | "UNCONFIGURED"
     | "COMING_SOON"
     | "DISTRICT_DISABLED"
     | "TOWN_DISABLED"
+    | "LOCALITY_DISABLED"
     | "SERVICE_AREA_DISABLED"
     | "CUSTOMER_UNAVAILABLE"
     | "SELLER_UNAVAILABLE"
@@ -27,6 +41,7 @@ export interface ServiceabilityCheckParams {
     stateId?: string;
     districtId?: string;
     townId?: string;
+    localityId?: string;
     serviceAreaId?: string;
     state?: string;
     district?: string;
@@ -35,14 +50,21 @@ export interface ServiceabilityCheckParams {
     serviceArea?: string;
     locality?: string;
     area?: string;
+    road?: string;
+    street?: string;
     postalCode?: string;
     pincode?: string;
     address?: string;
+    placeId?: string;
     latitude?: number;
     longitude?: number;
     lat?: number;
     lng?: number;
-    userRole?: "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST";
+    userRole?: "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
+    source?: string;
+    recordUnknown?: boolean;
+    customerId?: string;
+    sellerId?: string;
 }
 
 export interface MatchedServiceAreaSummary {
@@ -52,24 +74,40 @@ export interface MatchedServiceAreaSummary {
     districtName: string;
     townId?: string | null;
     townName?: string | null;
+    localityId?: string | null;
+    localityName?: string | null;
     postalCodes: string[];
     isActive: boolean;
     deliveryEligible: boolean;
     effectiveActive: boolean;
+    priority: number;
     hasBoundary?: boolean;
     boundaryMatchType?: "POLYGON" | "CIRCLE" | "NONE";
 }
 
 export interface ServiceabilityCheckResult {
-    status: ServiceabilityStatus;
-    availabilityStatus?: CanonicalAvailabilityStatus;
-    serviceable?: boolean;
+    status: CanonicalAvailabilityStatus;
+    availabilityStatus: CanonicalAvailabilityStatus;
+    serviceable: boolean;
     isServiceable: boolean;
-    reason?: string;
-    detailStatus?: ServiceabilityStatus;
-    inheritedStatus: string; // ENABLED, DISABLED_BY_STATE, DISABLED_BY_DISTRICT, DISABLED_BY_CITY, DISABLED_BY_SERVICE_AREA, MAINTENANCE, COMING_SOON, NOT_CONFIGURED, LOCATION_UNRESOLVED
+    reason: string;
+    detailStatus: ServiceabilityStatus;
+    inheritedStatus: string;
+    coordinates: { lat: number; lng: number } | null;
+    resolvedAddress: {
+        formattedAddress?: string;
+        road?: string;
+        locality?: string;
+        city?: string;
+        town?: string;
+        district?: string;
+        state?: string;
+        pincode?: string;
+        placeId?: string;
+    } | null;
     districtId?: string;
     townId?: string;
+    localityId?: string;
     serviceAreaId?: string;
     state?: string;
     district?: string;
@@ -78,10 +116,21 @@ export interface ServiceabilityCheckResult {
     serviceArea?: string;
     locality?: string;
     postalCode?: string;
+    pincode?: string;
     latitude?: number;
     longitude?: number;
     matchedServiceArea?: MatchedServiceAreaSummary | null;
-    configurationVersion?: number;
+    overlappingServiceAreas?: MatchedServiceAreaSummary[];
+    hierarchyStatus?: {
+        stateActive: boolean;
+        districtActive: boolean;
+        townActive: boolean | null;
+        localityActive: boolean | null;
+        serviceAreaActive: boolean | null;
+    };
+    unknownRequestRecorded?: boolean;
+    unknownRequestId?: string | null;
+    configurationVersion: number;
     message: string;
     comingSoonMessage?: string | null;
     launchAnnouncement?: string | null;
@@ -94,7 +143,6 @@ export interface ServiceabilityCheckResult {
     deliveryEnabled: boolean;
     availableStates?: Array<{ id: string; name: string }>;
     availableDistricts?: Array<{ id: string; name: string; state: string }>;
-    availableCities?: Array<{ id: string; name: string; district: string }>;
 }
 
 export interface GeocodeLocationResult {
@@ -184,127 +232,127 @@ export interface AddressSearchResult {
     hasMissingDoorNo: boolean;
 }
 
-// Canonical district mapping and aliases
+export type { LatLngPoint };
+export { extractBoundaryPolygon, extractBoundaryCircle, isPointInPolygon };
+
+export function evaluateBoundaryMatch(
+    lat: number,
+    lng: number,
+    boundaries: any
+): { matched: boolean; matchType: "POLYGON" | "CIRCLE" | "NONE"; distanceMeters: number | null } {
+    const res = evaluateAreaBoundaryMatch(lat, lng, boundaries);
+    return { matched: res.matched, matchType: res.matchType, distanceMeters: res.distanceMeters };
+}
+
 export const DISTRICT_ALIASES: Record<string, string> = {
-    "mysore": "Mysuru",
+    mysore: "Mysuru",
     "mysore district": "Mysuru",
-    "mysuru": "Mysuru",
+    mysuru: "Mysuru",
     "mysuru district": "Mysuru",
     "mysuru city": "Mysuru",
     "mysore city": "Mysuru",
-    "bangalore": "Bengaluru Urban",
+    bangalore: "Bengaluru Urban",
     "bangalore urban": "Bengaluru Urban",
     "bangalore rural": "Bengaluru Rural",
     "bangalore city": "Bengaluru Urban",
-    "bengaluru": "Bengaluru Urban",
+    bengaluru: "Bengaluru Urban",
     "bengaluru urban": "Bengaluru Urban",
     "bengaluru rural": "Bengaluru Rural",
     "bengaluru city": "Bengaluru Urban",
-    "belgaum": "Belagavi",
+    belgaum: "Belagavi",
     "belgaum district": "Belagavi",
-    "belagavi": "Belagavi",
+    belagavi: "Belagavi",
     "belagavi district": "Belagavi",
-    "bellary": "Ballari",
+    bellary: "Ballari",
     "bellary district": "Ballari",
-    "ballari": "Ballari",
+    ballari: "Ballari",
     "ballari district": "Ballari",
-    "bijapur": "Vijayapura",
+    bijapur: "Vijayapura",
     "bijapur district": "Vijayapura",
-    "vijayapura": "Vijayapura",
+    vijayapura: "Vijayapura",
     "vijayapura district": "Vijayapura",
-    "gulbarga": "Kalaburagi",
+    gulbarga: "Kalaburagi",
     "gulbarga district": "Kalaburagi",
-    "kalaburagi": "Kalaburagi",
+    kalaburagi: "Kalaburagi",
     "kalaburagi district": "Kalaburagi",
-    "chikmagalur": "Chikkamagaluru",
+    chikmagalur: "Chikkamagaluru",
     "chikmagalur district": "Chikkamagaluru",
-    "chickmagalur": "Chikkamagaluru",
-    "chikkamagaluru": "Chikkamagaluru",
+    chickmagalur: "Chikkamagaluru",
+    chikkamagaluru: "Chikkamagaluru",
     "chikkamagaluru district": "Chikkamagaluru",
-    "tumkur": "Tumakuru",
+    tumkur: "Tumakuru",
     "tumkur district": "Tumakuru",
-    "tumakuru": "Tumakuru",
+    tumakuru: "Tumakuru",
     "tumakuru district": "Tumakuru",
-    "shimoga": "Shivamogga",
+    shimoga: "Shivamogga",
     "shimoga district": "Shivamogga",
-    "shivamogga": "Shivamogga",
+    shivamogga: "Shivamogga",
     "shivamogga district": "Shivamogga",
-    "mangalore": "Dakshina Kannada",
+    mangalore: "Dakshina Kannada",
     "mangalore district": "Dakshina Kannada",
-    "mangaluru": "Dakshina Kannada",
+    mangaluru: "Dakshina Kannada",
     "mangaluru district": "Dakshina Kannada",
     "dakshina kannada": "Dakshina Kannada",
     "dakshina kannada district": "Dakshina Kannada",
     "uttara kannada": "Uttara Kannada",
     "uttara kannada district": "Uttara Kannada",
-    "hubli": "Dharwad",
+    hubli: "Dharwad",
     "hubli district": "Dharwad",
-    "hubballi": "Dharwad",
-    "dharwad": "Dharwad",
+    hubballi: "Dharwad",
+    dharwad: "Dharwad",
     "dharwad district": "Dharwad",
     "dharwad-hubli": "Dharwad",
-    "coorg": "Kodagu",
+    coorg: "Kodagu",
     "coorg district": "Kodagu",
-    "kodagu": "Kodagu",
+    kodagu: "Kodagu",
     "kodagu district": "Kodagu",
-    "chamarajanagar": "Chamarajanagar",
+    chamarajanagar: "Chamarajanagar",
     "chamarajanagar district": "Chamarajanagar",
-    "chamarajanagara": "Chamarajanagar",
-    "ramanagara": "Ramanagara",
+    chamarajanagara: "Chamarajanagar",
+    ramanagara: "Ramanagara",
     "ramanagara district": "Ramanagara",
-    "ramnagaram": "Ramanagara",
-    "vijayanagara": "Vijayanagara",
+    ramnagaram: "Ramanagara",
+    vijayanagara: "Vijayanagara",
     "vijayanagara district": "Vijayanagara",
-    "vijayanagar": "Vijayanagara",
-    "hassan": "Hassan",
+    vijayanagar: "Vijayanagara",
+    hassan: "Hassan",
     "hassan district": "Hassan",
-    "haveri": "Haveri",
+    haveri: "Haveri",
     "haveri district": "Haveri",
-    "mandya": "Mandya",
+    mandya: "Mandya",
     "mandya district": "Mandya",
-    "udupi": "Udupi",
+    udupi: "Udupi",
     "udupi district": "Udupi",
-    "yadgir": "Yadgir",
+    yadgir: "Yadgir",
     "yadgir district": "Yadgir",
-    "raichur": "Raichur",
+    raichur: "Raichur",
     "raichur district": "Raichur",
-    "koppal": "Koppal",
+    koppal: "Koppal",
     "koppal district": "Koppal",
-    "kolar": "Kolar",
+    kolar: "Kolar",
     "kolar district": "Kolar",
-    "gadag": "Gadag",
+    gadag: "Gadag",
     "gadag district": "Gadag",
-    "davanagere": "Davanagere",
+    davanagere: "Davanagere",
     "davanagere district": "Davanagere",
-    "chitradurga": "Chitradurga",
+    chitradurga: "Chitradurga",
     "chitradurga district": "Chitradurga",
-    "chikkaballapur": "Chikkaballapur",
+    chikkaballapur: "Chikkaballapur",
     "chikkaballapur district": "Chikkaballapur",
-    "bidar": "Bidar",
+    bidar: "Bidar",
     "bidar district": "Bidar",
-    "bagalkote": "Bagalkote",
+    bagalkote: "Bagalkote",
     "bagalkote district": "Bagalkote",
-    "bagalkot": "Bagalkote",
+    bagalkot: "Bagalkote",
 };
 
-/**
- * Normalizes raw location strings by stripping administrative suffixes
- * and resolving against canonical district alias maps.
- */
 export function normalizeDistrictName(rawName?: string): string {
     if (!rawName) return "";
     const trimmed = rawName.trim();
     const lower = trimmed.toLowerCase();
-    if (DISTRICT_ALIASES[lower]) {
-        return DISTRICT_ALIASES[lower];
-    }
-
-    // Strip suffixes: " District", " Dist", " Dist.", " Taluk", " Taluka", " City"
+    if (DISTRICT_ALIASES[lower]) return DISTRICT_ALIASES[lower];
     const stripped = trimmed.replace(/\s+(district|dist\.?|taluk|taluka|city)$/i, "").trim();
-    if (DISTRICT_ALIASES[stripped.toLowerCase()]) {
-        return DISTRICT_ALIASES[stripped.toLowerCase()];
-    }
-
+    if (DISTRICT_ALIASES[stripped.toLowerCase()]) return DISTRICT_ALIASES[stripped.toLowerCase()];
     return stripped || trimmed;
 }
 
@@ -375,186 +423,201 @@ export function areLocationNamesSimilar(a?: string | null, b?: string | null): b
     return false;
 }
 
-export interface LatLngPoint {
-    lat: number;
-    lng: number;
+function areaHasSpatialGeometry(area: any): boolean {
+    if (!area) return false;
+    if (area.geometryType && area.geometryType !== "NONE") return true;
+    if (area.polygonGeoJson) return true;
+    if (area.boundaries && (extractBoundaryPolygon(area.boundaries) || extractBoundaryCircle(area.boundaries)?.radiusMeters)) {
+        return true;
+    }
+    return false;
 }
 
-export function extractBoundaryPolygon(boundaries: any): LatLngPoint[] | null {
-    if (!boundaries || typeof boundaries !== "object") return null;
-
-    const toLatLng = (pt: any): LatLngPoint | null => {
-        if (!pt) return null;
-        if (Array.isArray(pt) && pt.length >= 2) {
-            const lng = Number(pt[0]);
-            const lat = Number(pt[1]);
-            if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
-        }
-        const lat = Number(pt.lat ?? pt.latitude);
-        const lng = Number(pt.lng ?? pt.longitude);
-        if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
-        return null;
-    };
-
-    const candidateRings = [boundaries.polygon, boundaries.coordinates, boundaries.ring];
-    for (const ring of candidateRings) {
-        if (Array.isArray(ring) && ring.length >= 3) {
-            const parsed = ring.map(toLatLng).filter(Boolean) as LatLngPoint[];
-            if (parsed.length >= 3) return parsed;
-        }
+function computeEffectiveHierarchyForArea(
+    area: any,
+    district: any,
+    stateActive: boolean,
+    cityTowns: any[],
+    localities: any[],
+    isDeliveryRole: boolean
+): { effectiveActive: boolean; blockedReason: string | null } {
+    if (!stateActive) return { effectiveActive: false, blockedReason: "DISABLED_BY_STATE" };
+    if (!district?.isActive) return { effectiveActive: false, blockedReason: "DISABLED_BY_DISTRICT" };
+    if (district.maintenanceMode) return { effectiveActive: false, blockedReason: "MAINTENANCE" };
+    if (district.launchStatus === "COMING_SOON" || district.launchStatus === "PLANNED") {
+        return { effectiveActive: false, blockedReason: "COMING_SOON" };
     }
-
-    const geoObj = boundaries.geoJson || boundaries;
-    if (geoObj?.type === "Polygon" && Array.isArray(geoObj.coordinates?.[0]) && geoObj.coordinates[0].length >= 3) {
-        const parsed = geoObj.coordinates[0].map(toLatLng).filter(Boolean) as LatLngPoint[];
-        if (parsed.length >= 3) return parsed;
-    }
-
-    return null;
+    const parentTown = area.cityTown || (area.cityTownId ? cityTowns.find((t: any) => t.id === area.cityTownId) : null);
+    if (parentTown && !parentTown.isActive) return { effectiveActive: false, blockedReason: "DISABLED_BY_CITY" };
+    const parentLocality = area.locality || (area.localityId ? localities.find((l: any) => l.id === area.localityId) : null);
+    if (parentLocality && !parentLocality.isActive) return { effectiveActive: false, blockedReason: "DISABLED_BY_LOCALITY" };
+    if (!area.isActive) return { effectiveActive: false, blockedReason: "DISABLED_BY_SERVICE_AREA" };
+    if (isDeliveryRole && !area.deliveryEligible) return { effectiveActive: false, blockedReason: "DELIVERY_DISABLED_BY_SERVICE_AREA" };
+    return { effectiveActive: true, blockedReason: null };
 }
 
-export function extractBoundaryCircle(boundaries: any): { center: LatLngPoint; radiusMeters: number | null } | null {
-    if (!boundaries || typeof boundaries !== "object") return null;
-    const centerRaw = boundaries.center || (boundaries.lat !== undefined && boundaries.lng !== undefined ? boundaries : null);
-    if (!centerRaw) return null;
-    const lat = Number(centerRaw.lat ?? centerRaw.latitude);
-    const lng = Number(centerRaw.lng ?? centerRaw.longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    const radius = boundaries.radiusMeters !== undefined ? Number(boundaries.radiusMeters) : null;
+function toMatchedSummary(
+    area: any,
+    district: any,
+    town: any,
+    locality: any,
+    effectiveActive: boolean,
+    boundaryMatchType: "POLYGON" | "CIRCLE" | "NONE"
+): MatchedServiceAreaSummary {
     return {
-        center: { lat, lng },
-        radiusMeters: radius !== null && Number.isFinite(radius) && radius > 0 ? radius : null,
+        id: area.id,
+        name: area.name,
+        districtId: district.id,
+        districtName: district.displayName || district.name,
+        townId: town?.id || area.cityTownId || null,
+        townName: town ? town.displayName || town.name : null,
+        localityId: locality?.id || area.localityId || null,
+        localityName: locality ? locality.displayName || locality.name : null,
+        postalCodes: area.postalCodes || [],
+        isActive: Boolean(area.isActive),
+        deliveryEligible: Boolean(area.deliveryEligible),
+        effectiveActive,
+        priority: Number(area.priority || 0),
+        hasBoundary: areaHasSpatialGeometry(area),
+        boundaryMatchType,
     };
 }
 
-export function isPointInPolygon(lat: number, lng: number, polygon: LatLngPoint[]): boolean {
-    if (!Array.isArray(polygon) || polygon.length < 3) return false;
-    let inside = false;
-    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-        const xi = polygon[i].lat;
-        const yi = polygon[i].lng;
-        const xj = polygon[j].lat;
-        const yj = polygon[j].lng;
+/**
+ * Deterministic overlap resolution priority:
+ * 1. Explicit Admin `priority` DESC
+ * 2. Geometry type (`POLYGON` before `CIRCLE`)
+ * 3. Effective availability (`effectiveActive` true before false)
+ * 4. Smaller spatial area (more specific sub-zone wins over broader zone)
+ * 5. Deterministic tie-breaker: `id` ASC
+ */
+function rankOverlappingGeoMatches(
+    matches: Array<{
+        area: any;
+        matchType: "POLYGON" | "CIRCLE";
+        distanceMeters: number;
+        areaSqMeters: number | null;
+        effectiveActive: boolean;
+    }>
+) {
+    return [...matches].sort((a, b) => {
+        const prioDiff = Number(b.area.priority || 0) - Number(a.area.priority || 0);
+        if (prioDiff !== 0) return prioDiff;
 
-        const intersect =
-            (yi > lng) !== (yj > lng) &&
-            lat < ((xj - xi) * (lng - yi)) / (yj - yi || 1e-12) + xi;
-        if (intersect) inside = !inside;
-    }
-    return inside;
-}
-
-export function evaluateBoundaryMatch(
-    lat: number,
-    lng: number,
-    boundaries: any
-): { matched: boolean; matchType: "POLYGON" | "CIRCLE" | "NONE"; distanceMeters: number | null } {
-    if (!boundaries || typeof boundaries !== "object") {
-        return { matched: false, matchType: "NONE", distanceMeters: null };
-    }
-    const polygon = extractBoundaryPolygon(boundaries);
-    if (polygon && isPointInPolygon(lat, lng, polygon)) {
-        return { matched: true, matchType: "POLYGON", distanceMeters: 0 };
-    }
-
-    const circle = extractBoundaryCircle(boundaries);
-    if (circle) {
-        const dist = ServiceabilityService.computeDistanceMeters(lat, lng, circle.center.lat, circle.center.lng);
-        if (circle.radiusMeters !== null && dist <= circle.radiusMeters) {
-            return { matched: true, matchType: "CIRCLE", distanceMeters: dist };
+        if (a.matchType !== b.matchType) {
+            return a.matchType === "POLYGON" ? -1 : 1;
         }
-        return { matched: false, matchType: "NONE", distanceMeters: dist };
-    }
 
-    return { matched: false, matchType: "NONE", distanceMeters: null };
+        if (a.effectiveActive !== b.effectiveActive) {
+            return a.effectiveActive ? -1 : 1;
+        }
+
+        const areaA = a.areaSqMeters ?? Number.MAX_SAFE_INTEGER;
+        const areaB = b.areaSqMeters ?? Number.MAX_SAFE_INTEGER;
+        if (Math.abs(areaA - areaB) > 10) {
+            return areaA - areaB;
+        }
+
+        if (a.distanceMeters !== b.distanceMeters) {
+            return a.distanceMeters - b.distanceMeters;
+        }
+
+        return String(a.area.id).localeCompare(String(b.area.id));
+    });
 }
 
-function selectBestMatchingArea(
+function selectLegacyTextMatchingArea(
     areas: any[],
     opts: {
         serviceAreaId?: string;
+        localityId?: string;
         areaName?: string;
-        townName?: string;
-        cityName?: string;
         postalCode?: string;
-        lat?: number;
-        lng?: number;
         matchedTownId?: string;
         cityTowns?: any[];
+        localities?: any[];
         isDeliveryRole?: boolean;
+        allowPostalFallback?: boolean;
     }
-): { area: any | null; boundaryMatchType: "POLYGON" | "CIRCLE" | "NONE" } {
+): { area: any | null; matchedByPostalOnly: boolean } {
     if (!Array.isArray(areas) || areas.length === 0) {
-        return { area: null, boundaryMatchType: "NONE" };
+        return { area: null, matchedByPostalOnly: false };
     }
 
-    const hasCoords = typeof opts.lat === "number" && typeof opts.lng === "number" && Number.isFinite(opts.lat) && Number.isFinite(opts.lng);
     let bestArea: any = null;
     let bestScore = 0;
-    let bestBoundaryType: "POLYGON" | "CIRCLE" | "NONE" = "NONE";
+    let bestPostalOnly = false;
 
     for (const area of areas) {
         let score = 0;
-        let areaBoundaryType: "POLYGON" | "CIRCLE" | "NONE" = "NONE";
+        let nameMatched = false;
 
         if (opts.serviceAreaId && area.id === opts.serviceAreaId) {
             score += 1200;
+            nameMatched = true;
         }
 
-        if (hasCoords && area.boundaries) {
-            const bMatch = evaluateBoundaryMatch(opts.lat!, opts.lng!, area.boundaries);
-            if (bMatch.matched) {
-                score += bMatch.matchType === "POLYGON" ? 600 : 500;
-                areaBoundaryType = bMatch.matchType;
+        if (opts.localityId && area.localityId === opts.localityId) {
+            score += 700;
+            nameMatched = true;
+        }
+
+        if (opts.areaName) {
+            const target = opts.areaName.trim().toLowerCase();
+            if (area.name.toLowerCase() === target) {
+                score += 450;
+                nameMatched = true;
+            } else if (areLocationNamesSimilar(area.name, opts.areaName)) {
+                score += 320;
+                nameMatched = true;
+            } else if (area.locality) {
+                const loc = area.locality;
+                const aliases: string[] = Array.isArray(loc.aliases) ? loc.aliases : [];
+                if (
+                    loc.name.toLowerCase() === target ||
+                    areLocationNamesSimilar(loc.name, opts.areaName) ||
+                    aliases.some((al) => areLocationNamesSimilar(al, opts.areaName))
+                ) {
+                    score += 340;
+                    nameMatched = true;
+                }
             }
         }
 
-        const candidateNames = [opts.areaName, opts.townName, opts.cityName].filter(Boolean) as string[];
-        for (const candName of candidateNames) {
-            if (area.name.toLowerCase() === candName.trim().toLowerCase()) {
-                score += candName === opts.areaName ? 400 : 250;
-                break;
-            } else if (areLocationNamesSimilar(area.name, candName)) {
-                score += candName === opts.areaName ? 280 : 180;
-                break;
+        // Only allow PIN code fallback if no explicit conflicting locality name was supplied AND caller allows postal fallback
+        if (!nameMatched && opts.allowPostalFallback && opts.postalCode && Array.isArray(area.postalCodes) && area.postalCodes.includes(opts.postalCode)) {
+            if (!opts.areaName) {
+                score += 180;
             }
-        }
-
-        if (opts.postalCode && Array.isArray(area.postalCodes) && area.postalCodes.includes(opts.postalCode)) {
-            score += 180;
-        }
-
-        if (score === 0) {
-            continue;
-        }
-
-        if (opts.matchedTownId && area.cityTownId === opts.matchedTownId) {
+        } else if (nameMatched && opts.postalCode && Array.isArray(area.postalCodes) && area.postalCodes.includes(opts.postalCode)) {
             score += 90;
         }
 
-        // Tie-breaker when sharing PIN codes: check whether area + parent town are effective-enabled
+        if (score === 0) continue;
+
+        if (opts.matchedTownId && area.cityTownId === opts.matchedTownId) {
+            score += 70;
+        }
+
         const parentTown = area.cityTownId && opts.cityTowns ? opts.cityTowns.find((t: any) => t.id === area.cityTownId) : null;
         const townEnabled = parentTown ? Boolean(parentTown.isActive) : true;
         const areaEnabled = Boolean(area.isActive) && (!opts.isDeliveryRole || Boolean(area.deliveryEligible));
-        if (townEnabled && areaEnabled) {
-            score += 25;
-        }
+        if (townEnabled && areaEnabled) score += 25;
 
         if (score > bestScore) {
             bestScore = score;
             bestArea = area;
-            bestBoundaryType = areaBoundaryType;
+            bestPostalOnly = !nameMatched;
         }
     }
 
-    return { area: bestArea, boundaryMatchType: bestBoundaryType };
+    return { area: bestArea, matchedByPostalOnly: bestPostalOnly };
 }
 
 export class ServiceabilityService {
     /**
-     * Determine whether the marketplace currently serves the given location with
-     * strict hierarchical inheritance enforcement:
-     * Global Policy -> State -> District -> Town -> Service Area (Locality)
+     * Authoritative Central Serviceability Engine:
+     * State -> District -> Town/City -> Locality -> Geographic Service Area (Polygon/Circle).
      */
     static async checkServiceability(params: ServiceabilityCheckParams): Promise<ServiceabilityCheckResult> {
         let rawState = params.state?.trim() || "";
@@ -562,29 +625,35 @@ export class ServiceabilityService {
         let rawCity = params.city?.trim() || "";
         let rawTown = params.town?.trim() || "";
         let rawServiceArea = (params.serviceArea || params.locality || params.area || "").trim();
+        let rawRoad = (params.road || params.street || "").trim();
+        let rawFormattedAddress = params.address?.trim() || "";
+        let rawPlaceId = params.placeId?.trim() || "";
         let postalCode = (params.postalCode || params.pincode || "").trim().replace(/\s+/g, "");
-        if (!postalCode && params.address) {
-            const pinMatch = params.address.match(/\b([1-9]\d{5})\b/);
+
+        if (!postalCode && rawFormattedAddress) {
+            const pinMatch = rawFormattedAddress.match(/\b([1-9]\d{5})\b/);
             if (pinMatch) postalCode = pinMatch[1];
         }
 
         const rawLat = params.latitude ?? params.lat;
         const rawLng = params.longitude ?? params.lng;
-        const lat = typeof rawLat === "number" && Number.isFinite(rawLat) ? rawLat : undefined;
-        const lng = typeof rawLng === "number" && Number.isFinite(rawLng) ? rawLng : undefined;
-        const hasValidCoords = lat !== undefined && lng !== undefined && !(lat === 0 && lng === 0);
+        const latProvided = rawLat !== undefined && rawLat !== null && String(rawLat).trim() !== "";
+        const lngProvided = rawLng !== undefined && rawLng !== null && String(rawLng).trim() !== "";
+        const hasAnyCoordInput = latProvided || lngProvided;
+        let hasValidCoords = isValidCoordinatePair(rawLat, rawLng);
+        let lat = hasValidCoords ? Number(rawLat) : undefined;
+        let lng = hasValidCoords ? Number(rawLng) : undefined;
 
-        const role = (params.userRole || "CUSTOMER").toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST";
+        const role = (params.userRole || "CUSTOMER").toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
         const isDeliveryRole = role === "DELIVERY";
         const configurationVersion = await LocationConfigService.getVersion();
 
-        // Query active states and districts for fallback selection lists
         let activeStates: Array<{ id: string; name: string }> = [];
         try {
             activeStates = await prisma.state.findMany({
                 where: { isActive: true },
                 select: { id: true, name: true },
-                orderBy: { name: "asc" }
+                orderBy: { name: "asc" },
             });
         } catch {
             activeStates = [];
@@ -596,7 +665,7 @@ export class ServiceabilityService {
             launchStatus: "LAUNCHED",
         };
         if (activeStates.length > 0) {
-            activeDistrictWhere.state = { in: activeStates.map(s => s.name) };
+            activeDistrictWhere.state = { in: activeStates.map((s) => s.name) };
         }
 
         let activeDistricts: Array<{ id: string; name: string; state: string }> = [];
@@ -604,35 +673,84 @@ export class ServiceabilityService {
             activeDistricts = await prisma.city.findMany({
                 where: activeDistrictWhere,
                 select: { id: true, name: true, state: true },
-                orderBy: { name: "asc" }
+                orderBy: { name: "asc" },
             });
         } catch {
             activeDistricts = [];
         }
 
-        // Empty location check (preserve UNKNOWN / NOT_CONFIGURED for legacy unit tests while exposing canonical availabilityStatus)
-        const hasAnyLocationInput = Boolean(
-            params.districtId ||
-            params.townId ||
-            params.serviceAreaId ||
-            rawState ||
-            rawDistrict ||
-            rawCity ||
-            rawTown ||
-            rawServiceArea ||
-            postalCode ||
-            hasValidCoords
+        // Resolve placeId when provided without coordinates or structured fields
+        if (rawPlaceId && (!hasValidCoords || (!rawDistrict && !rawCity && !postalCode))) {
+            try {
+                const { place } = await ServiceabilityService.getPlaceDetails(rawPlaceId);
+                if (place) {
+                    if (!hasValidCoords && isValidCoordinatePair(place.latitude, place.longitude)) {
+                        lat = Number(place.latitude);
+                        lng = Number(place.longitude);
+                        hasValidCoords = true;
+                    }
+                    rawState = rawState || place.state || "";
+                    rawDistrict = rawDistrict || place.district || "";
+                    rawCity = rawCity || place.city || "";
+                    rawServiceArea = rawServiceArea || place.area || place.locality || "";
+                    rawRoad = rawRoad || place.street || "";
+                    rawFormattedAddress = rawFormattedAddress || place.formattedAddress || "";
+                    postalCode = postalCode || place.postalCode || "";
+                }
+            } catch {
+                // Continue with remaining inputs
+            }
+        }
+
+        const hasStructuredText = Boolean(
+            params.stateId ||
+                params.districtId ||
+                params.townId ||
+                params.localityId ||
+                params.serviceAreaId ||
+                rawState ||
+                rawDistrict ||
+                rawCity ||
+                rawTown ||
+                rawServiceArea ||
+                postalCode
         );
 
-        if (!hasAnyLocationInput) {
+        // If caller explicitly supplied malformed / (0,0) coordinates with no valid structured fallback
+        if (hasAnyCoordInput && !hasValidCoords && !hasStructuredText) {
             return {
-                status: "UNKNOWN",
+                status: "LOCATION_VERIFICATION_REQUIRED",
+                availabilityStatus: "LOCATION_VERIFICATION_REQUIRED",
+                serviceable: false,
+                isServiceable: false,
+                reason: "INVALID_COORDINATES",
+                detailStatus: "LOCATION_UNRESOLVED",
+                inheritedStatus: "LOCATION_UNRESOLVED",
+                coordinates: null,
+                resolvedAddress: null,
+                configurationVersion,
+                message: "Provided GPS coordinates are invalid or incomplete. Please re-select or verify your location.",
+                allowCustomerBrowsing: false,
+                allowCustomerOrdering: false,
+                allowSellerRegistration: false,
+                allowShopCreation: false,
+                deliveryEnabled: false,
+                availableStates: activeStates,
+                availableDistricts: activeDistricts,
+            };
+        }
+
+        if (!hasStructuredText && !hasValidCoords) {
+            return {
+                status: "LOCATION_REQUIRED",
                 availabilityStatus: "LOCATION_REQUIRED",
                 serviceable: false,
                 isServiceable: false,
                 reason: "LOCATION_REQUIRED",
                 detailStatus: "UNKNOWN",
                 inheritedStatus: "NOT_CONFIGURED",
+                coordinates: null,
+                resolvedAddress: null,
                 configurationVersion,
                 message: "Please select or provide a location to check service availability.",
                 allowCustomerBrowsing: false,
@@ -645,132 +763,143 @@ export class ServiceabilityService {
             };
         }
 
-        // 1. Direct Resolution by Database ID (Highest Fidelity)
-        let district: any = null;
-        let preMatchedTown: any = null;
-        let preMatchedArea: any = null;
-        let boundaryMatchType: "POLYGON" | "CIRCLE" | "NONE" = "NONE";
-
-        if (params.districtId) {
-            district = await prisma.city.findUnique({
-                where: { id: params.districtId },
-                include: { cityTowns: true, serviceAreas: true }
-            });
+        // Load states lookup map for fast hierarchical checks
+        let allStatesList: Array<{ id: string; name: string; isActive: boolean }> = [];
+        try {
+            allStatesList = await prisma.state.findMany({ select: { id: true, name: true, isActive: true } });
+        } catch {
+            allStatesList = activeStates.map((s) => ({ ...s, isActive: true }));
         }
+        const stateActiveMap = new Map(allStatesList.map((s) => [s.name.toLowerCase(), s]));
 
-        if (!district && params.townId && prisma.cityTown?.findUnique) {
-            const townRec = await prisma.cityTown.findUnique({
-                where: { id: params.townId },
-                include: {
-                    district: { include: { cityTowns: true, serviceAreas: true } }
-                }
-            });
-            if (townRec?.district) {
-                district = townRec.district;
-                preMatchedTown = townRec;
-            }
-        }
+        // 1. Primary Geographic Matching by Coordinates (Point-in-Polygon & Circle)
+        let geoMatches: Array<{
+            area: any;
+            matchType: "POLYGON" | "CIRCLE";
+            distanceMeters: number;
+            areaSqMeters: number | null;
+            effectiveActive: boolean;
+            blockedReason: string | null;
+        }> = [];
 
-        if (!district && params.serviceAreaId && prisma.serviceArea?.findUnique) {
-            const areaRec = await prisma.serviceArea.findUnique({
-                where: { id: params.serviceAreaId },
-                include: {
-                    cityTown: true,
-                    district: { include: { cityTowns: true, serviceAreas: true } }
-                }
-            });
-            if (areaRec?.district) {
-                district = areaRec.district;
-                preMatchedArea = areaRec;
-                if (areaRec.cityTown) preMatchedTown = areaRec.cityTown;
-            }
-        }
-
-        // 2. Coordinate Boundary Polygon/Circle Lookup in DB before calling Google API
-        if (hasValidCoords && prisma.serviceArea?.findMany && (!district || !preMatchedArea)) {
+        if (hasValidCoords && prisma.serviceArea?.findMany) {
             try {
-                const candidateBoundaryAreas = district
-                    ? (district.serviceAreas || []).filter((a: any) => a.boundaries)
-                    : await prisma.serviceArea.findMany({
-                        where: { boundaries: { not: null } } as any,
-                        include: {
-                            cityTown: true,
-                            district: { include: { cityTowns: true, serviceAreas: true } }
-                        }
-                    });
+                const candidateAreas = await prisma.serviceArea.findMany({
+                    where: {
+                        OR: [
+                            { geometryType: { not: "NONE" } },
+                            { boundaries: { not: null } },
+                        ],
+                    } as any,
+                    include: {
+                        cityTown: true,
+                        locality: true,
+                        district: { include: { cityTowns: true, serviceAreas: true } },
+                    },
+                });
 
-                const boundaryMatches: Array<{ area: any; matchType: "POLYGON" | "CIRCLE"; dist: number }> = [];
-                for (const area of candidateBoundaryAreas) {
-                    const m = evaluateBoundaryMatch(lat!, lng!, area.boundaries);
-                    if (m.matched && m.matchType !== "NONE") {
-                        boundaryMatches.push({ area, matchType: m.matchType, dist: m.distanceMeters ?? 0 });
-                    }
-                }
-
-                if (boundaryMatches.length > 0) {
-                    boundaryMatches.sort((a, b) => {
-                        if (a.matchType !== b.matchType) return a.matchType === "POLYGON" ? -1 : 1;
-                        return a.dist - b.dist;
-                    });
-                    const chosen = boundaryMatches[0];
-                    preMatchedArea = chosen.area;
-                    boundaryMatchType = chosen.matchType;
-                    if (!district && chosen.area.district) {
-                        district = chosen.area.district;
-                    }
-                    if (!preMatchedTown && chosen.area.cityTown) {
-                        preMatchedTown = chosen.area.cityTown;
+                for (const area of candidateAreas) {
+                    const match = evaluateAreaBoundaryMatch(lat!, lng!, area);
+                    if (match.matched && match.matchType !== "NONE") {
+                        const distObj = area.district;
+                        const sRec = distObj?.state ? stateActiveMap.get(distObj.state.toLowerCase()) : null;
+                        const sActive = sRec ? sRec.isActive : true;
+                        const { effectiveActive, blockedReason } = computeEffectiveHierarchyForArea(
+                            area,
+                            distObj,
+                            sActive,
+                            distObj?.cityTowns || [],
+                            [],
+                            isDeliveryRole
+                        );
+                        geoMatches.push({
+                            area,
+                            matchType: match.matchType,
+                            distanceMeters: match.distanceMeters ?? 0,
+                            areaSqMeters: match.areaSqMeters,
+                            effectiveActive,
+                            blockedReason,
+                        });
                     }
                 }
             } catch {
-                // Ignore if boundaries JSON filter isn't supported in lightweight mocks
+                // Fallback for minimal Prisma mocks that don't support complex OR filters
+                try {
+                    const fallbackAreas = await prisma.serviceArea.findMany({
+                        where: { boundaries: { not: null } } as any,
+                        include: {
+                            cityTown: true,
+                            district: { include: { cityTowns: true, serviceAreas: true } },
+                        },
+                    });
+                    for (const area of fallbackAreas) {
+                        const match = evaluateAreaBoundaryMatch(lat!, lng!, area);
+                        if (match.matched && match.matchType !== "NONE") {
+                            const distObj = area.district;
+                            const sRec = distObj?.state ? stateActiveMap.get(distObj.state.toLowerCase()) : null;
+                            const sActive = sRec ? sRec.isActive : true;
+                            const { effectiveActive, blockedReason } = computeEffectiveHierarchyForArea(
+                                area,
+                                distObj,
+                                sActive,
+                                distObj?.cityTowns || [],
+                                [],
+                                isDeliveryRole
+                            );
+                            geoMatches.push({
+                                area,
+                                matchType: match.matchType,
+                                distanceMeters: match.distanceMeters ?? 0,
+                                areaSqMeters: match.areaSqMeters,
+                                effectiveActive,
+                                blockedReason,
+                            });
+                        }
+                    }
+                } catch {
+                    // Ignore if prisma mock lacks serviceArea.findMany
+                }
             }
         }
 
-        // 3. Google Reverse Geocoding Enrichment when coordinates are passed without full hierarchy
-        let geocodeFailedWithNoTextFallback = false;
-        if (hasValidCoords && (!district && (!rawDistrict && !postalCode && !rawCity && !rawTown && !rawServiceArea))) {
+        const rankedGeoMatches = rankOverlappingGeoMatches(geoMatches);
+        const winningGeoMatch = rankedGeoMatches[0] || null;
+
+        // 2. Google Reverse Geocoding Enrichment when coordinates exist and address details are missing
+        let geocodeFailedWithNoFallback = false;
+        if (hasValidCoords && (!rawDistrict || !rawCity || !rawServiceArea || !postalCode || !rawFormattedAddress)) {
             try {
                 const geo = await ServiceabilityService.resolveCoordinates(lat!, lng!);
-                if (geo.geocodeStatus === "OK" && (geo.district || geo.city || geo.postalCode || geo.state)) {
+                if (geo.geocodeStatus === "OK") {
                     rawState = rawState || geo.state || "";
                     rawDistrict = rawDistrict || geo.district || "";
                     rawCity = rawCity || geo.city || "";
                     rawServiceArea = rawServiceArea || geo.serviceArea || geo.area || geo.sublocality || "";
+                    rawRoad = rawRoad || geo.street || geo.nearestRoadName || "";
+                    rawFormattedAddress = rawFormattedAddress || geo.formattedAddress || "";
+                    rawPlaceId = rawPlaceId || geo.placeId || "";
                     postalCode = postalCode || geo.postalCode || "";
-                } else if (!rawState && !rawDistrict && !rawCity && !rawTown && !rawServiceArea && !postalCode) {
-                    geocodeFailedWithNoTextFallback = true;
+                } else if (!winningGeoMatch && !hasStructuredText) {
+                    geocodeFailedWithNoFallback = true;
                 }
             } catch {
-                if (!rawState && !rawDistrict && !rawCity && !rawTown && !rawServiceArea && !postalCode) {
-                    geocodeFailedWithNoTextFallback = true;
+                if (!winningGeoMatch && !hasStructuredText) {
+                    geocodeFailedWithNoFallback = true;
                 }
-            }
-        } else if (hasValidCoords && (!postalCode || (!rawDistrict && !rawCity))) {
-            // Non-blocking coordinate enrichment when caller already passed partial location
-            try {
-                const geo = await ServiceabilityService.resolveCoordinates(lat!, lng!);
-                if (geo.geocodeStatus === "OK") {
-                    if (!rawState && geo.state) rawState = geo.state;
-                    if (!rawDistrict && geo.district) rawDistrict = geo.district;
-                    if (!rawCity && geo.city) rawCity = geo.city;
-                    if (!rawServiceArea && (geo.serviceArea || geo.area)) rawServiceArea = geo.serviceArea || geo.area || "";
-                    if (!postalCode && geo.postalCode) postalCode = geo.postalCode;
-                }
-            } catch {
-                // Never fail serviceability when text/PIN already exists
             }
         }
 
-        if (geocodeFailedWithNoTextFallback && !district) {
+        if (geocodeFailedWithNoFallback && !winningGeoMatch) {
             return {
-                status: "LOCATION_UNRESOLVED",
+                status: "LOCATION_VERIFICATION_REQUIRED",
                 availabilityStatus: "LOCATION_VERIFICATION_REQUIRED",
                 serviceable: false,
                 isServiceable: false,
                 reason: "LOCATION_VERIFICATION_REQUIRED",
                 detailStatus: "LOCATION_UNRESOLVED",
                 inheritedStatus: "LOCATION_UNRESOLVED",
+                coordinates: hasValidCoords ? { lat: lat!, lng: lng! } : null,
+                resolvedAddress: null,
                 latitude: lat,
                 longitude: lng,
                 configurationVersion,
@@ -785,48 +914,145 @@ export class ServiceabilityService {
             };
         }
 
-        // Sync state hint if district loaded
+        // 3. Resolve District, Town, Locality, ServiceArea hierarchy
+        let district: any = null;
+        let preMatchedTown: any = null;
+        let preMatchedLocality: any = null;
+        let preMatchedArea: any = null;
+        let boundaryMatchType: "POLYGON" | "CIRCLE" | "NONE" = "NONE";
+
+        if (winningGeoMatch) {
+            preMatchedArea = winningGeoMatch.area;
+            boundaryMatchType = winningGeoMatch.matchType;
+            district = winningGeoMatch.area.district || null;
+            preMatchedTown = winningGeoMatch.area.cityTown || null;
+            preMatchedLocality = winningGeoMatch.area.locality || null;
+        }
+
+        // Direct ID resolution when coordinates didn't already resolve a polygon
+        if (!district && params.districtId) {
+            district = await prisma.city.findUnique({
+                where: { id: params.districtId },
+                include: { cityTowns: true, serviceAreas: true },
+            });
+        }
+        if (!district && params.townId && prisma.cityTown?.findUnique) {
+            const townRec = await prisma.cityTown.findUnique({
+                where: { id: params.townId },
+                include: { district: { include: { cityTowns: true, serviceAreas: true } } },
+            });
+            if (townRec?.district) {
+                district = townRec.district;
+                preMatchedTown = townRec;
+            }
+        }
+        if (!district && params.localityId && (prisma as any).locality?.findUnique) {
+            try {
+                const locRec = await (prisma as any).locality.findUnique({
+                    where: { id: params.localityId },
+                    include: { cityTown: true, district: { include: { cityTowns: true, serviceAreas: true } } },
+                });
+                if (locRec?.district) {
+                    district = locRec.district;
+                    preMatchedLocality = locRec;
+                    if (locRec.cityTown) preMatchedTown = locRec.cityTown;
+                }
+            } catch {
+                // Ignore in restricted prisma mock
+            }
+        }
+        if (!district && params.serviceAreaId && prisma.serviceArea?.findUnique) {
+            const areaRec = await prisma.serviceArea.findUnique({
+                where: { id: params.serviceAreaId },
+                include: {
+                    cityTown: true,
+                    district: { include: { cityTowns: true, serviceAreas: true } },
+                },
+            });
+            if (areaRec?.district) {
+                district = areaRec.district;
+                preMatchedArea = areaRec;
+                if (areaRec.cityTown) preMatchedTown = areaRec.cityTown;
+            }
+        }
+
         if (district && !rawState) {
             rawState = district.state;
         }
 
-        // 4. Resolve District across DB Hierarchy if still not resolved
-        // Note: check PIN code & specific Town/Locality BEFORE generic DISTRICT_ALIASES so e.g. "Vijayanagar, 570017" resolves to Mysuru, not Vijayanagara district!
-        if (!district && postalCode && prisma.serviceArea?.findMany) {
+        // Check PIN / District / Town / Area in DB if district still unresolved
+        // Note: When coordinates WERE provided and NO polygon matched, we still resolve the District/Town/Locality
+        // so we can distinguish DISABLED (known disabled district/town/locality) vs UNCONFIGURED (e.g. Vivekananda Nagar)!
+        if (!district && postalCode && !rawServiceArea && prisma.serviceArea?.findMany) {
             try {
                 const pinAreas = await prisma.serviceArea.findMany({
                     where: { postalCodes: { has: postalCode } },
                     include: {
                         cityTown: true,
-                        district: { include: { cityTowns: true, serviceAreas: true } }
-                    }
+                        district: { include: { cityTowns: true, serviceAreas: true } },
+                    },
                 });
                 if (pinAreas.length > 0) {
-                    const { area: bestPinArea, boundaryMatchType: pinBType } = selectBestMatchingArea(pinAreas, {
+                    const pinHasSpatialArea = pinAreas.some((a: any) => areaHasSpatialGeometry(a));
+                    const allowPinFallback = !hasValidCoords || !pinHasSpatialArea;
+                    const { area: bestPinArea } = selectLegacyTextMatchingArea(pinAreas, {
                         areaName: rawServiceArea,
-                        townName: rawTown,
-                        cityName: rawCity,
                         postalCode,
-                        lat,
-                        lng,
                         cityTowns: pinAreas.map((p: any) => p.cityTown).filter(Boolean),
                         isDeliveryRole,
+                        allowPostalFallback: allowPinFallback,
                     });
-                    const chosenArea = bestPinArea || pinAreas[0];
+                    const chosenArea = bestPinArea || (allowPinFallback ? pinAreas[0] : null);
                     if (chosenArea?.district) {
                         district = chosenArea.district;
-                        preMatchedArea = preMatchedArea || chosenArea;
-                        if (pinBType !== "NONE") boundaryMatchType = pinBType;
+                        if (!hasValidCoords || !pinHasSpatialArea) {
+                            preMatchedArea = chosenArea;
+                        }
                         if (!preMatchedTown && chosenArea.cityTown) preMatchedTown = chosenArea.cityTown;
+                        if (!rawState) rawState = district.state;
+                    } else if (pinAreas[0]?.district) {
+                        district = pinAreas[0].district;
                         if (!rawState) rawState = district.state;
                     }
                 }
             } catch {
-                // Ignore if prisma mock lacks serviceArea.findMany
+                // Ignore in mock prisma
             }
         }
 
-        // Lookup by explicit District name (or rawCity when District matches a City record)
+        // When locality + postalCode are passed (e.g. "Vijayanagar" + "570017"), check matching ServiceArea BEFORE generic district aliases
+        if (!district && rawServiceArea && prisma.serviceArea?.findMany) {
+            try {
+                const areaMatches = await prisma.serviceArea.findMany({
+                    where: { name: { equals: rawServiceArea, mode: "insensitive" } },
+                    include: {
+                        cityTown: true,
+                        district: { include: { cityTowns: true, serviceAreas: true } },
+                    },
+                });
+                if (areaMatches.length > 0) {
+                    const { area: bestNamed } = selectLegacyTextMatchingArea(areaMatches, {
+                        areaName: rawServiceArea,
+                        postalCode,
+                        isDeliveryRole,
+                        allowPostalFallback: false,
+                    });
+                    const chosen = bestNamed || areaMatches[0];
+                    if (chosen?.district) {
+                        district = chosen.district;
+                        if (!hasValidCoords || !areaHasSpatialGeometry(chosen)) {
+                            preMatchedArea = chosen;
+                        }
+                        if (!preMatchedTown && chosen.cityTown) preMatchedTown = chosen.cityTown;
+                        if (!rawState) rawState = district.state;
+                    }
+                }
+            } catch {
+                // Ignore in restricted mock prisma
+            }
+        }
+
+        // Lookup by District name
         const rawDistrictOrCity = rawDistrict || rawCity;
         if (!district && rawDistrictOrCity) {
             const candidateDistrictTerms = [rawDistrict, rawCity].filter(Boolean);
@@ -845,27 +1071,23 @@ export class ServiceabilityService {
                         { displayName: { equals: stripped, mode: "insensitive" } }
                     );
                 }
-
                 if (rawState) {
                     district = await prisma.city.findFirst({
-                        where: {
-                            state: { equals: rawState, mode: "insensitive" },
-                            OR: districtQueryConditions
-                        },
-                        include: { cityTowns: true, serviceAreas: true }
+                        where: { state: { equals: rawState, mode: "insensitive" }, OR: districtQueryConditions },
+                        include: { cityTowns: true, serviceAreas: true },
                     });
                 }
                 if (!district) {
                     district = await prisma.city.findFirst({
                         where: { OR: districtQueryConditions },
-                        include: { cityTowns: true, serviceAreas: true }
+                        include: { cityTowns: true, serviceAreas: true },
                     });
                 }
                 if (district) break;
             }
         }
 
-        // Lookup by Town (CityTown) if caller supplied a Town name (e.g., Nanjangud, Hunsur) in town or city!
+        // Lookup by Town (CityTown)
         if (!district && prisma.cityTown?.findFirst) {
             const townTerms = [rawTown, rawCity, rawDistrict].filter(Boolean);
             for (const tTerm of townTerms) {
@@ -874,12 +1096,10 @@ export class ServiceabilityService {
                         where: {
                             OR: [
                                 { name: { equals: tTerm, mode: "insensitive" } },
-                                { displayName: { equals: tTerm, mode: "insensitive" } }
-                            ]
+                                { displayName: { equals: tTerm, mode: "insensitive" } },
+                            ],
                         },
-                        include: {
-                            district: { include: { cityTowns: true, serviceAreas: true } }
-                        }
+                        include: { district: { include: { cityTowns: true, serviceAreas: true } } },
                     });
                     if (townRec?.district) {
                         district = townRec.district;
@@ -888,63 +1108,25 @@ export class ServiceabilityService {
                         break;
                     }
                 } catch {
-                    // Ignore in restricted mock prisma
+                    // Ignore in mock prisma
                 }
             }
         }
 
-        // Lookup by ServiceArea (Locality) name if caller supplied locality in serviceArea / locality / city
-        if (!district && prisma.serviceArea?.findMany) {
-            const areaTerms = [rawServiceArea, rawCity, rawTown].filter(Boolean);
-            for (const aTerm of areaTerms) {
-                try {
-                    const areaMatches = await prisma.serviceArea.findMany({
-                        where: { name: { equals: aTerm, mode: "insensitive" } },
-                        include: {
-                            cityTown: true,
-                            district: { include: { cityTowns: true, serviceAreas: true } }
-                        }
-                    });
-                    if (areaMatches.length > 0) {
-                        const { area: bestNamed } = selectBestMatchingArea(areaMatches, {
-                            areaName: rawServiceArea || aTerm,
-                            townName: rawTown,
-                            cityName: rawCity,
-                            postalCode,
-                            lat,
-                            lng,
-                            isDeliveryRole,
-                        });
-                        const chosen = bestNamed || areaMatches[0];
-                        if (chosen?.district) {
-                            district = chosen.district;
-                            preMatchedArea = preMatchedArea || chosen;
-                            if (!preMatchedTown && chosen.cityTown) preMatchedTown = chosen.cityTown;
-                            if (!rawState) rawState = district.state;
-                            break;
-                        }
-                    }
-                } catch {
-                    // Ignore in restricted mock prisma
-                }
-            }
-        }
-
-        // Fuzzy lookup across DB districts / towns / areas as final DB safety net before declaring NOT_CONFIGURED
+        // Fuzzy lookup across DB districts / towns / non-polygon areas
         if (!district && prisma.city?.findMany && (rawDistrict || rawCity || rawTown || rawServiceArea)) {
             try {
                 const allDistricts = await prisma.city.findMany({
-                    include: { cityTowns: true, serviceAreas: true }
+                    include: { cityTowns: true, serviceAreas: true },
                 });
                 const termsToCheck = [rawDistrict, rawCity, rawTown, rawServiceArea].filter(Boolean);
-
                 for (const cand of allDistricts) {
-                    if (termsToCheck.some(t => areLocationNamesSimilar(cand.name, t) || areLocationNamesSimilar(cand.displayName, t))) {
+                    if (termsToCheck.some((t) => areLocationNamesSimilar(cand.name, t) || areLocationNamesSimilar(cand.displayName, t))) {
                         district = cand;
                         break;
                     }
                     const matchingTown = (cand.cityTowns || []).find((t: any) =>
-                        termsToCheck.some(term => areLocationNamesSimilar(t.name, term) || areLocationNamesSimilar(t.displayName, term))
+                        termsToCheck.some((term) => areLocationNamesSimilar(t.name, term) || areLocationNamesSimilar(t.displayName, term))
                     );
                     if (matchingTown) {
                         district = cand;
@@ -952,49 +1134,112 @@ export class ServiceabilityService {
                         break;
                     }
                     const matchingArea = (cand.serviceAreas || []).find((a: any) =>
-                        termsToCheck.some(term => areLocationNamesSimilar(a.name, term))
+                        termsToCheck.some((term) => areLocationNamesSimilar(a.name, term))
                     );
                     if (matchingArea) {
                         district = cand;
-                        preMatchedArea = preMatchedArea || matchingArea;
+                        if (!hasValidCoords || !areaHasSpatialGeometry(matchingArea)) {
+                            preMatchedArea = preMatchedArea || matchingArea;
+                        }
                         break;
                     }
                 }
             } catch {
-                // Ignore if findMany doesn't support include in mock
+                // Ignore
             }
         }
 
-        // Check State active status AFTER we know state (from request OR resolved district)
+        const resolvedAddressObj = {
+            formattedAddress: rawFormattedAddress || undefined,
+            road: rawRoad || undefined,
+            locality: rawServiceArea || undefined,
+            city: rawCity || rawTown || undefined,
+            town: rawTown || undefined,
+            district: district ? district.displayName || district.name : normalizeDistrictName(rawDistrict) || rawDistrict || undefined,
+            state: district?.state || rawState || undefined,
+            pincode: postalCode || undefined,
+            placeId: rawPlaceId || undefined,
+        };
+
+        const coordsObj = hasValidCoords ? { lat: lat!, lng: lng! } : null;
+
+        // Helper to record unknown/unconfigured request safely
+        const maybeRecordUnknown = async (
+            classification: "UNCONFIGURED" | "DISABLED",
+            stateName: string,
+            districtName?: string
+        ) => {
+            if (params.recordUnknown === false || role === "ADMIN" || classification !== "UNCONFIGURED") {
+                return { recorded: false, id: null };
+            }
+            try {
+                const rec = await LocationRequestService.recordLocationRequest({
+                    requestType: role === "SELLER" ? "SELLER" : role === "DELIVERY" ? "DELIVERY" : "CUSTOMER",
+                    source: params.source || (role === "SELLER" ? "SELLER_WEB" : role === "DELIVERY" ? "DELIVERY_WEB" : "CUSTOMER_WEB"),
+                    classification: "UNCONFIGURED",
+                    customerId: params.customerId,
+                    sellerId: params.sellerId,
+                    state: stateName || "Unknown",
+                    district: districtName || normalizeDistrictName(rawDistrict) || rawCity || undefined,
+                    city: rawCity || rawTown || districtName || undefined,
+                    locality: rawServiceArea || undefined,
+                    road: rawRoad || undefined,
+                    address: rawFormattedAddress || undefined,
+                    postalCode: postalCode || undefined,
+                    placeId: rawPlaceId || undefined,
+                    latitude: lat ?? null,
+                    longitude: lng ?? null,
+                });
+                return { recorded: Boolean(rec.request), id: rec.request?.id || null };
+            } catch {
+                return { recorded: false, id: null };
+            }
+        };
+
+        // 4. Verify State Active Status
         const stateToVerify = rawState || district?.state || "";
         let stateRecord: any = null;
         if (stateToVerify) {
-            try {
-                stateRecord = await prisma.state.findFirst({
-                    where: { name: { equals: stateToVerify, mode: "insensitive" } }
-                });
-            } catch {
-                stateRecord = null;
+            stateRecord = stateActiveMap.get(stateToVerify.toLowerCase()) || null;
+            if (!stateRecord) {
+                try {
+                    stateRecord = await prisma.state.findFirst({
+                        where: { name: { equals: stateToVerify, mode: "insensitive" } },
+                    });
+                } catch {
+                    stateRecord = null;
+                }
             }
         }
 
         if (stateRecord && !stateRecord.isActive) {
             return {
-                status: "COMING_SOON",
-                availabilityStatus: "COMING_SOON",
+                status: "DISABLED",
+                availabilityStatus: "DISABLED",
                 serviceable: false,
                 isServiceable: false,
                 reason: "DISABLED_BY_STATE",
                 detailStatus: "COMING_SOON",
                 inheritedStatus: "DISABLED_BY_STATE",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
                 state: stateRecord.name || stateToVerify,
-                district: district ? (district.displayName || district.name) : rawDistrictOrCity || undefined,
+                district: district ? district.displayName || district.name : rawDistrictOrCity || undefined,
                 districtId: district?.id,
+                locality: rawServiceArea || undefined,
                 postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
                 latitude: lat,
                 longitude: lng,
+                hierarchyStatus: {
+                    stateActive: false,
+                    districtActive: Boolean(district?.isActive),
+                    townActive: preMatchedTown ? Boolean(preMatchedTown.isActive) : null,
+                    localityActive: preMatchedLocality ? Boolean(preMatchedLocality.isActive) : null,
+                    serviceAreaActive: preMatchedArea ? Boolean(preMatchedArea.isActive) : null,
+                },
                 configurationVersion,
-                message: `AtlasBasket is coming soon to ${stateRecord.name || stateToVerify}! State operations are currently paused.`,
+                message: `AtlasBasket is currently paused in ${stateRecord.name || stateToVerify}. State operations are disabled.`,
                 allowCustomerBrowsing: false,
                 allowCustomerOrdering: false,
                 allowSellerRegistration: false,
@@ -1005,16 +1250,17 @@ export class ServiceabilityService {
             };
         }
 
-        // If still only State was provided with no district, town, area, or postalCode
         if (!district && !rawDistrictOrCity && !rawTown && !rawServiceArea && !postalCode) {
             return {
-                status: "NOT_SERVICEABLE",
+                status: "LOCATION_REQUIRED",
                 availabilityStatus: "LOCATION_REQUIRED",
                 serviceable: false,
                 isServiceable: false,
                 reason: "DISTRICT_REQUIRED",
                 detailStatus: "NOT_SERVICEABLE",
                 inheritedStatus: "DISTRICT_REQUIRED",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
                 state: stateToVerify || undefined,
                 configurationVersion,
                 message: `Please specify a district, town, or locality to check serviceability.`,
@@ -1029,24 +1275,36 @@ export class ServiceabilityService {
         }
 
         const stateDisplayName = district?.state || stateToVerify || "";
-        const districtDisplayName = district ? (district.displayName || district.name) : (rawDistrictOrCity || rawTown || rawServiceArea || postalCode || "Your Location");
+        const districtDisplayName = district
+            ? district.displayName || district.name
+            : normalizeDistrictName(rawDistrictOrCity) || rawDistrictOrCity || rawTown || rawServiceArea || postalCode || "Your Location";
 
+        // District does not exist in DB -> UNCONFIGURED
         if (!district) {
+            const unknownRec = await maybeRecordUnknown("UNCONFIGURED", stateDisplayName, districtDisplayName);
             return {
-                status: "COMING_SOON",
-                availabilityStatus: "COMING_SOON",
+                status: "UNCONFIGURED",
+                availabilityStatus: "UNCONFIGURED",
                 serviceable: false,
                 isServiceable: false,
-                reason: "NOT_CONFIGURED",
-                detailStatus: "COMING_SOON",
+                reason: "UNCONFIGURED_DISTRICT",
+                detailStatus: "UNCONFIGURED",
                 inheritedStatus: "NOT_CONFIGURED",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
                 state: stateDisplayName || undefined,
                 district: districtDisplayName,
+                town: rawTown || rawCity || undefined,
+                locality: rawServiceArea || undefined,
                 postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
                 latitude: lat,
                 longitude: lng,
+                matchedServiceArea: null,
+                unknownRequestRecorded: unknownRec.recorded,
+                unknownRequestId: unknownRec.id,
                 configurationVersion,
-                message: `AtlasBasket has not yet launched in ${districtDisplayName}${stateDisplayName ? `, ${stateDisplayName}` : ""}. Coming soon!`,
+                message: `AtlasBasket is not yet configured for ${rawServiceArea ? `${rawServiceArea}, ` : ""}${districtDisplayName}${stateDisplayName ? `, ${stateDisplayName}` : ""}.`,
                 allowCustomerBrowsing: false,
                 allowCustomerOrdering: false,
                 allowSellerRegistration: false,
@@ -1060,24 +1318,46 @@ export class ServiceabilityService {
         const cityTowns: any[] = district.cityTowns || [];
         const serviceAreas: any[] = district.serviceAreas || [];
 
-        // Check if District Master is Disabled
+        // Load localities for this district if model is present
+        let localities: any[] = [];
+        if ((prisma as any).locality?.findMany) {
+            try {
+                localities = await (prisma as any).locality.findMany({ where: { districtId: district.id } });
+            } catch {
+                localities = [];
+            }
+        }
+
+        // 5. Evaluate Parent District Status (Disabled District blocks everything inside it)
         if (!district.isActive) {
             return {
-                status: "DISTRICT_DISABLED",
-                availabilityStatus: "COMING_SOON",
+                status: "DISABLED",
+                availabilityStatus: "DISABLED",
                 serviceable: false,
                 isServiceable: false,
                 reason: "DISABLED_BY_DISTRICT",
                 detailStatus: "DISTRICT_DISABLED",
                 inheritedStatus: "DISABLED_BY_DISTRICT",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
                 districtId: district.id,
                 state: district.state,
                 district: district.displayName || district.name,
+                town: preMatchedTown ? preMatchedTown.displayName || preMatchedTown.name : rawTown || undefined,
+                locality: preMatchedArea?.name || rawServiceArea || undefined,
                 postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
                 latitude: lat,
                 longitude: lng,
+                hierarchyStatus: {
+                    stateActive: true,
+                    districtActive: false,
+                    townActive: preMatchedTown ? Boolean(preMatchedTown.isActive) : null,
+                    localityActive: preMatchedLocality ? Boolean(preMatchedLocality.isActive) : null,
+                    serviceAreaActive: preMatchedArea ? Boolean(preMatchedArea.isActive) : null,
+                },
                 configurationVersion,
-                message: district.comingSoonMessage || `AtlasBasket is currently not available in ${district.displayName || district.name}. Service is disabled.`,
+                message: district.comingSoonMessage || `AtlasBasket is currently disabled in ${district.displayName || district.name}.`,
                 comingSoonMessage: district.comingSoonMessage,
                 launchAnnouncement: district.launchAnnouncement,
                 customerNotice: district.customerNoticeMessage,
@@ -1092,24 +1372,26 @@ export class ServiceabilityService {
             };
         }
 
-        // Check Maintenance Mode
         if (district.maintenanceMode) {
             return {
-                status: "MAINTENANCE",
-                availabilityStatus: "COMING_SOON",
+                status: "DISABLED",
+                availabilityStatus: "DISABLED",
                 serviceable: false,
                 isServiceable: false,
                 reason: "MAINTENANCE",
                 detailStatus: "MAINTENANCE",
                 inheritedStatus: "MAINTENANCE",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
                 districtId: district.id,
                 state: district.state,
                 district: district.displayName || district.name,
                 postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
                 latitude: lat,
                 longitude: lng,
                 configurationVersion,
-                message: district.customerNoticeMessage || `Operations in ${district.displayName || district.name} are undergoing scheduled maintenance. Please check back shortly.`,
+                message: district.customerNoticeMessage || `Operations in ${district.displayName || district.name} are undergoing scheduled maintenance.`,
                 comingSoonMessage: district.comingSoonMessage,
                 customerNotice: district.customerNoticeMessage,
                 sellerNotice: district.sellerNoticeMessage,
@@ -1123,20 +1405,22 @@ export class ServiceabilityService {
             };
         }
 
-        // Check Launch Status
         if (district.launchStatus === "COMING_SOON" || district.launchStatus === "PLANNED") {
             return {
-                status: "COMING_SOON",
-                availabilityStatus: "COMING_SOON",
+                status: "DISABLED",
+                availabilityStatus: "DISABLED",
                 serviceable: false,
                 isServiceable: false,
                 reason: "COMING_SOON",
                 detailStatus: "COMING_SOON",
                 inheritedStatus: "COMING_SOON",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
                 districtId: district.id,
                 state: district.state,
                 district: district.displayName || district.name,
                 postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
                 latitude: lat,
                 longitude: lng,
                 configurationVersion,
@@ -1155,172 +1439,244 @@ export class ServiceabilityService {
             };
         }
 
-        // Role-specific availability checks on District
-        if (role === "SELLER") {
-            if (!district.isSellerEnabled || !district.allowSellerRegistration) {
-                return {
-                    status: "SELLER_UNAVAILABLE",
-                    availabilityStatus: "COMING_SOON",
-                    serviceable: false,
-                    isServiceable: false,
-                    reason: "SELLER_DISABLED_BY_DISTRICT",
-                    detailStatus: "SELLER_UNAVAILABLE",
-                    inheritedStatus: "SELLER_DISABLED_BY_DISTRICT",
-                    districtId: district.id,
-                    state: district.state,
-                    district: district.displayName || district.name,
-                    configurationVersion,
-                    message: district.sellerNoticeMessage || `Seller operations are currently not enabled in ${district.displayName || district.name}.`,
-                    sellerNotice: district.sellerNoticeMessage,
-                    allowCustomerBrowsing: district.allowCustomerBrowsing,
-                    allowCustomerOrdering: district.allowCustomerOrdering,
-                    allowSellerRegistration: false,
-                    allowShopCreation: district.allowShopCreation,
-                    deliveryEnabled: district.isDeliveryEnabled,
-                    availableStates: activeStates,
-                    availableDistricts: activeDistricts,
-                };
-            }
-        } else if (role === "DELIVERY") {
-            if (!district.isDeliveryEnabled) {
-                return {
-                    status: "DISTRICT_DISABLED",
-                    availabilityStatus: "COMING_SOON",
-                    serviceable: false,
-                    isServiceable: false,
-                    reason: "DELIVERY_DISABLED_BY_DISTRICT",
-                    detailStatus: "DISTRICT_DISABLED",
-                    inheritedStatus: "DISABLED_BY_DISTRICT",
-                    districtId: district.id,
-                    state: district.state,
-                    district: district.displayName || district.name,
-                    configurationVersion,
-                    message: `Delivery operations are currently not enabled in ${district.displayName || district.name}.`,
-                    comingSoonMessage: district.comingSoonMessage,
-                    allowCustomerBrowsing: district.allowCustomerBrowsing,
-                    allowCustomerOrdering: district.allowCustomerOrdering,
-                    allowSellerRegistration: district.allowSellerRegistration,
-                    allowShopCreation: district.allowShopCreation,
-                    deliveryEnabled: false,
-                    availableStates: activeStates,
-                    availableDistricts: activeDistricts,
-                };
-            }
-        } else if (role === "CUSTOMER") {
-            if (!district.isCustomerEnabled) {
-                return {
-                    status: "CUSTOMER_UNAVAILABLE",
-                    availabilityStatus: "COMING_SOON",
-                    serviceable: false,
-                    isServiceable: false,
-                    reason: "CUSTOMER_DISABLED_BY_DISTRICT",
-                    detailStatus: "CUSTOMER_UNAVAILABLE",
-                    inheritedStatus: "CUSTOMER_DISABLED_BY_DISTRICT",
-                    districtId: district.id,
-                    state: district.state,
-                    district: district.displayName || district.name,
-                    configurationVersion,
-                    message: district.customerNoticeMessage || `Customer operations are currently unavailable in ${district.displayName || district.name}.`,
-                    customerNotice: district.customerNoticeMessage,
-                    allowCustomerBrowsing: district.allowCustomerBrowsing,
-                    allowCustomerOrdering: false,
-                    allowSellerRegistration: district.allowSellerRegistration,
-                    allowShopCreation: district.allowShopCreation,
-                    deliveryEnabled: district.isDeliveryEnabled,
-                    availableStates: activeStates,
-                    availableDistricts: activeDistricts,
-                };
-            }
+        // Role-specific flags on District
+        if (role === "SELLER" && (!district.isSellerEnabled || !district.allowSellerRegistration)) {
+            return {
+                status: "DISABLED",
+                availabilityStatus: "DISABLED",
+                serviceable: false,
+                isServiceable: false,
+                reason: "SELLER_DISABLED_BY_DISTRICT",
+                detailStatus: "SELLER_UNAVAILABLE",
+                inheritedStatus: "SELLER_DISABLED_BY_DISTRICT",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
+                districtId: district.id,
+                state: district.state,
+                district: district.displayName || district.name,
+                postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
+                configurationVersion,
+                message: district.sellerNoticeMessage || `Seller operations are currently not enabled in ${district.displayName || district.name}.`,
+                sellerNotice: district.sellerNoticeMessage,
+                allowCustomerBrowsing: district.allowCustomerBrowsing,
+                allowCustomerOrdering: district.allowCustomerOrdering,
+                allowSellerRegistration: false,
+                allowShopCreation: district.allowShopCreation,
+                deliveryEnabled: district.isDeliveryEnabled,
+                availableStates: activeStates,
+                availableDistricts: activeDistricts,
+            };
+        }
+        if (role === "DELIVERY" && !district.isDeliveryEnabled) {
+            return {
+                status: "DISABLED",
+                availabilityStatus: "DISABLED",
+                serviceable: false,
+                isServiceable: false,
+                reason: "DELIVERY_DISABLED_BY_DISTRICT",
+                detailStatus: "DISTRICT_DISABLED",
+                inheritedStatus: "DISABLED_BY_DISTRICT",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
+                districtId: district.id,
+                state: district.state,
+                district: district.displayName || district.name,
+                postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
+                configurationVersion,
+                message: `Delivery operations are currently not enabled in ${district.displayName || district.name}.`,
+                comingSoonMessage: district.comingSoonMessage,
+                allowCustomerBrowsing: district.allowCustomerBrowsing,
+                allowCustomerOrdering: district.allowCustomerOrdering,
+                allowSellerRegistration: district.allowSellerRegistration,
+                allowShopCreation: district.allowShopCreation,
+                deliveryEnabled: false,
+                availableStates: activeStates,
+                availableDistricts: activeDistricts,
+            };
+        }
+        if (role === "CUSTOMER" && !district.isCustomerEnabled) {
+            return {
+                status: "DISABLED",
+                availabilityStatus: "DISABLED",
+                serviceable: false,
+                isServiceable: false,
+                reason: "CUSTOMER_DISABLED_BY_DISTRICT",
+                detailStatus: "CUSTOMER_UNAVAILABLE",
+                inheritedStatus: "CUSTOMER_DISABLED_BY_DISTRICT",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
+                districtId: district.id,
+                state: district.state,
+                district: district.displayName || district.name,
+                postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
+                configurationVersion,
+                message: district.customerNoticeMessage || `Customer operations are currently unavailable in ${district.displayName || district.name}.`,
+                customerNotice: district.customerNoticeMessage,
+                allowCustomerBrowsing: district.allowCustomerBrowsing,
+                allowCustomerOrdering: false,
+                allowSellerRegistration: district.allowSellerRegistration,
+                allowShopCreation: district.allowShopCreation,
+                deliveryEnabled: district.isDeliveryEnabled,
+                availableStates: activeStates,
+                availableDistricts: activeDistricts,
+            };
         }
 
-        // 5. Town Resolution & Verification (respecting parent District + individual Town toggle)
-        let matchedTown: any = preMatchedTown
-            ? cityTowns.find((t: any) => t.id === preMatchedTown.id) || preMatchedTown
-            : null;
+        // 6. Town Resolution
+        let matchedTown: any = preMatchedTown ? cityTowns.find((t: any) => t.id === preMatchedTown.id) || preMatchedTown : null;
         if (!matchedTown && params.townId) {
-            matchedTown = cityTowns.find((t: any) => t.id === params.townId);
+            matchedTown = cityTowns.find((t: any) => t.id === params.townId) || null;
         }
         if (!matchedTown) {
-            const townCandidates = [rawTown, rawCity].filter(
-                (t) => Boolean(t) && !areLocationNamesSimilar(t, district.name) && !areLocationNamesSimilar(t, district.displayName)
-            );
+            const townCandidates = [rawTown, rawCity].filter(Boolean);
             for (const cand of townCandidates) {
-                matchedTown = cityTowns.find(
-                    (t: any) =>
-                        t.name.toLowerCase() === cand.toLowerCase() ||
-                        (t.displayName && t.displayName.toLowerCase() === cand.toLowerCase()) ||
-                        areLocationNamesSimilar(t.name, cand) ||
-                        areLocationNamesSimilar(t.displayName, cand)
-                );
+                matchedTown =
+                    cityTowns.find(
+                        (t: any) =>
+                            t.name.toLowerCase() === cand.toLowerCase() ||
+                            (t.displayName && t.displayName.toLowerCase() === cand.toLowerCase()) ||
+                            areLocationNamesSimilar(t.name, cand) ||
+                            areLocationNamesSimilar(t.displayName, cand)
+                    ) || null;
                 if (matchedTown) break;
             }
         }
 
-        // 6. Service Area (Locality) Resolution by ID / Boundary Polygon & Circle / Name / PIN Code
-        let matchedArea: any = preMatchedArea
-            ? serviceAreas.find((a: any) => a.id === preMatchedArea.id) || preMatchedArea
+        // 7. Locality & ServiceArea Resolution (Coordinate-First when coordinates exist!)
+        let matchedArea: any = preMatchedArea ? serviceAreas.find((a: any) => a.id === preMatchedArea.id) || preMatchedArea : null;
+        let matchedLocality: any = preMatchedLocality
+            ? localities.find((l: any) => l.id === preMatchedLocality.id) || preMatchedLocality
             : null;
-        if (!matchedArea || (hasValidCoords && boundaryMatchType === "NONE")) {
-            const { area: resolvedArea, boundaryMatchType: resolvedBType } = selectBestMatchingArea(serviceAreas, {
-                serviceAreaId: params.serviceAreaId,
-                areaName: rawServiceArea,
-                townName: rawTown,
-                cityName: rawCity,
-                postalCode,
-                lat,
-                lng,
-                matchedTownId: matchedTown?.id,
-                cityTowns,
-                isDeliveryRole,
-            });
-            if (resolvedArea) {
-                matchedArea = resolvedArea;
-                boundaryMatchType = resolvedBType;
+
+        // Check locality table by ID or name/alias
+        if (!matchedLocality && params.localityId) {
+            matchedLocality = localities.find((l: any) => l.id === params.localityId) || null;
+        }
+        if (!matchedLocality && rawServiceArea && localities.length > 0) {
+            const normTarget = normalizeTextKey(rawServiceArea);
+            matchedLocality =
+                localities.find(
+                    (l: any) =>
+                        l.normalizedName === normTarget ||
+                        areLocationNamesSimilar(l.name, rawServiceArea) ||
+                        (Array.isArray(l.aliases) && l.aliases.some((al: string) => areLocationNamesSimilar(al, rawServiceArea)))
+                ) || null;
+        }
+
+        const districtHasAnyGeometries = serviceAreas.some((a: any) => areaHasSpatialGeometry(a));
+
+        if (!matchedArea) {
+            if (hasValidCoords) {
+                // Coordinates did NOT match any polygon/circle in step 1!
+                // Check if any legacy boundary-less ServiceArea explicitly matches the locality name or serviceAreaId (never by PIN alone when locality name differs!)
+                const boundarylessAreas = serviceAreas.filter((a: any) => !areaHasSpatialGeometry(a));
+                if (boundarylessAreas.length > 0 && (params.serviceAreaId || rawServiceArea || matchedLocality)) {
+                    const { area: legacyArea } = selectLegacyTextMatchingArea(boundarylessAreas, {
+                        serviceAreaId: params.serviceAreaId,
+                        localityId: matchedLocality?.id,
+                        areaName: rawServiceArea,
+                        postalCode,
+                        matchedTownId: matchedTown?.id,
+                        cityTowns,
+                        localities,
+                        isDeliveryRole,
+                        allowPostalFallback: false,
+                    });
+                    if (legacyArea) {
+                        matchedArea = legacyArea;
+                    }
+                } else if (
+                    boundarylessAreas.length > 0 &&
+                    !rawServiceArea &&
+                    postalCode &&
+                    !serviceAreas.some(
+                        (a: any) => areaHasSpatialGeometry(a) && Array.isArray(a.postalCodes) && a.postalCodes.includes(postalCode)
+                    )
+                ) {
+                    // Pure legacy fallback when this PIN code has NO precise spatial polygon/circle and no conflicting locality name was supplied
+                    const { area: pinArea } = selectLegacyTextMatchingArea(boundarylessAreas, {
+                        postalCode,
+                        matchedTownId: matchedTown?.id,
+                        cityTowns,
+                        localities,
+                        isDeliveryRole,
+                        allowPostalFallback: true,
+                    });
+                    if (pinArea) matchedArea = pinArea;
+                }
+            } else {
+                // No coordinates supplied (manual / legacy ID / name / PIN lookup)
+                const { area: textArea } = selectLegacyTextMatchingArea(serviceAreas, {
+                    serviceAreaId: params.serviceAreaId,
+                    localityId: matchedLocality?.id || params.localityId,
+                    areaName: rawServiceArea,
+                    postalCode,
+                    matchedTownId: matchedTown?.id,
+                    cityTowns,
+                    localities,
+                    isDeliveryRole,
+                    allowPostalFallback: !rawServiceArea,
+                });
+                if (textArea) matchedArea = textArea;
             }
         }
 
-        // Link parent town from matched service area if town wasn't explicitly set
         if (matchedArea?.cityTownId && !matchedTown) {
             matchedTown = cityTowns.find((t: any) => t.id === matchedArea.cityTownId) || null;
         }
+        if (matchedArea?.localityId && !matchedLocality) {
+            matchedLocality = localities.find((l: any) => l.id === matchedArea.localityId) || null;
+        }
 
-        // Check Town availability FIRST (Rule 2: disabled town blocks all localities inside it)
+        // Build overlapping summaries for diagnostics
+        const overlappingServiceAreas: MatchedServiceAreaSummary[] = rankedGeoMatches.map((m) => {
+            const t = m.area.cityTown || (m.area.cityTownId ? cityTowns.find((ct: any) => ct.id === m.area.cityTownId) : null);
+            const loc = m.area.locality || (m.area.localityId ? localities.find((l: any) => l.id === m.area.localityId) : null);
+            return toMatchedSummary(m.area, district, t, loc, m.effectiveActive, m.matchType);
+        });
+
+        // 8. Check Town status (Rule: disabled town blocks everything inside it)
         if (matchedTown && !matchedTown.isActive) {
             const resolvedCityTownName = matchedTown.displayName || matchedTown.name;
+            const matchedSummary = matchedArea
+                ? toMatchedSummary(matchedArea, district, matchedTown, matchedLocality, false, boundaryMatchType)
+                : null;
             return {
-                status: "TOWN_DISABLED",
-                availabilityStatus: "COMING_SOON",
+                status: "DISABLED",
+                availabilityStatus: "DISABLED",
                 serviceable: false,
                 isServiceable: false,
                 reason: "DISABLED_BY_CITY",
                 detailStatus: "TOWN_DISABLED",
                 inheritedStatus: "DISABLED_BY_CITY",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
                 districtId: district.id,
                 townId: matchedTown.id,
+                localityId: matchedLocality?.id,
                 serviceAreaId: matchedArea?.id,
                 state: district.state,
                 district: district.displayName || district.name,
                 city: resolvedCityTownName,
                 town: resolvedCityTownName,
                 serviceArea: matchedArea?.name || rawServiceArea || undefined,
-                locality: matchedArea?.name || rawServiceArea || undefined,
+                locality: matchedLocality?.displayName || matchedLocality?.name || matchedArea?.name || rawServiceArea || undefined,
                 postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
                 latitude: lat,
                 longitude: lng,
-                matchedServiceArea: matchedArea ? {
-                    id: matchedArea.id,
-                    name: matchedArea.name,
-                    districtId: district.id,
-                    districtName: district.displayName || district.name,
-                    townId: matchedTown.id,
-                    townName: resolvedCityTownName,
-                    postalCodes: matchedArea.postalCodes || [],
-                    isActive: Boolean(matchedArea.isActive),
-                    deliveryEligible: Boolean(matchedArea.deliveryEligible),
-                    effectiveActive: false,
-                    hasBoundary: Boolean(matchedArea.boundaries),
-                    boundaryMatchType,
-                } : null,
+                matchedServiceArea: matchedSummary,
+                overlappingServiceAreas,
+                hierarchyStatus: {
+                    stateActive: true,
+                    districtActive: true,
+                    townActive: false,
+                    localityActive: matchedLocality ? Boolean(matchedLocality.isActive) : null,
+                    serviceAreaActive: matchedArea ? Boolean(matchedArea.isActive) : null,
+                },
                 configurationVersion,
                 message: `Service is currently suspended in ${resolvedCityTownName}.`,
                 allowCustomerBrowsing: district.allowCustomerBrowsing,
@@ -1333,44 +1689,104 @@ export class ServiceabilityService {
             };
         }
 
-        // Check Service Area availability (Rule 3 & 4: locality disabled or deliveryEligible false for delivery role)
+        // 9. Check Locality status (Rule: disabled locality blocks all service areas inside it)
+        if (matchedLocality && !matchedLocality.isActive) {
+            const resolvedTownName = matchedTown?.displayName || matchedTown?.name;
+            const locName = matchedLocality.displayName || matchedLocality.name;
+            const matchedSummary = matchedArea
+                ? toMatchedSummary(matchedArea, district, matchedTown, matchedLocality, false, boundaryMatchType)
+                : null;
+            return {
+                status: "DISABLED",
+                availabilityStatus: "DISABLED",
+                serviceable: false,
+                isServiceable: false,
+                reason: "DISABLED_BY_LOCALITY",
+                detailStatus: "LOCALITY_DISABLED",
+                inheritedStatus: "DISABLED_BY_LOCALITY",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
+                districtId: district.id,
+                townId: matchedTown?.id || matchedLocality.cityTownId || undefined,
+                localityId: matchedLocality.id,
+                serviceAreaId: matchedArea?.id,
+                state: district.state,
+                district: district.displayName || district.name,
+                city: resolvedTownName || district.displayName || district.name,
+                town: resolvedTownName,
+                serviceArea: matchedArea?.name || locName,
+                locality: locName,
+                postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
+                latitude: lat,
+                longitude: lng,
+                matchedServiceArea: matchedSummary,
+                overlappingServiceAreas,
+                hierarchyStatus: {
+                    stateActive: true,
+                    districtActive: true,
+                    townActive: matchedTown ? Boolean(matchedTown.isActive) : true,
+                    localityActive: false,
+                    serviceAreaActive: matchedArea ? Boolean(matchedArea.isActive) : null,
+                },
+                configurationVersion,
+                message: `Service is currently disabled in ${locName}.`,
+                allowCustomerBrowsing: district.allowCustomerBrowsing,
+                allowCustomerOrdering: false,
+                allowSellerRegistration: false,
+                allowShopCreation: false,
+                deliveryEnabled: false,
+                availableStates: activeStates,
+                availableDistricts: activeDistricts,
+            };
+        }
+
+        // 10. Check Matched Geographic Service Area status
         if (matchedArea) {
             const areaBlocked = !matchedArea.isActive || (isDeliveryRole && !matchedArea.deliveryEligible);
+            const resolvedTownName = matchedTown?.displayName || matchedTown?.name;
+            const matchedSummary = toMatchedSummary(
+                matchedArea,
+                district,
+                matchedTown,
+                matchedLocality,
+                !areaBlocked,
+                boundaryMatchType
+            );
+
             if (areaBlocked) {
-                const resolvedTownName = matchedTown?.displayName || matchedTown?.name;
                 return {
-                    status: "SERVICE_AREA_DISABLED",
-                    availabilityStatus: "COMING_SOON",
+                    status: "DISABLED",
+                    availabilityStatus: "DISABLED",
                     serviceable: false,
                     isServiceable: false,
-                    reason: "DISABLED_BY_SERVICE_AREA",
+                    reason: !matchedArea.isActive ? "DISABLED_BY_SERVICE_AREA" : "DELIVERY_DISABLED_BY_SERVICE_AREA",
                     detailStatus: "SERVICE_AREA_DISABLED",
                     inheritedStatus: "DISABLED_BY_SERVICE_AREA",
+                    coordinates: coordsObj,
+                    resolvedAddress: resolvedAddressObj,
                     districtId: district.id,
                     townId: matchedTown?.id || matchedArea.cityTownId || undefined,
+                    localityId: matchedLocality?.id || matchedArea.localityId || undefined,
                     serviceAreaId: matchedArea.id,
                     state: district.state,
                     district: district.displayName || district.name,
-                    city: resolvedTownName,
+                    city: resolvedTownName || district.displayName || district.name,
                     town: resolvedTownName,
                     serviceArea: matchedArea.name,
-                    locality: matchedArea.name,
+                    locality: matchedLocality?.displayName || matchedLocality?.name || matchedArea.name,
                     postalCode: postalCode || undefined,
+                    pincode: postalCode || undefined,
                     latitude: lat,
                     longitude: lng,
-                    matchedServiceArea: {
-                        id: matchedArea.id,
-                        name: matchedArea.name,
-                        districtId: district.id,
-                        districtName: district.displayName || district.name,
-                        townId: matchedTown?.id || matchedArea.cityTownId || null,
-                        townName: resolvedTownName || null,
-                        postalCodes: matchedArea.postalCodes || [],
-                        isActive: Boolean(matchedArea.isActive),
-                        deliveryEligible: Boolean(matchedArea.deliveryEligible),
-                        effectiveActive: false,
-                        hasBoundary: Boolean(matchedArea.boundaries),
-                        boundaryMatchType,
+                    matchedServiceArea: matchedSummary,
+                    overlappingServiceAreas,
+                    hierarchyStatus: {
+                        stateActive: true,
+                        districtActive: true,
+                        townActive: matchedTown ? Boolean(matchedTown.isActive) : true,
+                        localityActive: matchedLocality ? Boolean(matchedLocality.isActive) : true,
+                        serviceAreaActive: false,
                     },
                     configurationVersion,
                     message: `Service is currently unavailable in ${matchedArea.name}.`,
@@ -1383,30 +1799,136 @@ export class ServiceabilityService {
                     availableDistricts: activeDistricts,
                 };
             }
-        } else if (matchedTown) {
-            // If user selected/resolved an entire Town (no specific area matched), check if the town has configured serviceAreas where ALL of them are disabled
+
+            // All hierarchy levels + Geographic Service Area are enabled!
+            const resolvedCityName = resolvedTownName || district.displayName || district.name;
+            return {
+                status: "AVAILABLE",
+                availabilityStatus: "AVAILABLE",
+                serviceable: true,
+                isServiceable: true,
+                reason: "ENABLED",
+                detailStatus: "AVAILABLE",
+                inheritedStatus: "ENABLED",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
+                districtId: district.id,
+                townId: matchedTown?.id,
+                localityId: matchedLocality?.id || matchedArea.localityId || undefined,
+                serviceAreaId: matchedArea.id,
+                state: district.state,
+                district: district.displayName || district.name,
+                city: resolvedCityName,
+                town: resolvedTownName,
+                postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
+                serviceArea: matchedArea.name,
+                locality: matchedLocality?.displayName || matchedLocality?.name || matchedArea.name,
+                latitude: lat,
+                longitude: lng,
+                matchedServiceArea: matchedSummary,
+                overlappingServiceAreas,
+                hierarchyStatus: {
+                    stateActive: true,
+                    districtActive: true,
+                    townActive: matchedTown ? Boolean(matchedTown.isActive) : true,
+                    localityActive: matchedLocality ? Boolean(matchedLocality.isActive) : true,
+                    serviceAreaActive: true,
+                },
+                configurationVersion,
+                message: `Delivery is active in ${matchedArea.name}, ${district.state}.`,
+                comingSoonMessage: district.comingSoonMessage,
+                launchAnnouncement: district.launchAnnouncement,
+                customerNotice: district.customerNoticeMessage,
+                sellerNotice: district.sellerNoticeMessage,
+                allowCustomerBrowsing: district.allowCustomerBrowsing,
+                allowCustomerOrdering: district.allowCustomerOrdering,
+                allowSellerRegistration: district.allowSellerRegistration,
+                allowShopCreation: district.allowShopCreation,
+                deliveryEnabled: district.isDeliveryEnabled,
+                availableStates: activeStates,
+                availableDistricts: activeDistricts,
+            };
+        }
+
+        // 11. No Geographic Service Area matched!
+        // Distinguish:
+        // (a) Caller passed coordinates or a specific locality/serviceArea/PIN that did NOT match any configured ServiceArea -> UNCONFIGURED!
+        // (b) Caller selected a whole District/Town (no coordinates, no locality/serviceArea, no PIN) in Admin/Town-level selector -> evaluate Town/District coverage.
+        const hasSpecificPointOrLocality = Boolean(hasValidCoords || rawServiceArea || params.serviceAreaId || params.localityId || postalCode);
+
+        if (hasSpecificPointOrLocality) {
+            const unknownRec = await maybeRecordUnknown("UNCONFIGURED", district.state, district.displayName || district.name);
+            const resolvedTownName = matchedTown?.displayName || matchedTown?.name;
+            const locLabel = rawServiceArea || postalCode || "selected coordinates";
+            return {
+                status: "UNCONFIGURED",
+                availabilityStatus: "UNCONFIGURED",
+                serviceable: false,
+                isServiceable: false,
+                reason: hasValidCoords && districtHasAnyGeometries ? "OUTSIDE_SERVICE_AREA" : "UNCONFIGURED_LOCALITY",
+                detailStatus: "UNCONFIGURED",
+                inheritedStatus: "NOT_CONFIGURED",
+                coordinates: coordsObj,
+                resolvedAddress: resolvedAddressObj,
+                districtId: district.id,
+                townId: matchedTown?.id,
+                localityId: matchedLocality?.id,
+                state: district.state,
+                district: district.displayName || district.name,
+                city: resolvedTownName || rawCity || district.displayName || district.name,
+                town: resolvedTownName,
+                locality: rawServiceArea || undefined,
+                postalCode: postalCode || undefined,
+                pincode: postalCode || undefined,
+                latitude: lat,
+                longitude: lng,
+                matchedServiceArea: null,
+                overlappingServiceAreas: [],
+                hierarchyStatus: {
+                    stateActive: true,
+                    districtActive: true,
+                    townActive: matchedTown ? Boolean(matchedTown.isActive) : null,
+                    localityActive: matchedLocality ? Boolean(matchedLocality.isActive) : null,
+                    serviceAreaActive: null,
+                },
+                unknownRequestRecorded: unknownRec.recorded,
+                unknownRequestId: unknownRec.id,
+                configurationVersion,
+                message: `No service area is configured yet for ${locLabel} in ${district.displayName || district.name}.`,
+                allowCustomerBrowsing: false,
+                allowCustomerOrdering: false,
+                allowSellerRegistration: false,
+                allowShopCreation: false,
+                deliveryEnabled: false,
+                availableStates: activeStates,
+                availableDistricts: activeDistricts,
+            };
+        }
+
+        // Town-level or District-level check (no coordinates, no locality, no PIN)
+        if (matchedTown) {
             const townAreas = serviceAreas.filter((a: any) => a.cityTownId === matchedTown.id);
+            const resolvedTownName = matchedTown.displayName || matchedTown.name;
             if (townAreas.length > 0 && townAreas.every((a: any) => !a.isActive)) {
-                const resolvedTownName = matchedTown.displayName || matchedTown.name;
                 return {
-                    status: "SERVICE_AREA_DISABLED",
-                    availabilityStatus: "COMING_SOON",
+                    status: "DISABLED",
+                    availabilityStatus: "DISABLED",
                     serviceable: false,
                     isServiceable: false,
                     reason: "ALL_TOWN_LOCALITIES_DISABLED",
                     detailStatus: "SERVICE_AREA_DISABLED",
                     inheritedStatus: "DISABLED_BY_SERVICE_AREA",
+                    coordinates: null,
+                    resolvedAddress: resolvedAddressObj,
                     districtId: district.id,
                     townId: matchedTown.id,
                     state: district.state,
                     district: district.displayName || district.name,
                     city: resolvedTownName,
                     town: resolvedTownName,
-                    postalCode: postalCode || undefined,
-                    latitude: lat,
-                    longitude: lng,
                     configurationVersion,
-                    message: `All delivery localities in ${resolvedTownName} are currently paused.`,
+                    message: `All service areas in ${resolvedTownName} are currently paused.`,
                     allowCustomerBrowsing: district.allowCustomerBrowsing,
                     allowCustomerOrdering: false,
                     allowSellerRegistration: false,
@@ -1418,11 +1940,9 @@ export class ServiceabilityService {
             }
         }
 
-        // District, Town, and Locality are all operational!
+        // District-only / Town-only active selection
         const resolvedTownName = matchedTown?.displayName || matchedTown?.name;
         const resolvedCityName = resolvedTownName || district.displayName || district.name;
-        const resolvedAreaName = matchedArea?.name || rawServiceArea || undefined;
-
         return {
             status: "AVAILABLE",
             availabilityStatus: "AVAILABLE",
@@ -1431,34 +1951,25 @@ export class ServiceabilityService {
             reason: "ENABLED",
             detailStatus: "AVAILABLE",
             inheritedStatus: "ENABLED",
+            coordinates: null,
+            resolvedAddress: resolvedAddressObj,
             districtId: district.id,
             townId: matchedTown?.id,
-            serviceAreaId: matchedArea?.id,
             state: district.state,
             district: district.displayName || district.name,
             city: resolvedCityName,
             town: resolvedTownName,
-            postalCode: postalCode || undefined,
-            serviceArea: resolvedAreaName,
-            locality: resolvedAreaName,
-            latitude: lat,
-            longitude: lng,
-            matchedServiceArea: matchedArea ? {
-                id: matchedArea.id,
-                name: matchedArea.name,
-                districtId: district.id,
-                districtName: district.displayName || district.name,
-                townId: matchedTown?.id || matchedArea.cityTownId || null,
-                townName: resolvedTownName || null,
-                postalCodes: matchedArea.postalCodes || [],
-                isActive: Boolean(matchedArea.isActive),
-                deliveryEligible: Boolean(matchedArea.deliveryEligible),
-                effectiveActive: true,
-                hasBoundary: Boolean(matchedArea.boundaries),
-                boundaryMatchType,
-            } : null,
+            matchedServiceArea: null,
+            overlappingServiceAreas: [],
+            hierarchyStatus: {
+                stateActive: true,
+                districtActive: true,
+                townActive: matchedTown ? Boolean(matchedTown.isActive) : true,
+                localityActive: null,
+                serviceAreaActive: null,
+            },
             configurationVersion,
-            message: `Delivery is active in ${resolvedAreaName || resolvedCityName}, ${district.state}.`,
+            message: `Service is active in ${resolvedCityName}, ${district.state}.`,
             comingSoonMessage: district.comingSoonMessage,
             launchAnnouncement: district.launchAnnouncement,
             customerNotice: district.customerNoticeMessage,
@@ -1473,26 +1984,10 @@ export class ServiceabilityService {
         };
     }
 
-    /**
-     * Compute Haversine distance in meters between two lat/lng coordinates
-     */
     static computeDistanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
-        const R = 6371000;
-        const dLat = ((lat2 - lat1) * Math.PI) / 180;
-        const dLng = ((lng2 - lng1) * Math.PI) / 180;
-        const a =
-            Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-            Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) *
-            Math.sin(dLng / 2) * Math.sin(dLng / 2);
-        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-        return Math.round(R * c);
+        return computeDistanceMeters(lat1, lng1, lat2, lng2);
     }
 
-    /**
-     * Multi-Result Reverse-Geocoding Evaluation Algorithm:
-     * Evaluates a Google Geocoding candidate based on geometry location_type, proximity to pin,
-     * presence of route, door/premise, and specific layout / neighborhood.
-     */
     static evaluateGeocodeCandidate(
         result: any,
         targetLat: number,
@@ -1570,7 +2065,6 @@ export class ServiceabilityService {
             reasons.push("Plus code penalty (-50)");
         }
 
-        // Penalize broad polygons if they lack street/route
         const isBroadPolygon = types.every((t) =>
             [
                 "sublocality",
@@ -1587,7 +2081,6 @@ export class ServiceabilityService {
             reasons.push("Broad polygon without street level detail (-20)");
         }
 
-        // Component analysis
         let hasRoute = false;
         let hasDoorOrPremise = false;
         let hasNeighborhood = false;
@@ -1613,18 +2106,10 @@ export class ServiceabilityService {
             } else if (cTypes.includes("sublocality_level_1") || cTypes.includes("sublocality")) {
                 if (!extractedNeighborhood) extractedNeighborhood = comp.long_name;
             }
-            if (cTypes.includes("postal_code")) {
-                extractedPostal = comp.long_name;
-            }
-            if (cTypes.includes("locality")) {
-                extractedLocality = comp.long_name;
-            }
-            if (cTypes.includes("administrative_area_level_2")) {
-                extractedDistrict = comp.long_name;
-            }
-            if (cTypes.includes("administrative_area_level_1")) {
-                extractedState = comp.long_name;
-            }
+            if (cTypes.includes("postal_code")) extractedPostal = comp.long_name;
+            if (cTypes.includes("locality")) extractedLocality = comp.long_name;
+            if (cTypes.includes("administrative_area_level_2")) extractedDistrict = comp.long_name;
+            if (cTypes.includes("administrative_area_level_1")) extractedState = comp.long_name;
         }
 
         if (hasRoute) {
@@ -1668,12 +2153,6 @@ export class ServiceabilityService {
         };
     }
 
-    /**
-     * Resolve GPS coordinates to human-readable administrative hierarchy via Google Geocoding API
-     * (and Roads API Nearest Roads solely for road-name identification when Geocoding lacks a route).
-     * Authoritative pin: Always preserves the exact entrance pin coordinates passed in.
-     * NEVER snaps a stationary pickup/drop-off pin to an unrelated road and NEVER defaults to an arbitrary district.
-     */
     static async resolveCoordinates(latitude: number, longitude: number): Promise<GeocodeLocationResult> {
         let geocodeStatus = "DISABLED";
         let geocodeError: string | undefined = "Google Geocoding API is unavailable or disabled.";
@@ -1686,13 +2165,9 @@ export class ServiceabilityService {
 
                 if (geoRes.status === "OK" && geoRes.results.length > 0) {
                     const results = geoRes.results;
-
-                    // 1. Evaluate all candidates with multi-factor scoring
                     const evaluatedCandidates = results.map((r: any, idx: number) =>
                         ServiceabilityService.evaluateGeocodeCandidate(r, latitude, longitude, idx)
                     );
-
-                    // Sort descending by score, tie-breaking by closer distance
                     evaluatedCandidates.sort(
                         (a: EvaluatedGeocodeCandidate, b: EvaluatedGeocodeCandidate) =>
                             b.score - a.score || a.distanceMeters - b.distanceMeters
@@ -1701,7 +2176,6 @@ export class ServiceabilityService {
                     const winner = evaluatedCandidates[0];
                     const bestResult = results[winner.index];
 
-                    // 2. Rank candidate areas/neighbourhoods by candidate scores
                     const areaScoreMap = new Map<string, number>();
                     const addressCandidates: string[] = [];
 
@@ -1710,7 +2184,6 @@ export class ServiceabilityService {
                         if (candResult.formatted_address && !addressCandidates.includes(candResult.formatted_address)) {
                             addressCandidates.push(candResult.formatted_address);
                         }
-
                         for (const comp of candResult.address_components || []) {
                             const types: string[] = comp.types || [];
                             if (
@@ -1721,11 +2194,7 @@ export class ServiceabilityService {
                             ) {
                                 const name = comp.long_name?.trim();
                                 if (name) {
-                                    const bonus = types.includes("neighborhood")
-                                        ? 15
-                                        : types.includes("sublocality_level_2")
-                                        ? 10
-                                        : 0;
+                                    const bonus = types.includes("neighborhood") ? 15 : types.includes("sublocality_level_2") ? 10 : 0;
                                     const existing = areaScoreMap.get(name) || -Infinity;
                                     if (cand.score + bonus > existing) {
                                         areaScoreMap.set(name, cand.score + bonus);
@@ -1739,12 +2208,10 @@ export class ServiceabilityService {
                         .sort((a, b) => b[1] - a[1])
                         .map(([areaName]) => areaName);
 
-                    // 3. Strict Component Mapping preserving every hierarchical level
                     const parsed = parseGoogleAddressComponents(bestResult.address_components || [], {
                         types: bestResult.types || [],
                     });
 
-                    // Supplement missing administrative levels from other Google candidates (never copy city into district)
                     const fallbackDistrict =
                         parsed.district ||
                         evaluatedCandidates.find((c: EvaluatedGeocodeCandidate) => c.extractedDistrict)?.extractedDistrict ||
@@ -1762,8 +2229,6 @@ export class ServiceabilityService {
                         evaluatedCandidates.find((c: EvaluatedGeocodeCandidate) => c.extractedPostal)?.extractedPostal ||
                         undefined;
 
-                    // Strict road resolution: inspect immediate candidate (<= 45m) in the same neighbourhood/area,
-                    // then optionally Roads API nearestRoads solely for road-name identification (never moves the pin).
                     let street = parsed.street || "";
                     if (!street) {
                         const nearbyRouteCand = evaluatedCandidates.find((c: EvaluatedGeocodeCandidate) => {
@@ -1777,9 +2242,7 @@ export class ServiceabilityService {
                             }
                             return true;
                         });
-                        if (nearbyRouteCand?.extractedRoute) {
-                            street = nearbyRouteCand.extractedRoute;
-                        }
+                        if (nearbyRouteCand?.extractedRoute) street = nearbyRouteCand.extractedRoute;
                     }
 
                     let nearestRoadName: string | undefined;
@@ -1818,7 +2281,6 @@ export class ServiceabilityService {
                             a.toLowerCase() !== canonicalDistrict.toLowerCase()
                     );
 
-                    // Build address lines
                     const line1Components: string[] = [];
                     if (doorNo) line1Components.push(doorNo);
                     if (buildingName && !doorNo.includes(buildingName)) line1Components.push(buildingName);
@@ -1836,11 +2298,6 @@ export class ServiceabilityService {
 
                     const locationType = bestResult.geometry?.location_type || "APPROXIMATE";
 
-                    logger.info(`[ServiceabilityService] Coordinates evaluated: (${latitude}, ${longitude})`);
-                    logger.info(
-                        `[ServiceabilityService] Evaluated ${results.length} candidates. Top winner: Index #${winner.index} with Score ${winner.score}.`
-                    );
-
                     return {
                         placeId: bestResult.place_id || undefined,
                         doorNo: doorNo || undefined,
@@ -1857,7 +2314,7 @@ export class ServiceabilityService {
                         district: canonicalDistrict,
                         city: resolvedCity,
                         country: parsed.country || "",
-                        serviceArea: parsed.sublocality1 || area || undefined,
+                        serviceArea: area || parsed.sublocality1 || undefined,
                         postalCode: fallbackPostal,
                         latitude,
                         longitude,
@@ -1869,7 +2326,7 @@ export class ServiceabilityService {
                         geocodeStatus: "OK",
                         candidateAreas: validCandidateAreas,
                         addressCandidates,
-                        selectedReason: `Selected Candidate #${winner.index} (Score: ${winner.score}, LocationType: ${winner.locationType}, Proximity: ${winner.distanceMeters}m). Reasons: ${winner.reasons.join(", ")}`,
+                        selectedReason: `Selected Candidate #${winner.index} (Score: ${winner.score}, LocationType: ${winner.locationType}, Proximity: ${winner.distanceMeters}m).`,
                         evaluatedCandidatesCount: results.length,
                         candidateScores: evaluatedCandidates.map((c: EvaluatedGeocodeCandidate) => ({
                             index: c.index,
@@ -1893,7 +2350,6 @@ export class ServiceabilityService {
             }
         }
 
-        // Return empty result when Google Geocoding fails or is unavailable - never substitute Nominatim or an arbitrary district
         return {
             doorNo: undefined,
             buildingName: undefined,
@@ -1922,10 +2378,6 @@ export class ServiceabilityService {
         };
     }
 
-    /**
-     * Search address, building, street, main/cross road, apartment, locality, or landmark
-     * using Google Places Autocomplete (New) with session tokens and field masks.
-     */
     static async searchAddress(
         query: string,
         cityHint?: string,
@@ -1933,11 +2385,8 @@ export class ServiceabilityService {
     ): Promise<AddressSearchResult[]> {
         const cleanQuery = query.trim();
         if (!cleanQuery) return [];
-
         const apiKey = GoogleMapsService.getServerApiKey();
-        if (!apiKey) {
-            return [];
-        }
+        if (!apiKey) return [];
 
         const { suggestions } = await GoogleMapsService.autocompletePlaces(cleanQuery, {
             sessionToken: options?.sessionToken,
@@ -1961,14 +2410,9 @@ export class ServiceabilityService {
         }));
     }
 
-    /**
-     * Resolve full Place Details (New) for a selected Google Place ID.
-     */
     static async getPlaceDetails(placeId: string, sessionToken?: string) {
         const { place, error } = await GoogleMapsService.getPlaceDetails(placeId, sessionToken);
-        if (!place) {
-            return { place: null, error };
-        }
+        if (!place) return { place: null, error };
         return {
             place: {
                 ...place,
@@ -1979,11 +2423,9 @@ export class ServiceabilityService {
         };
     }
 
-    /**
-     * Submit a Customer or Seller Location Request to launch in their city
-     */
     static async submitLocationRequest(params: {
-        requestType?: "CUSTOMER" | "SELLER";
+        requestType?: "CUSTOMER" | "SELLER" | "DELIVERY";
+        source?: string;
         customerId?: string;
         sellerId?: string;
         name?: string;
@@ -1992,77 +2434,55 @@ export class ServiceabilityService {
         state: string;
         district?: string;
         city?: string;
+        locality?: string;
+        road?: string;
+        address?: string;
         postalCode?: string;
+        placeId?: string;
         latitude?: number;
         longitude?: number;
         notes?: string;
     }) {
-        const state = params.state.trim();
-        const district = (params.district || params.city)?.trim() || null;
-        const city = (params.city || district)?.trim() || null;
-        const requestType = params.requestType || "CUSTOMER";
-        const email = params.email?.trim().toLowerCase() || null;
-
+        const state = params.state?.trim();
         if (!state) {
             throw new Error("State is required to submit a location request.");
         }
 
-        // Check for recent duplicate request (within past 7 days) to avoid spam
-        const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-        const duplicate = await prisma.locationRequest.findFirst({
-            where: {
-                requestType,
-                state: { equals: state, mode: "insensitive" },
-                ...(district ? { district: { equals: district, mode: "insensitive" } } : {}),
-                createdAt: { gte: sevenDaysAgo },
-                OR: [
-                    ...(params.customerId ? [{ customerId: params.customerId }] : []),
-                    ...(params.sellerId ? [{ sellerId: params.sellerId }] : []),
-                    ...(email ? [{ email }] : [])
-                ]
-            }
+        const { request, deduplicated } = await LocationRequestService.recordLocationRequest({
+            requestType: params.requestType || "CUSTOMER",
+            source: params.source,
+            classification: "MANUAL_REQUEST",
+            customerId: params.customerId,
+            sellerId: params.sellerId,
+            name: params.name,
+            email: params.email,
+            phone: params.phone,
+            state,
+            district: params.district || params.city,
+            city: params.city || params.district,
+            locality: params.locality,
+            road: params.road,
+            address: params.address,
+            postalCode: params.postalCode,
+            placeId: params.placeId,
+            latitude: params.latitude,
+            longitude: params.longitude,
+            notes: params.notes,
         });
 
-        if (duplicate) {
-            return {
-                request: duplicate,
-                alreadySubmitted: true,
-                message: "You have already submitted a launch request for this area. We have recorded your interest!"
-            };
-        }
-
-        const request = await prisma.locationRequest.create({
-            data: {
-                requestType,
-                customerId: params.customerId || null,
-                sellerId: params.sellerId || null,
-                name: params.name?.trim() || null,
-                email,
-                phone: params.phone?.trim() || null,
-                state,
-                district,
-                city,
-                postalCode: params.postalCode?.trim() || null,
-                latitude: params.latitude !== undefined && params.latitude !== null ? params.latitude : null,
-                longitude: params.longitude !== undefined && params.longitude !== null ? params.longitude : null,
-                status: "PENDING",
-            }
-        });
-
-        // Also add to legacy location notification subscriptions for backward compatibility
         try {
             await prisma.locationNotificationSubscription.create({
                 data: {
                     customerId: params.customerId || null,
-                    email,
+                    email: params.email?.trim().toLowerCase() || null,
                     state,
-                    district,
-                    city,
+                    district: (params.district || params.city)?.trim() || null,
+                    city: (params.city || params.district)?.trim() || null,
                     postalCode: params.postalCode?.trim() || null,
                     latitude: params.latitude !== undefined && params.latitude !== null ? params.latitude : null,
                     longitude: params.longitude !== undefined && params.longitude !== null ? params.longitude : null,
                     consent: true,
-                }
+                },
             });
         } catch {
             // Ignore legacy subscription error
@@ -2070,20 +2490,20 @@ export class ServiceabilityService {
 
         return {
             request,
-            alreadySubmitted: false,
-            message: "Thank you for requesting AtlasBasket in your area! We will notify you as soon as operations launch."
+            alreadySubmitted: deduplicated,
+            message: deduplicated
+                ? "We have already recorded demand for this area and added your interest!"
+                : "Thank you for requesting AtlasBasket in your area! We will notify you as soon as operations launch.",
         };
     }
 
-    /**
-     * Legacy notify-me subscription method maintained for backward compatibility
-     */
     static async subscribeNotifyMe(params: {
         customerId?: string;
         email?: string;
         state: string;
         district?: string;
         city?: string;
+        locality?: string;
         postalCode?: string;
         latitude?: number;
         longitude?: number;
@@ -2096,32 +2516,20 @@ export class ServiceabilityService {
             state: params.state,
             district: params.district,
             city: params.city,
+            locality: params.locality,
             postalCode: params.postalCode,
             latitude: params.latitude,
             longitude: params.longitude,
         });
     }
 
-    /**
-     * Withdraw subscription
-     */
     static async withdrawSubscription(id: string, customerId?: string) {
-        const subscription = await prisma.locationNotificationSubscription.findUnique({
-            where: { id },
-        });
-
-        if (!subscription) {
-            throw new Error("Subscription not found.");
-        }
-
+        const subscription = await prisma.locationNotificationSubscription.findUnique({ where: { id } });
+        if (!subscription) throw new Error("Subscription not found.");
         if (customerId && subscription.customerId && subscription.customerId !== customerId) {
             throw new Error("Unauthorized to withdraw this subscription.");
         }
-
-        await prisma.locationNotificationSubscription.delete({
-            where: { id },
-        });
-
+        await prisma.locationNotificationSubscription.delete({ where: { id } });
         return { success: true, message: "Subscription withdrawn successfully." };
     }
 }

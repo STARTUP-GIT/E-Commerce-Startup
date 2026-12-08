@@ -40,6 +40,21 @@ interface ServiceAreaItem {
   parentTownName?: string | null;
 }
 
+interface UnconfiguredRequestPin {
+  id: string;
+  locality?: string | null;
+  road?: string | null;
+  address?: string | null;
+  city?: string | null;
+  district?: string | null;
+  postalCode?: string | null;
+  latitude?: number | string | null;
+  longitude?: number | string | null;
+  occurrenceCount?: number;
+  requestType?: string;
+  source?: string;
+}
+
 interface DistrictCoverageMapProps {
   districtId: string;
   districtName: string;
@@ -48,11 +63,15 @@ interface DistrictCoverageMapProps {
   isParentStateActive: boolean;
   serviceAreas: ServiceAreaItem[];
   overlappingPostalCodes?: Array<{ postalCode: string; areas: string[] }>;
+  overlappingBoundaries?: Array<{ areaA: string; areaB: string; areaAId: string; areaBId: string }>;
+  unconfiguredRequests?: UnconfiguredRequestPin[];
   onSaveBoundary: (payload: {
     areaId: string;
     boundaries: any | null;
     reason?: string;
   }) => Promise<void>;
+  onToggleAreaStatus?: (areaId: string, isActive: boolean) => Promise<void>;
+  onSelectUnconfiguredPin?: (req: UnconfiguredRequestPin) => void;
   isSavingBoundary?: boolean;
 }
 
@@ -93,7 +112,11 @@ export function DistrictCoverageMap({
   isParentStateActive,
   serviceAreas,
   overlappingPostalCodes = [],
+  overlappingBoundaries = [],
+  unconfiguredRequests = [],
   onSaveBoundary,
+  onToggleAreaStatus,
+  onSelectUnconfiguredPin,
   isSavingBoundary = false,
 }: DistrictCoverageMapProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -114,6 +137,7 @@ export function DistrictCoverageMap({
   const [placeResults, setPlaceResults] = useState<any[]>([]);
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
   const [probeResult, setProbeResult] = useState<any>(null);
+  const [selectedUnconfigured, setSelectedUnconfigured] = useState<UnconfiguredRequestPin | null>(null);
 
   const selectedArea = useMemo(
     () => serviceAreas.find((a) => a.id === selectedAreaId) || null,
@@ -341,12 +365,40 @@ export function DistrictCoverageMap({
       });
     }
 
+    // Draw unconfigured location request pins
+    for (const reqPin of unconfiguredRequests) {
+      const rLat = reqPin.latitude !== null && reqPin.latitude !== undefined ? Number(reqPin.latitude) : NaN;
+      const rLng = reqPin.longitude !== null && reqPin.longitude !== undefined ? Number(reqPin.longitude) : NaN;
+      if (!Number.isFinite(rLat) || !Number.isFinite(rLng)) continue;
+      const pinMarker = new gMaps.Marker({
+        position: { lat: rLat, lng: rLng },
+        map,
+        title: `Unconfigured: ${reqPin.locality || reqPin.city || reqPin.address || 'Unknown'} (${reqPin.occurrenceCount || 1}x)`,
+        icon: {
+          path: gMaps.SymbolPath.BACKWARD_CLOSED_ARROW,
+          scale: 6,
+          fillColor: '#06b6d4',
+          fillOpacity: 1,
+          strokeColor: '#ffffff',
+          strokeWeight: 1.5,
+        },
+      });
+      pinMarker.addListener('click', () => {
+        setSelectedUnconfigured(reqPin);
+        map.panTo({ lat: rLat, lng: rLng });
+      });
+      overlaysRef.current.push(pinMarker);
+      bounds.extend({ lat: rLat, lng: rLng });
+      hasBounds = true;
+    }
+
     if (hasBounds && !selectedAreaId) {
       map.fitBounds(bounds);
     }
   }, [
     mapReady,
     serviceAreas,
+    unconfiguredRequests,
     selectedAreaId,
     editMode,
     draftPolygon,
@@ -442,7 +494,7 @@ export function DistrictCoverageMap({
   return (
     <div className="space-y-4">
       {/* Top Diagnostic Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
         <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02] flex items-center justify-between">
           <span className="text-[11px] text-white/60">Missing Boundaries</span>
           <Badge variant={missingBoundaries > 0 ? 'warning' : 'success'} className="text-[10px]">
@@ -450,17 +502,47 @@ export function DistrictCoverageMap({
           </Badge>
         </div>
         <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02] flex items-center justify-between">
-          <span className="text-[11px] text-white/60">Shared PIN Codes</span>
-          <Badge variant={overlappingPostalCodes.length > 0 ? 'warning' : 'success'} className="text-[10px]">
-            {overlappingPostalCodes.length} shared
+          <span className="text-[11px] text-white/60">Overlapping Polygons</span>
+          <Badge variant={overlappingBoundaries.length > 0 ? 'warning' : 'success'} className="text-[10px]">
+            {overlappingBoundaries.length} pairs
           </Badge>
         </div>
-        <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02] flex items-center gap-2 text-[10px] text-white/60">
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" /> Enabled
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-500 ml-1" /> Parent Blocked
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-rose-500 ml-1" /> Disabled
+        <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02] flex items-center justify-between">
+          <span className="text-[11px] text-white/60">Unconfigured Pins</span>
+          <Badge variant={unconfiguredRequests.length > 0 ? 'warning' : 'secondary'} className="text-[10px]">
+            {unconfiguredRequests.length} pending
+          </Badge>
+        </div>
+        <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02] flex flex-wrap items-center gap-2 text-[10px] text-white/60">
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" /> Live
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-500" /> Blocked
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-rose-500" /> Off
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-cyan-500" /> Unconfigured
         </div>
       </div>
+
+      {selectedUnconfigured && (
+        <div className="p-3 rounded-xl border border-cyan-500/30 bg-cyan-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="space-y-0.5">
+            <span className="font-bold text-cyan-200 block">
+              Unconfigured Request: {selectedUnconfigured.locality || selectedUnconfigured.city || 'Unknown Location'}
+            </span>
+            <span className="text-[10px] text-white/70 block">
+              {selectedUnconfigured.address || selectedUnconfigured.road || ''} • PIN: {selectedUnconfigured.postalCode || 'N/A'} • {selectedUnconfigured.occurrenceCount || 1} request(s)
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {onSelectUnconfiguredPin && (
+              <Button type="button" size="sm" variant="outline" className="text-[10px] h-7" onClick={() => onSelectUnconfiguredPin(selectedUnconfigured)}>
+                Create / Assign Area
+              </Button>
+            )}
+            <button type="button" onClick={() => setSelectedUnconfigured(null)} className="text-white/50 hover:text-white text-xs px-1">
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Places Search & Diagnostic Probe */}
       <div className="relative">
@@ -532,21 +614,36 @@ export function DistrictCoverageMap({
 
         {/* Right Panel: Boundary Definition Controls */}
         <div className="p-4 rounded-2xl border border-white/10 bg-white/[0.02] space-y-3.5">
-          <div>
-            <label className="text-[10px] font-bold text-white/40 uppercase tracking-wider block mb-1">
-              Target Locality
-            </label>
-            <select
-              value={selectedAreaId}
-              onChange={(e) => setSelectedAreaId(e.target.value)}
-              className="w-full bg-[#14141f] border border-white/15 rounded-xl px-3 py-2 text-xs font-semibold text-white outline-none"
-            >
-              {serviceAreas.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} {a.parentTownName ? `(${a.parentTownName})` : ''}
-                </option>
-              ))}
-            </select>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex-1">
+              <label className="text-[10px] font-bold text-white/40 uppercase tracking-wider block mb-1">
+                Target Service Area
+              </label>
+              <select
+                value={selectedAreaId}
+                onChange={(e) => setSelectedAreaId(e.target.value)}
+                className="w-full bg-[#14141f] border border-white/15 rounded-xl px-3 py-2 text-xs font-semibold text-white outline-none"
+              >
+                {serviceAreas.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name} {a.parentTownName ? `(${a.parentTownName})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {selectedArea && onToggleAreaStatus && (
+              <div className="pt-4">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={selectedArea.isActive ? 'outline' : 'default'}
+                  className="text-[10px] h-8"
+                  onClick={() => onToggleAreaStatus(selectedArea.id, !selectedArea.isActive)}
+                >
+                  {selectedArea.isActive ? 'Disable' : 'Enable'}
+                </Button>
+              </div>
+            )}
           </div>
 
           <div>
@@ -658,6 +755,25 @@ export function DistrictCoverageMap({
           </Button>
         </div>
       </div>
+
+      {overlappingBoundaries.length > 0 && (
+        <div className="p-3 rounded-xl border border-purple-500/20 bg-purple-500/5 text-[11px] space-y-1">
+          <div className="flex items-center gap-1.5 font-bold text-purple-300">
+            <Compass className="h-3.5 w-3.5" />
+            <span>Overlapping Geographic Boundaries Detected ({overlappingBoundaries.length})</span>
+          </div>
+          <p className="text-white/60 text-[10px]">
+            Overlapping polygons resolve deterministically by Priority → Polygon Specificity → Enabled Status:
+          </p>
+          <div className="flex flex-wrap gap-1.5 pt-1">
+            {overlappingBoundaries.map((ob, idx) => (
+              <span key={idx} className="px-2 py-0.5 rounded bg-black/30 border border-white/10 text-[10px] text-white/80">
+                {ob.areaA} ∩ {ob.areaB}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {overlappingPostalCodes.length > 0 && (
         <div className="p-3 rounded-xl border border-amber-500/20 bg-amber-500/5 text-[11px] space-y-1">

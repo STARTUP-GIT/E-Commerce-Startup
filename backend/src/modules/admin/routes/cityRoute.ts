@@ -19,7 +19,13 @@ import {
     getDistrictRequests,
     getDistrictAuditLogs,
     getCatalogueTowns,
-    getCatalogueAreas
+    getCatalogueAreas,
+    listLocalities,
+    createLocality,
+    updateLocality,
+    deleteLocality,
+    getServiceAreaDirectory,
+    diagnoseCoverage
 } from "../controllers/districtDetailController.js";
 import { adminAuth } from "../../../middleware/adminAuth.js";
 import { requirePermission } from "../../../middleware/requirePermission.js";
@@ -27,6 +33,11 @@ import { requirePermission } from "../../../middleware/requirePermission.js";
 const router = express.Router();
 
 router.use(adminAuth);
+
+// Coverage Diagnostics & Service Area Directory (static paths before /:id)
+router.get("/diagnostics", requirePermission("catalog.view"), diagnoseCoverage);
+router.post("/diagnostics", requirePermission("catalog.view"), diagnoseCoverage);
+router.get("/service-areas/directory", requirePermission("catalog.view"), getServiceAreaDirectory);
 
 // Basic District CRUD
 router.post("/", requirePermission("catalog.manage"), createCity);
@@ -48,6 +59,12 @@ router.get("/:id/towns", requirePermission("catalog.view"), listCityTowns);
 router.post("/:id/towns", requirePermission("catalog.manage"), createCityTown);
 router.put("/:id/towns/:townId", requirePermission("catalog.manage"), updateCityTown);
 router.delete("/:id/towns/:townId", requirePermission("catalog.manage"), deleteCityTown);
+
+// Child Localities
+router.get("/:id/localities", requirePermission("catalog.view"), listLocalities);
+router.post("/:id/localities", requirePermission("catalog.manage"), createLocality);
+router.put("/:id/localities/:localityId", requirePermission("catalog.manage"), updateLocality);
+router.delete("/:id/localities/:localityId", requirePermission("catalog.manage"), deleteLocality);
 
 // Child Service Areas
 router.get("/:id/service-areas", requirePermission("catalog.view"), listServiceAreas);

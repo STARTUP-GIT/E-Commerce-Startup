@@ -1,5 +1,31 @@
 import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
+import { normalizeDistrictName } from "../../../services/location/serviceability.service.js";
+
+function applySellerLocationFilter(target: any, district?: string, state?: string) {
+    if (!target.seller) target.seller = {};
+    target.seller.isBanned = false;
+    target.seller.isDeactivated = false;
+    if (!target.seller.shop) target.seller.shop = {};
+    target.seller.shop.status = "APPROVED";
+
+    const pickupFilter: Record<string, any> = {};
+    if (district?.trim()) {
+        const raw = district.trim();
+        const canonical = normalizeDistrictName(raw);
+        const terms = canonical && canonical.toLowerCase() !== raw.toLowerCase() ? [raw, canonical] : [raw];
+        pickupFilter.OR = terms.flatMap((t) => [
+            { district: { equals: t, mode: "insensitive" } },
+            { city: { equals: t, mode: "insensitive" } },
+        ]);
+    }
+    if (state?.trim()) {
+        pickupFilter.state = { equals: state.trim(), mode: "insensitive" };
+    }
+    if (Object.keys(pickupFilter).length > 0) {
+        target.seller.shop.defaultPickupAddress = pickupFilter;
+    }
+}
 
 const SORTABLE_PRODUCT_FIELDS = new Set(["createdAt", "updatedAt", "price", "name", "stockQuantity"]);
 const MAX_PAGE_SIZE = 100;
@@ -36,38 +62,7 @@ export const getProducts = async (req: Request, res: Response) => {
             status: "ACTIVE"
         };
 
-        if (district) {
-            whereClause.seller = {
-                shop: {
-                    defaultPickupAddress: {
-                        city: { equals: district.trim(), mode: "insensitive" }
-                    }
-                }
-            };
-        }
-
-        if (state) {
-            if (!whereClause.seller) {
-                whereClause.seller = { shop: { defaultPickupAddress: {} } };
-            }
-            if (!whereClause.seller.shop) {
-                whereClause.seller.shop = { defaultPickupAddress: {} };
-            }
-            if (!whereClause.seller.shop.defaultPickupAddress) {
-                whereClause.seller.shop.defaultPickupAddress = {};
-            }
-            whereClause.seller.shop.defaultPickupAddress.state = { equals: state.trim(), mode: "insensitive" };
-        }
-
-        if (!whereClause.seller) {
-            whereClause.seller = {};
-        }
-        whereClause.seller.isBanned = false;
-        whereClause.seller.isDeactivated = false;
-        if (!whereClause.seller.shop) {
-            whereClause.seller.shop = {};
-        }
-        whereClause.seller.shop.status = "APPROVED";
+        applySellerLocationFilter(whereClause, district, state);
 
         const products = await prisma.product.findMany({
             where: whereClause,
@@ -178,38 +173,7 @@ export const searchProducts = async (req: Request, res: Response) => {
             ]
         };
 
-        if (district) {
-            whereClause.seller = {
-                shop: {
-                    defaultPickupAddress: {
-                        city: { equals: district.trim(), mode: "insensitive" }
-                    }
-                }
-            };
-        }
-
-        if (state) {
-            if (!whereClause.seller) {
-                whereClause.seller = { shop: { defaultPickupAddress: {} } };
-            }
-            if (!whereClause.seller.shop) {
-                whereClause.seller.shop = { defaultPickupAddress: {} };
-            }
-            if (!whereClause.seller.shop.defaultPickupAddress) {
-                whereClause.seller.shop.defaultPickupAddress = {};
-            }
-            whereClause.seller.shop.defaultPickupAddress.state = { equals: state.trim(), mode: "insensitive" };
-        }
-
-        if (!whereClause.seller) {
-            whereClause.seller = {};
-        }
-        whereClause.seller.isBanned = false;
-        whereClause.seller.isDeactivated = false;
-        if (!whereClause.seller.shop) {
-            whereClause.seller.shop = {};
-        }
-        whereClause.seller.shop.status = "APPROVED";
+        applySellerLocationFilter(whereClause, district, state);
 
         const products = await prisma.product.findMany({
             where: whereClause
@@ -237,28 +201,7 @@ export const filterProducts = async (req: Request, res: Response) => {
             status: "ACTIVE"
         };
 
-        if (district) {
-            where.seller = {
-                shop: {
-                    defaultPickupAddress: {
-                        city: { equals: String(district).trim(), mode: "insensitive" }
-                    }
-                }
-            };
-        }
-
-        if (state) {
-            if (!where.seller) {
-                where.seller = { shop: { defaultPickupAddress: {} } };
-            }
-            if (!where.seller.shop) {
-                where.seller.shop = { defaultPickupAddress: {} };
-            }
-            if (!where.seller.shop.defaultPickupAddress) {
-                where.seller.shop.defaultPickupAddress = {};
-            }
-            where.seller.shop.defaultPickupAddress.state = { equals: String(state).trim(), mode: "insensitive" };
-        }
+        applySellerLocationFilter(where, district ? String(district) : undefined, state ? String(state) : undefined);
 
         if (categoryId) {
             where.categoryId = categoryId as string;
@@ -354,38 +297,7 @@ export const getProductsByCategory = async (req: Request, res: Response) => {
             status: "ACTIVE"
         };
 
-        if (district) {
-            whereClause.seller = {
-                shop: {
-                    defaultPickupAddress: {
-                        city: { equals: district.trim(), mode: "insensitive" }
-                    }
-                }
-            };
-        }
-
-        if (state) {
-            if (!whereClause.seller) {
-                whereClause.seller = { shop: { defaultPickupAddress: {} } };
-            }
-            if (!whereClause.seller.shop) {
-                whereClause.seller.shop = { defaultPickupAddress: {} };
-            }
-            if (!whereClause.seller.shop.defaultPickupAddress) {
-                whereClause.seller.shop.defaultPickupAddress = {};
-            }
-            whereClause.seller.shop.defaultPickupAddress.state = { equals: state.trim(), mode: "insensitive" };
-        }
-
-        if (!whereClause.seller) {
-            whereClause.seller = {};
-        }
-        whereClause.seller.isBanned = false;
-        whereClause.seller.isDeactivated = false;
-        if (!whereClause.seller.shop) {
-            whereClause.seller.shop = {};
-        }
-        whereClause.seller.shop.status = "APPROVED";
+        applySellerLocationFilter(whereClause, district, state);
 
         const products = await prisma.product.findMany({
             where: whereClause
@@ -415,38 +327,7 @@ export const getFeaturedProducts = async (req: Request, res: Response) => {
             status: "ACTIVE"
         };
 
-        if (district) {
-            whereClause.seller = {
-                shop: {
-                    defaultPickupAddress: {
-                        city: { equals: district.trim(), mode: "insensitive" }
-                    }
-                }
-            };
-        }
-
-        if (state) {
-            if (!whereClause.seller) {
-                whereClause.seller = { shop: { defaultPickupAddress: {} } };
-            }
-            if (!whereClause.seller.shop) {
-                whereClause.seller.shop = { defaultPickupAddress: {} };
-            }
-            if (!whereClause.seller.shop.defaultPickupAddress) {
-                whereClause.seller.shop.defaultPickupAddress = {};
-            }
-            whereClause.seller.shop.defaultPickupAddress.state = { equals: state.trim(), mode: "insensitive" };
-        }
-
-        if (!whereClause.seller) {
-            whereClause.seller = {};
-        }
-        whereClause.seller.isBanned = false;
-        whereClause.seller.isDeactivated = false;
-        if (!whereClause.seller.shop) {
-            whereClause.seller.shop = {};
-        }
-        whereClause.seller.shop.status = "APPROVED";
+        applySellerLocationFilter(whereClause, district, state);
 
         const products = await prisma.product.findMany({
             where: whereClause,
@@ -511,38 +392,7 @@ export const getRecommendedProducts = async (req: Request, res: Response) => {
             })
         };
 
-        if (district) {
-            whereClause.seller = {
-                shop: {
-                    defaultPickupAddress: {
-                        city: { equals: district.trim(), mode: "insensitive" }
-                    }
-                }
-            };
-        }
-
-        if (state) {
-            if (!whereClause.seller) {
-                whereClause.seller = { shop: { defaultPickupAddress: {} } };
-            }
-            if (!whereClause.seller.shop) {
-                whereClause.seller.shop = { defaultPickupAddress: {} };
-            }
-            if (!whereClause.seller.shop.defaultPickupAddress) {
-                whereClause.seller.shop.defaultPickupAddress = {};
-            }
-            whereClause.seller.shop.defaultPickupAddress.state = { equals: state.trim(), mode: "insensitive" };
-        }
-
-        if (!whereClause.seller) {
-            whereClause.seller = {};
-        }
-        whereClause.seller.isBanned = false;
-        whereClause.seller.isDeactivated = false;
-        if (!whereClause.seller.shop) {
-            whereClause.seller.shop = {};
-        }
-        whereClause.seller.shop.status = "APPROVED";
+        applySellerLocationFilter(whereClause, district, state);
 
         const products = await prisma.product.findMany({
             where: whereClause,
