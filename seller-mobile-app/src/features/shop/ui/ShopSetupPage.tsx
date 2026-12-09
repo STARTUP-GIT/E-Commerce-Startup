@@ -104,8 +104,8 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
         showToast('Stale GPS reading (>30s). Retry outdoors or adjust manually.', 'error');
         return;
       }
-      const lat = parseFloat(pos.coords.latitude.toFixed(6));
-      const lng = parseFloat(pos.coords.longitude.toFixed(6));
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
       const acc = typeof pos.coords.accuracy === 'number' && pos.coords.accuracy >= 0 ? Math.round(pos.coords.accuracy) : null;
       setLatitude(lat);
       setLongitude(lng);
@@ -176,8 +176,7 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
   const handleSelectState = (st: { name: string; isEnabled: boolean }) => {
     setStateModalOpen(false);
     if (!st.isEnabled) {
-      setComingSoon(true, st.name);
-      return;
+      showToast(`Note: ${st.name} is not yet active for customer delivery, but you can still register your shop.`, 'info');
     }
     setSelectedState(st.name);
     setSelectedCity('');
@@ -186,8 +185,7 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
   const handleSelectCity = (d: { name: string; isEnabled: boolean }) => {
     setCityModalOpen(false);
     if (!d.isEnabled) {
-      setComingSoon(true, selectedState, d.name);
-      return;
+      showToast(`Note: ${d.name} is not yet active for customer delivery, but you can still register your shop.`, 'info');
     }
     setSelectedCity(d.name);
   };

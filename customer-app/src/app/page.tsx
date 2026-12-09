@@ -47,7 +47,11 @@ export default function Home() {
     isLocationHydrated &&
     !isCheckingServiceability &&
     !isDetectingLocation &&
-    (availabilityStatus === 'LOCATION_REQUIRED' || availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED');
+    (availabilityStatus === 'LOCATION_REQUIRED' ||
+      availabilityStatus === 'LOCATION_UNAVAILABLE' ||
+      availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED' ||
+      availabilityStatus === 'ADDRESS_RESOLUTION_FAILED' ||
+      availabilityStatus === 'SERVICEABILITY_CHECK_FAILED');
 
   return (
     <main className="bg-zinc-950/20 min-h-[calc(100dvh-64px)] flex flex-col justify-between animate-fade-in">
@@ -56,8 +60,14 @@ export default function Home() {
           <div className="bg-amber-500/10 border-b border-amber-500/20 px-4 py-2.5 text-center">
             <p className="text-xs sm:text-sm text-amber-200 inline-flex items-center gap-3 flex-wrap justify-center">
               <span>
-                {availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED'
-                  ? 'We could not pinpoint your exact delivery area. Please select or verify your location.'
+                {availabilityStatus === 'SERVICEABILITY_CHECK_FAILED'
+                  ? 'We could not verify delivery coverage for your location due to a temporary network/service error. Please retry.'
+                  : availabilityStatus === 'LOCATION_UNAVAILABLE'
+                  ? 'Your device GPS location is unavailable. Please retry or select your location manually.'
+                  : availabilityStatus === 'ADDRESS_RESOLUTION_FAILED'
+                  ? 'Your coordinates were captured, but address lookup failed. Please confirm or enter your address details.'
+                  : availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED'
+                  ? 'GPS accuracy is coarse or near a zone boundary. Please confirm your exact location on the map.'
                   : 'Select your delivery location to see accurate store availability in your neighborhood.'}
               </span>
               <button

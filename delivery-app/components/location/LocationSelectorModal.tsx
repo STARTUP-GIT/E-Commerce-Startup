@@ -155,8 +155,8 @@ export function LocationSelectorModal() {
         if (isMounted) {
           setCheckResult({
             isDeliveryEligible: false,
-            status: "ERROR",
-            message: err.response?.data?.message || "Could not check location serviceability.",
+            status: "SERVICEABILITY_CHECK_FAILED",
+            message: err.response?.data?.message || "Could not check location serviceability. Please retry.",
           });
         }
       } finally {
@@ -409,6 +409,10 @@ export function LocationSelectorModal() {
                     ? "Service Operational"
                     : checkResult.status === "MAINTENANCE"
                     ? "Service Maintenance"
+                    : checkResult.status === "SERVICEABILITY_CHECK_FAILED"
+                    ? "Verification Failed — Retry"
+                    : checkResult.status === "UNCONFIGURED"
+                    ? "Outside Configured Coverage"
                     : "Coming Soon"}
                 </span>
               </div>

@@ -47,15 +47,22 @@ axiosInstance.interceptors.request.use(
         config.headers.set('Cookie', `customer_session=${token}`);
       }
 
-      if (config.method?.toLowerCase() === 'get') {
+      const reqUrl = String(config.url || '');
+      const isCatalogDiscoveryGet =
+        config.method?.toLowerCase() === 'get' &&
+        (reqUrl.includes('/products') || reqUrl.includes('/shops')) &&
+        !reqUrl.includes('/serviceability') &&
+        !reqUrl.includes('/locations');
+
+      if (isCatalogDiscoveryGet) {
         const selectedState = await AsyncStorage.getItem(STORAGE_KEYS.LOCATION_STATE);
         const selectedDistrict = await AsyncStorage.getItem(STORAGE_KEYS.LOCATION_DISTRICT);
 
         if (selectedState && selectedDistrict) {
           config.params = {
-            ...config.params,
             state: selectedState,
             district: selectedDistrict,
+            ...config.params,
           };
         }
       }

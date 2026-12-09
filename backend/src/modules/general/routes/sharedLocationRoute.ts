@@ -1,5 +1,6 @@
 import express from "express";
 import {
+    acquireLocation,
     resolveLocation,
     searchLocations,
     getPlaceDetails,
@@ -16,7 +17,8 @@ import { publicReadLimiter, writeLimiter } from "../../../middleware/rateLimiter
 
 const router = express.Router();
 
-// Location detection, search and resolution
+// Location acquisition, search and resolution
+router.post("/acquire", acquireLocation);
 router.post("/resolve", resolveLocation);
 router.get("/search", publicReadLimiter, searchLocations);
 router.get("/place-details", publicReadLimiter, getPlaceDetails);

@@ -202,4 +202,52 @@ export const cityApi = {
     const response = await axiosInstance.get('/api/serviceability/check', { params });
     return response.data;
   },
+
+  // Region Hierarchy Dashboard, Multi-Polygon Geometries & Configuration Publishing
+  getHierarchyTree: async () => {
+    const response = await axiosInstance.get('/api/admin/cities/hierarchy');
+    return response.data;
+  },
+  listAreaGeometries: async (districtId: string, areaId: string) => {
+    const response = await axiosInstance.get(`/api/admin/cities/${districtId}/service-areas/${areaId}/geometries`);
+    return response.data;
+  },
+  createAreaGeometry: async (
+    districtId: string,
+    areaId: string,
+    payload: { name?: string; geoJson?: any; polygon?: any; priority?: number; isActive?: boolean; isDraft?: boolean }
+  ) => {
+    const response = await axiosInstance.post(`/api/admin/cities/${districtId}/service-areas/${areaId}/geometries`, payload);
+    return response.data;
+  },
+  updateAreaGeometry: async (
+    districtId: string,
+    areaId: string,
+    geomId: string,
+    payload: { name?: string; geoJson?: any; polygon?: any; priority?: number; isActive?: boolean; isDraft?: boolean }
+  ) => {
+    const response = await axiosInstance.put(`/api/admin/cities/${districtId}/service-areas/${areaId}/geometries/${geomId}`, payload);
+    return response.data;
+  },
+  deleteAreaGeometry: async (districtId: string, areaId: string, geomId: string) => {
+    const response = await axiosInstance.delete(`/api/admin/cities/${districtId}/service-areas/${areaId}/geometries/${geomId}`);
+    return response.data;
+  },
+  publishConfiguration: async (summary?: string) => {
+    const response = await axiosInstance.post('/api/admin/cities/config/publish', { summary });
+    return response.data;
+  },
+  getConfigVersions: async () => {
+    const response = await axiosInstance.get('/api/admin/cities/config/versions');
+    return response.data;
+  },
+  updateAccuracyPolicy: async (payload: {
+    excellentAccuracyMeters?: number;
+    acceptableAccuracyMeters?: number;
+    maxGpsAgeMs?: number;
+    allowBoundaryPoints?: boolean;
+  }) => {
+    const response = await axiosInstance.put('/api/admin/cities/config/policy', payload);
+    return response.data;
+  },
 };

@@ -1,7 +1,8 @@
 import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
+import { normalizeLocationSource } from "../../../location-platform/contracts.js";
 
-// Validation helper for coordinate boundaries
+// Validation helper for coordinate boundaries (rejects (0,0), NaN, and unpaired coords)
 export const validateCoordinatePair = (latitude: any, longitude: any): { valid: boolean; message?: string; lat: number | null; lng: number | null } => {
     const latProvided = latitude !== undefined && latitude !== null && String(latitude).trim() !== '';
     const lngProvided = longitude !== undefined && longitude !== null && String(longitude).trim() !== '';
@@ -17,7 +18,7 @@ export const validateCoordinatePair = (latitude: any, longitude: any): { valid: 
     const nLat = Number(latitude);
     const nLng = Number(longitude);
 
-    if (isNaN(nLat) || isNaN(nLng)) {
+    if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) {
         return { valid: false, message: "Latitude and longitude must be valid numeric values.", lat: null, lng: null };
     }
 
@@ -27,6 +28,10 @@ export const validateCoordinatePair = (latitude: any, longitude: any): { valid: 
 
     if (nLng < -180 || nLng > 180) {
         return { valid: false, message: "Longitude must be between -180 and 180.", lat: null, lng: null };
+    }
+
+    if (nLat === 0 && nLng === 0) {
+        return { valid: false, message: "Coordinates (0, 0) are not valid.", lat: null, lng: null };
     }
 
     return { valid: true, lat: nLat, lng: nLng };
@@ -71,15 +76,22 @@ export const getAddresses = async (req: Request, res: Response) => {
                 country: addr.country,
                 latitude: addr.latitude ? Number(addr.latitude) : null,
                 longitude: addr.longitude ? Number(addr.longitude) : null,
+                originalLatitude: addr.originalLatitude ? Number(addr.originalLatitude) : null,
+                originalLongitude: addr.originalLongitude ? Number(addr.originalLongitude) : null,
                 formattedAddress: addr.formattedAddress,
                 placeId: addr.placeId,
                 doorNo: addr.doorNo,
                 buildingName: addr.buildingName,
+                apartment: addr.apartment,
+                establishment: addr.establishment,
                 street: addr.street,
                 cross: addr.cross,
                 area: addr.area,
+                neighborhood: addr.neighborhood,
+                locality: addr.locality,
                 landmark: addr.landmark,
                 locationSource: addr.locationSource,
+                addressResolutionStatus: addr.addressResolutionStatus,
                 accuracyMeters: addr.accuracyMeters,
                 lastLocationUpdatedAt: addr.lastLocationUpdatedAt,
                 isDefault: addr.isDefault,
@@ -157,15 +169,22 @@ export const createAddress = async (req: Request, res: Response) => {
             country = "India",
             latitude,
             longitude,
+            originalLatitude,
+            originalLongitude,
             formattedAddress,
             placeId,
             doorNo,
             buildingName,
+            apartment,
+            establishment,
             street,
             cross,
             area,
+            neighborhood,
+            locality,
             landmark,
             locationSource,
+            addressResolutionStatus,
             accuracyMeters,
             lastLocationUpdatedAt,
             isDefault = false
@@ -197,6 +216,9 @@ export const createAddress = async (req: Request, res: Response) => {
         }
         const validLat = coordValidation.lat;
         const validLng = coordValidation.lng;
+        const origCoordValidation = validateCoordinatePair(originalLatitude, originalLongitude);
+        const validOrigLat = origCoordValidation.valid && origCoordValidation.lat !== null ? origCoordValidation.lat : validLat;
+        const validOrigLng = origCoordValidation.valid && origCoordValidation.lng !== null ? origCoordValidation.lng : validLng;
 
         const existingCount = await prisma.customerAddress.count({ where: { customerId } });
         const shouldBeDefault = Boolean(isDefault) || existingCount === 0;
@@ -225,15 +247,24 @@ export const createAddress = async (req: Request, res: Response) => {
                     country: country?.trim() || "India",
                     latitude: validLat,
                     longitude: validLng,
+                    originalLatitude: validOrigLat,
+                    originalLongitude: validOrigLng,
                     formattedAddress: formattedAddress?.trim() || null,
                     placeId: placeId?.trim() || null,
                     doorNo: doorNo?.trim() || null,
                     buildingName: buildingName?.trim() || null,
+                    apartment: apartment?.trim() || null,
+                    establishment: establishment?.trim() || null,
                     street: street?.trim() || null,
                     cross: cross?.trim() || null,
                     area: area?.trim() || null,
+                    neighborhood: neighborhood?.trim() || null,
+                    locality: locality?.trim() || area?.trim() || null,
                     landmark: landmark?.trim() || null,
-                    locationSource: locationSource?.trim() || (validLat !== null && validLng !== null ? "MAP_PIN_SELECTED" : "MANUALLY_ENTERED"),
+                    locationSource: locationSource?.trim()
+                        ? normalizeLocationSource(locationSource)
+                        : (validLat !== null && validLng !== null ? "MAP_PIN" : "MANUAL_SELECTION"),
+                    addressResolutionStatus: addressResolutionStatus?.trim() || null,
                     accuracyMeters: accuracyMeters !== undefined && accuracyMeters !== null && !isNaN(Number(accuracyMeters)) ? Number(accuracyMeters) : null,
                     lastLocationUpdatedAt: lastLocationUpdatedAt ? new Date(lastLocationUpdatedAt) : (validLat !== null && validLng !== null ? new Date() : null),
                     isDefault: shouldBeDefault
@@ -296,15 +327,22 @@ export const updateAddress = async (req: Request, res: Response) => {
             country,
             latitude,
             longitude,
+            originalLatitude,
+            originalLongitude,
             formattedAddress,
             placeId,
             doorNo,
             buildingName,
+            apartment,
+            establishment,
             street,
             cross,
             area,
+            neighborhood,
+            locality,
             landmark,
             locationSource,
+            addressResolutionStatus,
             accuracyMeters,
             lastLocationUpdatedAt,
             isDefault
@@ -413,15 +451,22 @@ export const updateAddress = async (req: Request, res: Response) => {
                     country: country?.trim() ?? existingAddress.country,
                     latitude: updatedLat,
                     longitude: updatedLng,
+                    originalLatitude: existingAddress.originalLatitude ?? (originalLatitude !== undefined && !isNaN(Number(originalLatitude)) ? Number(originalLatitude) : updatedLat),
+                    originalLongitude: existingAddress.originalLongitude ?? (originalLongitude !== undefined && !isNaN(Number(originalLongitude)) ? Number(originalLongitude) : updatedLng),
                     formattedAddress: formattedAddress !== undefined ? (formattedAddress?.trim() || null) : existingAddress.formattedAddress,
                     placeId: placeId !== undefined ? (placeId?.trim() || null) : existingAddress.placeId,
                     doorNo: doorNo !== undefined ? (doorNo?.trim() || null) : existingAddress.doorNo,
                     buildingName: buildingName !== undefined ? (buildingName?.trim() || null) : existingAddress.buildingName,
+                    apartment: apartment !== undefined ? (apartment?.trim() || null) : existingAddress.apartment,
+                    establishment: establishment !== undefined ? (establishment?.trim() || null) : existingAddress.establishment,
                     street: street !== undefined ? (street?.trim() || null) : existingAddress.street,
                     cross: cross !== undefined ? (cross?.trim() || null) : existingAddress.cross,
                     area: area !== undefined ? (area?.trim() || null) : existingAddress.area,
+                    neighborhood: neighborhood !== undefined ? (neighborhood?.trim() || null) : existingAddress.neighborhood,
+                    locality: locality !== undefined ? (locality?.trim() || null) : existingAddress.locality,
                     landmark: landmark !== undefined ? (landmark?.trim() || null) : existingAddress.landmark,
-                    locationSource: locationSource !== undefined ? (locationSource?.trim() || null) : existingAddress.locationSource,
+                    locationSource: locationSource !== undefined ? (locationSource?.trim() ? normalizeLocationSource(locationSource) : null) : existingAddress.locationSource,
+                    addressResolutionStatus: addressResolutionStatus !== undefined ? (addressResolutionStatus?.trim() || null) : existingAddress.addressResolutionStatus,
                     accuracyMeters: accuracyMeters !== undefined ? (accuracyMeters !== null && !isNaN(Number(accuracyMeters)) ? Number(accuracyMeters) : null) : existingAddress.accuracyMeters,
                     lastLocationUpdatedAt: lastLocationUpdatedAt
                         ? new Date(lastLocationUpdatedAt)

@@ -298,8 +298,8 @@ export function startAccurateGeolocationWatch(options: AccurateGeolocationWatchO
     if (acc !== null) lastAcceptedAccuracy = acc;
 
     options.onFix({
-      latitude: Number(latitude.toFixed(6)),
-      longitude: Number(longitude.toFixed(6)),
+      latitude,
+      longitude,
       accuracyMeters: acc,
       heading: typeof heading === 'number' && Number.isFinite(heading) ? heading : null,
       speedKmh: typeof speed === 'number' && Number.isFinite(speed) ? Number((speed * 3.6).toFixed(1)) : null,

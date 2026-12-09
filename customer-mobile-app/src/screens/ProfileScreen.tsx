@@ -162,11 +162,11 @@ export const ProfileScreen: React.FC = () => {
     let details = item;
     if (item.placeId && (item.latitude == null || item.longitude == null)) {
       const fetched = await locationService.getPlaceDetails(item.placeId, searchSessionToken);
-      if (fetched) details = fetched;
+      if (fetched?.place) details = fetched.place;
     }
     if (typeof details.latitude === 'number' && typeof details.longitude === 'number') {
-      const lat = parseFloat(details.latitude.toFixed(6));
-      const lng = parseFloat(details.longitude.toFixed(6));
+      const lat = details.latitude;
+      const lng = details.longitude;
       setAddrLatitude(lat);
       setAddrLongitude(lng);
       try {
@@ -199,8 +199,8 @@ export const ProfileScreen: React.FC = () => {
         Alert.alert('Stale GPS Fix', 'Device returned a cached GPS reading older than 30s. Please retry outdoors or search your address.');
         return;
       }
-      const lat = parseFloat(pos.coords.latitude.toFixed(6));
-      const lng = parseFloat(pos.coords.longitude.toFixed(6));
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
       const acc = typeof pos.coords.accuracy === 'number' && pos.coords.accuracy >= 0 ? Math.round(pos.coords.accuracy) : null;
       setAddrLatitude(lat);
       setAddrLongitude(lng);

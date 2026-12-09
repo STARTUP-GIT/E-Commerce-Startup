@@ -163,11 +163,9 @@ export function DistrictCoverageMap({
     if (!selectedArea) return;
     const poly = parsePolygonFromBoundaries(selectedArea.boundaries);
     const center = parseCenterFromBoundaries(selectedArea.boundaries);
-    const rad = Number(selectedArea.boundaries?.radiusMeters) || 2500;
     setDraftPolygon(poly);
     setDraftCenter(center || (poly[0] ?? null));
-    setDraftRadiusMeters(rad);
-    setEditMode(poly.length >= 3 ? 'POLYGON' : center ? 'CIRCLE' : 'POLYGON');
+    setEditMode('POLYGON');
   }, [selectedArea]);
 
   // Keep selectedAreaId valid if list updates
@@ -184,10 +182,10 @@ export function DistrictCoverageMap({
       .then((google) => {
         if (!active || !mapContainerRef.current) return;
         const map = new google.maps.Map(mapContainerRef.current, {
-          center: { lat: 12.9716, lng: 77.5946 },
-          zoom: 11,
+          center: { lat: 20.5937, lng: 78.9629 },
+          zoom: 5,
           styles: ATLAS_DARK_MAP_STYLES,
-          mapTypeControl: false,
+          mapTypeControl: true,
           streetViewControl: false,
           fullscreenControl: true,
         });
@@ -209,8 +207,10 @@ export function DistrictCoverageMap({
               const first = res?.results?.[0];
               if (first?.placeId) {
                 const det = await cityApi.getPlaceDetails(first.placeId).catch(() => null);
-                if (det?.latitude && det?.longitude && active) {
-                  map.setCenter({ lat: det.latitude, lng: det.longitude });
+                const placeLat = det?.place?.latitude ?? det?.latitude;
+                const placeLng = det?.place?.longitude ?? det?.longitude;
+                if (typeof placeLat === 'number' && typeof placeLng === 'number' && active) {
+                  map.setCenter({ lat: placeLat, lng: placeLng });
                   map.setZoom(12);
                 }
               }
@@ -272,8 +272,9 @@ export function DistrictCoverageMap({
     for (const area of serviceAreas) {
       const isSelected = area.id === selectedAreaId;
       const isEffectivelyActive = Boolean(area.effectiveIsActive ?? (isDistrictActive && isParentStateActive && area.isActive));
-      const strokeColor = isSelected ? '#c084fc' : isEffectivelyActive ? '#10b981' : area.isActive ? '#f59e0b' : '#ef4444';
-      const fillColor = isSelected ? '#a855f7' : isEffectivelyActive ? '#10b981' : area.isActive ? '#f59e0b' : '#ef4444';
+      // Visual differentiation: Green = enabled coverage, Grey = disabled coverage, Purple = selected boundary
+      const strokeColor = isSelected ? '#c084fc' : isEffectivelyActive ? '#10b981' : '#64748b';
+      const fillColor = isSelected ? '#a855f7' : isEffectivelyActive ? '#10b981' : '#64748b';
 
       const polyPath = isSelected && editMode === 'POLYGON' && draftPolygon.length > 0
         ? draftPolygon
@@ -474,25 +475,18 @@ export function DistrictCoverageMap({
 
   const handleSave = async () => {
     const centroid =
-      draftCenter ||
-      (draftPolygon.length > 0
+      draftPolygon.length > 0
         ? {
-            lat: Number((draftPolygon.reduce((s, p) => s + p.lat, 0) / draftPolygon.length).toFixed(6)),
-            lng: Number((draftPolygon.reduce((s, p) => s + p.lng, 0) / draftPolygon.length).toFixed(6)),
+            lat: draftPolygon.reduce((s, p) => s + p.lat, 0) / draftPolygon.length,
+            lng: draftPolygon.reduce((s, p) => s + p.lng, 0) / draftPolygon.length,
           }
-        : null);
+        : draftCenter;
 
     const boundariesPayload =
-      editMode === 'POLYGON' && draftPolygon.length >= 3
+      draftPolygon.length >= 3
         ? {
             polygon: draftPolygon,
             center: centroid,
-            radiusMeters: draftRadiusMeters || undefined,
-          }
-        : centroid
-        ? {
-            center: centroid,
-            radiusMeters: draftRadiusMeters || 2500,
           }
         : null;
 
@@ -549,10 +543,10 @@ export function DistrictCoverageMap({
           </Badge>
         </div>
         <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02] flex flex-wrap items-center gap-2 text-[10px] text-white/60">
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" /> Live
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-500" /> Blocked
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-rose-500" /> Off
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-cyan-500" /> Unconfigured
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" /> Enabled
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-slate-500" /> Disabled
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-rose-500" /> Unconfigured
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-purple-400" /> Selected
         </div>
       </div>
 
@@ -727,88 +721,42 @@ export function DistrictCoverageMap({
 
           <div>
             <label className="text-[10px] font-bold text-white/40 uppercase tracking-wider block mb-1">
-              Boundary Geometry Mode
+              Polygon Coverage Boundary ({draftPolygon.length} vertices)
             </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => setEditMode('POLYGON')}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
-                  editMode === 'POLYGON'
-                    ? 'bg-purple-500/20 text-purple-200 border border-purple-500/40'
-                    : 'bg-white/5 text-white/50 border border-white/10'
-                }`}
-              >
-                <PenTool className="h-3 w-3" /> Polygon ({draftPolygon.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditMode('CIRCLE')}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
-                  editMode === 'CIRCLE'
-                    ? 'bg-purple-500/20 text-purple-200 border border-purple-500/40'
-                    : 'bg-white/5 text-white/50 border border-white/10'
-                }`}
-              >
-                <Compass className="h-3 w-3" /> Radius Circle
-              </button>
-            </div>
           </div>
 
-          {editMode === 'POLYGON' ? (
-            <div className="space-y-2 text-[11px] text-white/60">
-              <p className="leading-relaxed">
-                Click points on the map to trace the polygon around <strong>{selectedArea?.name}</strong> (minimum 3 points). Drag any numbered vertex to refine boundaries.
-              </p>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setDraftPolygon((prev) => prev.slice(0, -1))}
-                  disabled={draftPolygon.length === 0}
-                  className="text-[10px] flex-1"
-                >
-                  <RotateCcw className="h-3 w-3 mr-1" /> Undo Vertex
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setDraftPolygon([])}
-                  disabled={draftPolygon.length === 0}
-                  className="text-[10px] text-rose-400 hover:bg-rose-500/10"
-                >
-                  <Trash2 className="h-3 w-3 mr-1" /> Clear
-                </Button>
-              </div>
+          <div className="space-y-2 text-[11px] text-white/60">
+            <p className="leading-relaxed">
+              Click points on the map to trace the polygon around <strong>{selectedArea?.name || 'new zone'}</strong> (minimum 3 points). Drag any numbered vertex to refine boundaries.
+            </p>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setDraftPolygon((prev) => prev.slice(0, -1))}
+                disabled={draftPolygon.length === 0}
+                className="text-[10px] flex-1"
+              >
+                <RotateCcw className="h-3 w-3 mr-1" /> Undo Vertex
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  if (draftPolygon.length === 0) return;
+                  if (window.confirm('Clear all vertices for this polygon draft?')) {
+                    setDraftPolygon([]);
+                  }
+                }}
+                disabled={draftPolygon.length === 0}
+                className="text-[10px] text-rose-400 hover:bg-rose-500/10"
+              >
+                <Trash2 className="h-3 w-3 mr-1" /> Clear
+              </Button>
             </div>
-          ) : (
-            <div className="space-y-2 text-[11px] text-white/60">
-              <p className="leading-relaxed">
-                Click the map to place the center for <strong>{selectedArea?.name}</strong>, then set delivery radius (meters).
-              </p>
-              <div>
-                <label className="text-[10px] font-bold text-white/50 block mb-1">
-                  Radius: {(draftRadiusMeters / 1000).toFixed(1)} km ({draftRadiusMeters}m)
-                </label>
-                <input
-                  type="range"
-                  min={500}
-                  max={15000}
-                  step={250}
-                  value={draftRadiusMeters}
-                  onChange={(e) => setDraftRadiusMeters(Number(e.target.value))}
-                  className="w-full accent-purple-500"
-                />
-              </div>
-              {draftCenter && (
-                <p className="text-[10px] font-mono text-white/50">
-                  Center: {draftCenter.lat}, {draftCenter.lng}
-                </p>
-              )}
-            </div>
-          )}
+          </div>
 
           <div>
             <label className="text-[10px] font-bold text-white/40 uppercase tracking-wider block mb-1">

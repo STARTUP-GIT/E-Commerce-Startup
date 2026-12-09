@@ -1781,62 +1781,10 @@ export class ServiceabilityService {
 
         if (!matchedArea) {
             if (hasValidCoords) {
-                // Coordinates did NOT match any polygon/circle in step 1!
-                // Check if any legacy boundary-less ServiceArea explicitly matches the primary area, sublocality, neighbourhood, or localityId (never by PIN alone when locality name differs!)
-                const boundarylessAreas = serviceAreas.filter((a: any) => !areaHasSpatialGeometry(a));
-                const areaTermsToCheck = candidateAreasList.length > 0 ? candidateAreasList : (rawServiceArea ? [rawServiceArea] : []);
-                if (boundarylessAreas.length > 0 && (params.serviceAreaId || areaTermsToCheck.length > 0 || matchedLocality)) {
-                    if (params.serviceAreaId || matchedLocality) {
-                        const { area: idArea } = selectLegacyTextMatchingArea(boundarylessAreas, {
-                            serviceAreaId: params.serviceAreaId,
-                            localityId: matchedLocality?.id,
-                            areaName: rawServiceArea || areaTermsToCheck[0],
-                            postalCode,
-                            matchedTownId: matchedTown?.id,
-                            cityTowns,
-                            localities,
-                            isDeliveryRole,
-                            allowPostalFallback: false,
-                        });
-                        if (idArea) matchedArea = idArea;
-                    }
-                    if (!matchedArea) {
-                        for (const candAreaName of areaTermsToCheck) {
-                            const { area: legacyArea } = selectLegacyTextMatchingArea(boundarylessAreas, {
-                                localityId: matchedLocality?.id,
-                                areaName: candAreaName,
-                                postalCode,
-                                matchedTownId: matchedTown?.id,
-                                cityTowns,
-                                localities,
-                                isDeliveryRole,
-                                allowPostalFallback: false,
-                            });
-                            if (legacyArea) {
-                                matchedArea = legacyArea;
-                                break;
-                            }
-                        }
-                    }
-                } else if (
-                    boundarylessAreas.length > 0 &&
-                    !rawServiceArea &&
-                    postalCode &&
-                    !serviceAreas.some(
-                        (a: any) => areaHasSpatialGeometry(a) && Array.isArray(a.postalCodes) && a.postalCodes.includes(postalCode)
-                    )
-                ) {
-                    // Pure legacy fallback when this PIN code has NO precise spatial polygon/circle and no conflicting locality name was supplied
-                    const { area: pinArea } = selectLegacyTextMatchingArea(boundarylessAreas, {
-                        postalCode,
-                        matchedTownId: matchedTown?.id,
-                        cityTowns,
-                        localities,
-                        isDeliveryRole,
-                        allowPostalFallback: true,
-                    });
-                    if (pinArea) matchedArea = pinArea;
-                }
+                // STRICT GEOSPATIAL RULE:
+                // When coordinates were provided and did NOT match any polygon/boundary,
+                // NEVER substitute a nearby area by locality name or PIN code.
+                matchedArea = null;
             } else {
                 // No coordinates supplied (manual / legacy ID / name / PIN lookup)
                 const { area: textArea } = selectLegacyTextMatchingArea(serviceAreas, {

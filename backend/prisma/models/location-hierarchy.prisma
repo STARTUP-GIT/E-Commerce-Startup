@@ -67,12 +67,13 @@ model ServiceArea {
   isActive         Boolean   @default(false)
   deliveryEligible Boolean   @default(false)
   source           String    @default("ADMIN") @db.VarChar(40)
-  version          Int       @default(1)
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
-  district         City      @relation(fields: [districtId], references: [id], onDelete: Cascade)
-  cityTown         CityTown? @relation(fields: [cityTownId], references: [id], onDelete: SetNull)
-  locality         Locality? @relation(fields: [localityId], references: [id], onDelete: SetNull)
+  version          Int                   @default(1)
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  district         City                  @relation(fields: [districtId], references: [id], onDelete: Cascade)
+  cityTown         CityTown?             @relation(fields: [cityTownId], references: [id], onDelete: SetNull)
+  locality         Locality?             @relation(fields: [localityId], references: [id], onDelete: SetNull)
+  geometries       ServiceAreaGeometry[]
 
   @@unique([districtId, name])
   @@index([districtId])
@@ -82,6 +83,83 @@ model ServiceArea {
   @@index([geometryType])
   @@index([minLat, maxLat, minLng, maxLng])
   @@map("service_areas")
+}
+
+model ServiceAreaGeometry {
+  id            String      @id @default(cuid())
+  serviceAreaId String
+  name          String?     @db.VarChar(150)
+  geometryType  String      @default("POLYGON") @db.VarChar(24) // POLYGON, MULTIPOLYGON
+  geoJson       Json
+  minLat        Float
+  maxLat        Float
+  minLng        Float
+  maxLng        Float
+  centerLat     Float?
+  centerLng     Float?
+  areaSqMeters  Float?
+  srid          Int         @default(4326)
+  priority      Int         @default(0)
+  isActive      Boolean     @default(true)
+  isDraft       Boolean     @default(false)
+  configVersion Int         @default(1)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  serviceArea   ServiceArea @relation(fields: [serviceAreaId], references: [id], onDelete: Cascade)
+
+  @@index([serviceAreaId])
+  @@index([isActive, isDraft])
+  @@index([minLat, maxLat, minLng, maxLng])
+  @@map("service_area_geometries")
+}
+
+model ServiceabilityConfiguration {
+  id                       String   @id @default(cuid())
+  key                      String   @unique @db.VarChar(80)
+  activeVersion            Int      @default(1)
+  excellentAccuracyMeters  Int      @default(20)
+  acceptableAccuracyMeters Int      @default(50)
+  maxGpsAgeMs              Int      @default(60000)
+  allowBoundaryPoints      Boolean  @default(true)
+  draftChangesCount        Int      @default(0)
+  updatedByAdminId         String?  @db.VarChar(64)
+  updatedByEmail           String?  @db.VarChar(320)
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  @@map("serviceability_configurations")
+}
+
+model ServiceabilityConfigurationVersion {
+  id                 String   @id @default(cuid())
+  version            Int      @unique
+  publishedByAdminId String?  @db.VarChar(64)
+  publishedByEmail   String?  @db.VarChar(320)
+  publishedByName    String?  @db.VarChar(150)
+  summary            String?  @db.VarChar(500)
+  changesSnapshot    Json?
+  publishedAt        DateTime @default(now())
+  createdAt          DateTime @default(now())
+
+  @@index([version])
+  @@index([publishedAt])
+  @@map("serviceability_configuration_versions")
+}
+
+model Pincode {
+  id            String   @id @default(cuid())
+  code          String   @unique @db.VarChar(12)
+  stateName     String?  @db.VarChar(100)
+  districtId    String?
+  cityTownId    String?
+  localityNames String[] @default([])
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([districtId])
+  @@index([stateName])
+  @@map("pincodes")
 }
 
 model LocationRequest {
@@ -131,16 +209,17 @@ model LocationRequest {
 }
 
 model LocationAuditLog {
-  id             String   @id @default(cuid())
-  adminId        String?
-  adminEmail     String?
-  adminName      String?
-  entityType     String // STATE, DISTRICT, CITY_TOWN, SERVICE_AREA
-  entityId       String
-  action         String // CREATE, UPDATE, DELETE, STATUS_TOGGLE
-  previousValues Json?
-  newValues      Json?
-  createdAt      DateTime @default(now())
+  id                   String   @id @default(cuid())
+  adminId              String?
+  adminEmail           String?
+  adminName            String?
+  entityType           String // STATE, DISTRICT, CITY_TOWN, LOCALITY, SERVICE_AREA, GEOMETRY, CONFIG
+  entityId             String
+  action               String // CREATE, UPDATE, DELETE, STATUS_TOGGLE, PUBLISH, DRAFT
+  previousValues       Json?
+  newValues            Json?
+  configurationVersion Int?
+  createdAt            DateTime @default(now())
 
   @@index([entityType, entityId])
   @@index([createdAt])
@@ -163,21 +242,27 @@ model LocationCatalogue {
 }
 
 model LocationDiagnosticLog {
-  id                     String   @id @default(cuid())
-  requestId              String   @db.VarChar(80)
-  appSource              String   @db.VarChar(50)
-  acquisitionMethod      String   @db.VarChar(50)
-  latitude               Decimal? @db.Decimal(10, 8)
-  longitude              Decimal? @db.Decimal(11, 8)
-  accuracyMeters         Float?
-  geocodeStatus          String?  @db.VarChar(50)
-  serviceabilityStatus   String   @db.VarChar(50)
-  matchedServiceAreaId   String?  @db.VarChar(64)
-  matchedServiceAreaName String?  @db.VarChar(150)
-  failureReason          String?  @db.VarChar(120)
-  backendVersion         String?  @db.VarChar(64)
-  configurationVersion   Int?
-  createdAt              DateTime @default(now())
+  id                      String   @id @default(cuid())
+  requestId               String   @db.VarChar(80)
+  appSource               String   @db.VarChar(50)
+  platform                String?  @db.VarChar(30)
+  acquisitionMethod       String   @db.VarChar(50)
+  originalLatitude        Decimal? @db.Decimal(10, 8)
+  originalLongitude       Decimal? @db.Decimal(11, 8)
+  latitude                Decimal? @db.Decimal(10, 8)
+  longitude               Decimal? @db.Decimal(11, 8)
+  accuracyMeters          Float?
+  freshnessMs             Int?
+  geocodeStatus           String?  @db.VarChar(50)
+  addressResolutionStatus String?  @db.VarChar(40)
+  serviceabilityStatus    String   @db.VarChar(50)
+  matchedServiceAreaId    String?  @db.VarChar(64)
+  matchedServiceAreaName  String?  @db.VarChar(150)
+  failureReason           String?  @db.VarChar(120)
+  errorCategory           String?  @db.VarChar(60)
+  backendVersion          String?  @db.VarChar(64)
+  configurationVersion    Int?
+  createdAt               DateTime @default(now())
 
   @@index([requestId])
   @@index([appSource, createdAt])

@@ -102,27 +102,12 @@ export function ShopSetupPage() {
     previousStateRef.current = selectedState;
   }, [selectedState, districts, watch, setValue]);
 
-  // Open Coming Soon dialog if selected state is inactive
-  useEffect(() => {
-    if (selectedState && selectedStateObj) {
-      if (!selectedStateObj.isEnabled) {
-        setComingSoon(true, selectedStateObj.name, undefined, () => {
-          setValue('state', '');
-        });
-      }
-    }
-  }, [selectedState, selectedStateObj, setComingSoon, setValue]);
-
-  // Open Coming Soon dialog if selected district is inactive
-  useEffect(() => {
-    if (selectedDistrict && selectedDistrictObj) {
-      if (!selectedDistrictObj.isEnabled) {
-        setComingSoon(true, selectedState, selectedDistrictObj.name, () => {
-          setValue('city', '');
-        });
-      }
-    }
-  }, [selectedDistrict, selectedDistrictObj, selectedState, setComingSoon, setValue]);
+  // Sellers are permitted to register shops even if their region is not yet serviceable;
+  // do not clear selected state/district or block registration.
+  const regionNotYetServiceable = Boolean(
+    (selectedStateObj && !selectedStateObj.isEnabled) ||
+    (selectedDistrictObj && !selectedDistrictObj.isEnabled)
+  );
 
   // Auto-generate slug when shop name changes
   useEffect(() => {
@@ -284,6 +269,15 @@ export function ShopSetupPage() {
               </div>
 
               <div className="border-t border-white/5 pt-3 mt-1">
+                {regionNotYetServiceable && (
+                  <div className="mb-3 p-3 rounded-xl border border-amber-500/25 bg-amber-500/10 text-xs text-amber-200">
+                    <strong>Note:</strong> AtlasBasket delivery is not yet enabled in{' '}
+                    {selectedDistrictObj && !selectedDistrictObj.isEnabled
+                      ? `${selectedDistrictObj.name}, ${selectedState}`
+                      : selectedState}
+                    . You can still register your shop and save your exact pickup coordinates; serviceability status will update automatically once your area launches.
+                  </div>
+                )}
                 <ShopPickupAddressForm
                   onAddressChange={(addr) => {
                     setPickupAddress(addr);

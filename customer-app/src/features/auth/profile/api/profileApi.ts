@@ -16,16 +16,23 @@ export interface Address {
   isDefault: boolean;
   latitude?: number | null;
   longitude?: number | null;
+  originalLatitude?: number | null;
+  originalLongitude?: number | null;
   formattedAddress?: string;
   placeId?: string;
   doorNo?: string;
   buildingName?: string;
+  apartment?: string;
+  establishment?: string;
   street?: string;
   cross?: string;
   area?: string;
+  neighborhood?: string;
+  locality?: string;
   sublocality?: string;
   landmark?: string;
   locationSource?: string;
+  addressResolutionStatus?: string;
   accuracyMeters?: number | null;
   lastLocationUpdatedAt?: string;
   createdAt?: string;
@@ -69,16 +76,23 @@ export interface UpdateProfilePayload {
   isDefault?: boolean;
   latitude?: number | null;
   longitude?: number | null;
+  originalLatitude?: number | null;
+  originalLongitude?: number | null;
   formattedAddress?: string;
   placeId?: string;
   doorNo?: string;
   buildingName?: string;
+  apartment?: string;
+  establishment?: string;
   street?: string;
   cross?: string;
   area?: string;
+  neighborhood?: string;
+  locality?: string;
   sublocality?: string;
   landmark?: string;
   locationSource?: string;
+  addressResolutionStatus?: string;
   accuracyMeters?: number | null;
   lastLocationUpdatedAt?: string;
 }
@@ -98,16 +112,23 @@ export interface CreateAddressPayload {
   isDefault?: boolean;
   latitude?: number | null;
   longitude?: number | null;
+  originalLatitude?: number | null;
+  originalLongitude?: number | null;
   formattedAddress?: string;
   placeId?: string;
   doorNo?: string;
   buildingName?: string;
+  apartment?: string;
+  establishment?: string;
   street?: string;
   cross?: string;
   area?: string;
+  neighborhood?: string;
+  locality?: string;
   sublocality?: string;
   landmark?: string;
   locationSource?: string;
+  addressResolutionStatus?: string;
   accuracyMeters?: number | null;
   lastLocationUpdatedAt?: string;
 }
@@ -160,20 +181,29 @@ export const profileApi = {
     return response.data;
   },
   getLocationsStates: async (): Promise<{ states: { id: string; name: string }[]; allStates?: { id: string; name: string; isEnabled: boolean }[]; districtRequired: boolean }> => {
-    const response = await axiosInstance.get<Array<{ id: string; name: string }>>('/customer/api/location/states');
-    const statesArray = response.data;
+    const response = await axiosInstance.get<Array<{ id: string; name: string; isActive?: boolean; isEnabled?: boolean }>>('/customer/api/location/states');
+    const statesArray = response.data || [];
     return {
       states: statesArray,
-      allStates: statesArray.map(s => ({ id: s.id, name: s.name, isEnabled: true })),
+      allStates: statesArray.map(s => ({
+        id: s.id,
+        name: s.name,
+        isEnabled: typeof s.isEnabled === 'boolean' ? s.isEnabled : typeof s.isActive === 'boolean' ? s.isActive : true,
+      })),
       districtRequired: true,
     };
   },
   getLocationsDistricts: async (state: string): Promise<{ districts: string[]; allDistricts?: { id: string; name: string; isEnabled: boolean; stateId: string }[] }> => {
-    const response = await axiosInstance.get<Array<{ id: string; name: string; stateId: string }>>('/customer/api/location/districts', { params: { state } });
-    const districtsArray = response.data;
+    const response = await axiosInstance.get<Array<{ id: string; name: string; stateId: string; isActive?: boolean; isEnabled?: boolean }>>('/customer/api/location/districts', { params: { state } });
+    const districtsArray = response.data || [];
     return {
       districts: districtsArray.map(d => d.name),
-      allDistricts: districtsArray.map(d => ({ id: d.id, name: d.name, isEnabled: true, stateId: d.stateId })),
+      allDistricts: districtsArray.map(d => ({
+        id: d.id,
+        name: d.name,
+        isEnabled: typeof d.isEnabled === 'boolean' ? d.isEnabled : typeof d.isActive === 'boolean' ? d.isActive : true,
+        stateId: d.stateId,
+      })),
     };
   },
 };

@@ -562,13 +562,16 @@ async function runTests() {
     assert.strictEqual(res.serviceArea, "Bhogadi");
   });
 
-  await test("13. Google Geocoding failure with ONLY raw outside-polygon coords -> LOCATION_VERIFICATION_REQUIRED (NOT Coming Soon)", async () => {
+  await test("13. Google Geocoding failure with ONLY raw outside-polygon coords -> UNCONFIGURED with FAILED address resolution (never Coming Soon or fallback)", async () => {
     ServiceabilityService.resolveCoordinates = async () => ({ geocodeStatus: "ERROR", state: "", district: "", city: "", country: "", latitude: 19.0, longitude: 72.8 });
     const req = { method: "GET", query: { lat: "19.076", lng: "72.877" } };
     const res = makeMockRes();
     await checkCanonicalServiceability(req, res);
     assert.strictEqual(res.out.body.serviceable, false);
-    assert.strictEqual(res.out.body.status, "LOCATION_VERIFICATION_REQUIRED");
+    assert.strictEqual(res.out.body.status, "UNCONFIGURED");
+    assert.strictEqual(res.out.body.addressResolutionStatus, "FAILED");
+    assert.strictEqual(res.out.body.location.selectedLatitude, 19.076);
+    assert.strictEqual(res.out.body.location.selectedLongitude, 72.877);
   });
 
   await test("14. Empty inputs -> LOCATION_REQUIRED on /api/serviceability/check and SSOT", async () => {

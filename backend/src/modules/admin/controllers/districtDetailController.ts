@@ -9,6 +9,10 @@ import { doAreasGeographicallyOverlap, normalizeGeometryFromInput } from "../../
 import { LocationRequestService, normalizeTextKey } from "../../../services/location/locationRequest.service.js";
 import { LocationDiagnosticsService } from "../../../services/location/locationDiagnostics.service.js";
 import { getBackendVersion } from "../../../config/healthCheck.js";
+import { RegionalServiceabilityEngine } from "../../../location-platform/serviceability/RegionalServiceabilityEngine.js";
+import { LocationDiagnosticsEngine } from "../../../location-platform/diagnostics/LocationDiagnosticsEngine.js";
+import { ConfigurationVersionService } from "../../../location-platform/config/ConfigurationVersionService.js";
+import { normalizePolygonInput, isPostGisAvailable } from "../../../location-platform/spatial/SpatialGeometryEngine.js";
 
 // Sanitize geographic coverage boundary JSON stored in ServiceArea.boundaries
 function normalizeCoverageBoundaries(raw: any) {
@@ -18,11 +22,12 @@ function normalizeCoverageBoundaries(raw: any) {
 // Helper to record an audit log
 const logAudit = async (
     req: Request,
-    entityType: "STATE" | "DISTRICT" | "CITY_TOWN" | "LOCALITY" | "SERVICE_AREA",
+    entityType: "STATE" | "DISTRICT" | "CITY_TOWN" | "LOCALITY" | "SERVICE_AREA" | "GEOMETRY" | "CONFIG",
     entityId: string,
     action: string,
     previousValues?: any,
-    newValues?: any
+    newValues?: any,
+    configurationVersion?: number
 ) => {
     try {
         const adminId = (req as any).adminId;
@@ -57,6 +62,7 @@ const logAudit = async (
                 action,
                 previousValues: previousValues ? JSON.parse(JSON.stringify(previousValues)) : null,
                 newValues: payloadNewValues ? JSON.parse(JSON.stringify(payloadNewValues)) : null,
+                ...(configurationVersion !== undefined ? { configurationVersion } : {}),
             }
         });
     } catch (err) {
@@ -1180,6 +1186,56 @@ export const updateServiceArea = async (req: Request, res: Response) => {
             data
         });
 
+        // Keep ServiceAreaGeometry synchronized when polygon boundaries are edited via updateServiceArea
+        if (boundaries !== undefined && (data.geometryType === "POLYGON" || data.geometryType === "MULTIPOLYGON") && data.polygonGeoJson && data.polygonGeoJson !== Prisma.JsonNull) {
+            try {
+                const polyNorm = normalizePolygonInput(data.polygonGeoJson);
+                const sagModel = (prisma as any).serviceAreaGeometry;
+                if (sagModel) {
+                    const existingGeom = await sagModel.findFirst({ where: { serviceAreaId: areaId, isDraft: false }, orderBy: { createdAt: "asc" } });
+                    if (existingGeom) {
+                        await sagModel.update({
+                            where: { id: existingGeom.id },
+                            data: {
+                                geometryType: polyNorm.geometryType,
+                                geoJson: polyNorm.geoJson as any,
+                                minLat: polyNorm.minLat,
+                                maxLat: polyNorm.maxLat,
+                                minLng: polyNorm.minLng,
+                                maxLng: polyNorm.maxLng,
+                                centerLat: polyNorm.centerLat,
+                                centerLng: polyNorm.centerLng,
+                                areaSqMeters: polyNorm.areaSqMeters,
+                                priority: updated.priority,
+                                isActive: updated.isActive,
+                            },
+                        });
+                    } else {
+                        await sagModel.create({
+                            data: {
+                                serviceAreaId: areaId,
+                                name: updated.name,
+                                geometryType: polyNorm.geometryType,
+                                geoJson: polyNorm.geoJson as any,
+                                minLat: polyNorm.minLat,
+                                maxLat: polyNorm.maxLat,
+                                minLng: polyNorm.minLng,
+                                maxLng: polyNorm.maxLng,
+                                centerLat: polyNorm.centerLat,
+                                centerLng: polyNorm.centerLng,
+                                areaSqMeters: polyNorm.areaSqMeters,
+                                priority: updated.priority,
+                                isActive: updated.isActive,
+                                isDraft: false,
+                            },
+                        });
+                    }
+                }
+            } catch {
+                // Ignore if ServiceAreaGeometry table or mock is absent
+            }
+        }
+
         await logAudit(req, "SERVICE_AREA", areaId, boundaries !== undefined ? "UPDATE_COVERAGE_AREA" : "UPDATE_SERVICE_AREA", existing, updated);
         invalidatePublicCache();
         const configurationVersion = await LocationConfigService.bumpVersion({
@@ -1783,26 +1839,58 @@ export const diagnoseCoverage = async (req: Request, res: Response) => {
             ? Math.round(Number(src.accuracyMeters))
             : undefined;
 
-        const result = await ServiceabilityService.checkServiceability({
+        const result = await RegionalServiceabilityEngine.check({
             state: src.state ? String(src.state).trim() : undefined,
             district: src.district ? String(src.district).trim() : undefined,
             city: src.city ? String(src.city).trim() : undefined,
             town: src.town ? String(src.town).trim() : undefined,
             locality: (src.locality || src.serviceArea || src.area) ? String(src.locality || src.serviceArea || src.area).trim() : undefined,
-            postalCode: (src.postalCode || src.pincode) ? String(src.postalCode || src.pincode).trim() : undefined,
+            pincode: (src.postalCode || src.pincode) ? String(src.postalCode || src.pincode).trim() : undefined,
             address: src.address ? String(src.address).trim() : undefined,
             placeId: src.placeId ? String(src.placeId).trim() : undefined,
             latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
             longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
             accuracyMeters: effectiveAccuracy,
-            locationSource: src.locationSource ? String(src.locationSource).trim() : "MAP_PIN_SELECTED",
+            source: src.locationSource ? String(src.locationSource).trim() : "MAP_PIN",
             userRole: (src.userRole || src.role || "CUSTOMER").toString().toUpperCase() as any,
-            source: "ADMIN_DIAGNOSTICS",
+            appSource: "ADMIN_DIAGNOSTICS",
+            platform: "WEB",
             recordUnknown: false,
+            bypassCache: true,
         });
 
+        const h = result.hierarchy;
         res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json(result);
+        return res.status(200).json({
+            ...result,
+            isServiceable: result.serviceable,
+            availabilityStatus: result.status,
+            configurationVersion: result.configVersion,
+            matchedServiceArea: result.matchedArea,
+            overlappingServiceAreas: result.overlappingAreas,
+            coordinates:
+                result.location.selectedLatitude !== null && result.location.selectedLongitude !== null
+                    ? { lat: result.location.selectedLatitude, lng: result.location.selectedLongitude }
+                    : null,
+            gpsAccuracyMeters: result.location.accuracyMeters,
+            locationSource: result.location.source,
+            latitude: result.location.selectedLatitude,
+            longitude: result.location.selectedLongitude,
+            state: result.address?.state || h.state.name,
+            district: h.district.name || result.address?.district,
+            city: result.address?.city || h.town.name,
+            town: h.town.name,
+            locality: h.locality.name || result.address?.locality,
+            pincode: result.address?.pincode,
+            resolvedAddress: result.address,
+            hierarchyStatus: {
+                stateActive: h.state.isActive ?? null,
+                districtActive: h.district.isActive ?? null,
+                townActive: h.town.isActive ?? null,
+                localityActive: h.locality.isActive ?? null,
+                serviceAreaActive: h.serviceArea.isActive ?? null,
+            },
+        });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -1813,7 +1901,7 @@ export const getLocationDiagnosticLogs = async (req: Request, res: Response) => 
         const limit = req.query.limit ? Math.min(200, Math.max(1, Number(req.query.limit))) : 50;
         const appSource = typeof req.query.appSource === "string" ? req.query.appSource.trim() : undefined;
         const status = typeof req.query.status === "string" ? req.query.status.trim() : undefined;
-        const items = await LocationDiagnosticsService.getRecent({ limit, appSource, status });
+        const items = await LocationDiagnosticsEngine.getRecent({ limit, appSource, status });
         res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json({
             backendVersion: getBackendVersion(),
@@ -1822,5 +1910,429 @@ export const getLocationDiagnosticLogs = async (req: Request, res: Response) => 
         });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+// ─── Full Region Hierarchy Dashboard & Multi-Polygon Geometry Management ─────
+
+export const getHierarchyTree = async (req: Request, res: Response) => {
+    try {
+        const [states, districts, geometries] = await Promise.all([
+            prisma.state.findMany({ orderBy: { name: "asc" } }),
+            prisma.city.findMany({
+                include: {
+                    cityTowns: { orderBy: [{ displayOrder: "asc" }, { name: "asc" }] },
+                    localities: { orderBy: { name: "asc" } },
+                    serviceAreas: { orderBy: { name: "asc" } },
+                },
+                orderBy: [{ displayOrder: "asc" }, { name: "asc" }],
+            }),
+            (prisma as any).serviceAreaGeometry?.findMany
+                ? (prisma as any).serviceAreaGeometry.findMany({ orderBy: [{ priority: "desc" }, { createdAt: "asc" }] }).catch(() => [])
+                : Promise.resolve([]),
+        ]);
+
+        const geomByArea = new Map<string, any[]>();
+        for (const g of geometries || []) {
+            const arr = geomByArea.get(g.serviceAreaId) || [];
+            arr.push(g);
+            geomByArea.set(g.serviceAreaId, arr);
+        }
+
+        const districtsByState = new Map<string, any[]>();
+        for (const d of districts) {
+            const key = d.state.toLowerCase();
+            const arr = districtsByState.get(key) || [];
+            arr.push(d);
+            districtsByState.set(key, arr);
+        }
+
+        const hierarchy = states.map((s) => {
+            const stateDistricts = districtsByState.get(s.name.toLowerCase()) || [];
+            const formattedDistricts = stateDistricts.map((d) => {
+                const areas = d.serviceAreas || [];
+                const enabledAreas = areas.filter((a: any) => a.isActive).length;
+                const disabledAreas = areas.length - enabledAreas;
+                return {
+                    id: d.id,
+                    name: d.name,
+                    displayName: d.displayName || d.name,
+                    state: d.state,
+                    isActive: d.isActive,
+                    maintenanceMode: d.maintenanceMode,
+                    launchStatus: d.launchStatus,
+                    isCustomerEnabled: d.isCustomerEnabled,
+                    isSellerEnabled: d.isSellerEnabled,
+                    isDeliveryEnabled: d.isDeliveryEnabled,
+                    updatedAt: d.updatedAt,
+                    childCount: (d.cityTowns || []).length,
+                    enabledServiceAreas: enabledAreas,
+                    disabledServiceAreas: disabledAreas,
+                    towns: (d.cityTowns || []).map((t: any) => {
+                        const townAreas = areas.filter((a: any) => a.cityTownId === t.id);
+                        const townLocalities = (d.localities || []).filter((l: any) => l.cityTownId === t.id);
+                        return {
+                            id: t.id,
+                            name: t.name,
+                            displayName: t.displayName || t.name,
+                            isActive: t.isActive,
+                            launchStatus: t.launchStatus,
+                            updatedAt: t.updatedAt,
+                            childCount: townLocalities.length,
+                            enabledServiceAreas: townAreas.filter((a: any) => a.isActive).length,
+                            disabledServiceAreas: townAreas.filter((a: any) => !a.isActive).length,
+                            localities: townLocalities.map((l: any) => {
+                                const locAreas = townAreas.filter((a: any) => a.localityId === l.id);
+                                return {
+                                    id: l.id,
+                                    name: l.name,
+                                    displayName: l.displayName || l.name,
+                                    isActive: l.isActive,
+                                    postalCodes: l.postalCodes || [],
+                                    updatedAt: l.updatedAt,
+                                    childCount: locAreas.length,
+                                    enabledServiceAreas: locAreas.filter((a: any) => a.isActive).length,
+                                    disabledServiceAreas: locAreas.filter((a: any) => !a.isActive).length,
+                                    serviceAreas: locAreas.map((a: any) => ({
+                                        ...a,
+                                        geometries: geomByArea.get(a.id) || [],
+                                    })),
+                                };
+                            }),
+                            unlinkedServiceAreas: townAreas
+                                .filter((a: any) => !a.localityId)
+                                .map((a: any) => ({
+                                    ...a,
+                                    geometries: geomByArea.get(a.id) || [],
+                                })),
+                        };
+                    }),
+                    unassignedServiceAreas: areas
+                        .filter((a: any) => !a.cityTownId)
+                        .map((a: any) => ({
+                            ...a,
+                            geometries: geomByArea.get(a.id) || [],
+                        })),
+                };
+            });
+
+            return {
+                id: s.id,
+                name: s.name,
+                isActive: s.isActive,
+                updatedAt: s.updatedAt,
+                childCount: formattedDistricts.length,
+                enabledServiceAreas: formattedDistricts.reduce((sum, d) => sum + d.enabledServiceAreas, 0),
+                disabledServiceAreas: formattedDistricts.reduce((sum, d) => sum + d.disabledServiceAreas, 0),
+                districts: formattedDistricts,
+            };
+        });
+
+        const [configVersion, policy, draftCount] = await Promise.all([
+            ConfigurationVersionService.getVersion(),
+            ConfigurationVersionService.getPolicy(),
+            (prisma as any).serviceAreaGeometry?.count
+                ? (prisma as any).serviceAreaGeometry.count({ where: { isDraft: true } }).catch(() => 0)
+                : Promise.resolve(0),
+        ]);
+
+        return res.status(200).json({
+            configVersion,
+            policy,
+            draftChangesCount: draftCount,
+            hierarchy,
+        });
+    } catch (error: any) {
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+export const listAreaGeometries = async (req: Request, res: Response) => {
+    try {
+        const { id, areaId } = req.params as { id: string; areaId: string };
+        const area = await prisma.serviceArea.findUnique({ where: { id: areaId } });
+        if (!area || area.districtId !== id) {
+            return res.status(404).json({ message: "Service area not found in this district" });
+        }
+        const geometries = await (prisma as any).serviceAreaGeometry.findMany({
+            where: { serviceAreaId: areaId },
+            orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
+        });
+        return res.status(200).json({ geometries });
+    } catch (error: any) {
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+export const createAreaGeometry = async (req: Request, res: Response) => {
+    try {
+        const { id, areaId } = req.params as { id: string; areaId: string };
+        const { name, geoJson, polygon, priority, isActive, isDraft } = req.body ?? {};
+        const area = await prisma.serviceArea.findUnique({ where: { id: areaId } });
+        if (!area || area.districtId !== id) {
+            return res.status(404).json({ message: "Service area not found in this district" });
+        }
+
+        const norm = normalizePolygonInput(geoJson || polygon);
+        const configVersion = await ConfigurationVersionService.getVersion();
+        const created = await (prisma as any).serviceAreaGeometry.create({
+            data: {
+                serviceAreaId: areaId,
+                name: name?.trim() || area.name,
+                geometryType: norm.geometryType,
+                geoJson: norm.geoJson as any,
+                minLat: norm.minLat,
+                maxLat: norm.maxLat,
+                minLng: norm.minLng,
+                maxLng: norm.maxLng,
+                centerLat: norm.centerLat,
+                centerLng: norm.centerLng,
+                areaSqMeters: norm.areaSqMeters,
+                priority: priority !== undefined ? Number(priority) || 0 : area.priority,
+                isActive: isActive !== undefined ? Boolean(isActive) : true,
+                isDraft: Boolean(isDraft),
+                configVersion,
+            },
+        });
+
+        // Optionally populate PostGIS column when available
+        if (await isPostGisAvailable()) {
+            const multiPoly = norm.geoJson.type === "MultiPolygon"
+                ? norm.geoJson
+                : { type: "MultiPolygon", coordinates: [norm.geoJson.coordinates] };
+            await prisma.$executeRawUnsafe(
+                `UPDATE service_area_geometries SET geom = ST_SetSRID(ST_GeomFromGeoJSON($1), 4326) WHERE id = $2`,
+                JSON.stringify(multiPoly),
+                created.id
+            ).catch(() => {});
+        }
+
+        // Sync primary polygon onto ServiceArea when published directly
+        if (!Boolean(isDraft)) {
+            await prisma.serviceArea.update({
+                where: { id: areaId },
+                data: {
+                    geometryType: norm.geometryType,
+                    polygonGeoJson: norm.geoJson as any,
+                    boundaries: { geoJson: norm.geoJson, center: { lat: norm.centerLat, lng: norm.centerLng } } as any,
+                    minLat: norm.minLat,
+                    maxLat: norm.maxLat,
+                    minLng: norm.minLng,
+                    maxLng: norm.maxLng,
+                    centerLat: norm.centerLat,
+                    centerLng: norm.centerLng,
+                },
+            });
+            await ConfigurationVersionService.bumpVersion({
+                entityType: "GEOMETRY",
+                entityId: created.id,
+                districtId: id,
+                reason: `Added polygon geometry to ${area.name}`,
+            });
+        }
+
+        await logAudit(req, "GEOMETRY", created.id, Boolean(isDraft) ? "DRAFT" : "CREATE", null, created);
+        return res.status(201).json({ message: "Polygon geometry saved", geometry: created });
+    } catch (error: any) {
+        return res.status(400).json({ message: error?.message || "Invalid polygon geometry" });
+    }
+};
+
+export const updateAreaGeometry = async (req: Request, res: Response) => {
+    try {
+        const { id, areaId, geomId } = req.params as { id: string; areaId: string; geomId: string };
+        const existing = await (prisma as any).serviceAreaGeometry.findUnique({ where: { id: geomId } });
+        if (!existing || existing.serviceAreaId !== areaId) {
+            return res.status(404).json({ message: "Polygon geometry not found" });
+        }
+
+        const { name, geoJson, polygon, priority, isActive, isDraft } = req.body ?? {};
+        const data: any = {};
+        if (name !== undefined) data.name = name?.trim() || null;
+        if (priority !== undefined) data.priority = Number(priority) || 0;
+        if (isActive !== undefined) data.isActive = Boolean(isActive);
+        if (isDraft !== undefined) data.isDraft = Boolean(isDraft);
+
+        let norm: ReturnType<typeof normalizePolygonInput> | null = null;
+        if (geoJson || polygon) {
+            norm = normalizePolygonInput(geoJson || polygon);
+            data.geometryType = norm.geometryType;
+            data.geoJson = norm.geoJson;
+            data.minLat = norm.minLat;
+            data.maxLat = norm.maxLat;
+            data.minLng = norm.minLng;
+            data.maxLng = norm.maxLng;
+            data.centerLat = norm.centerLat;
+            data.centerLng = norm.centerLng;
+            data.areaSqMeters = norm.areaSqMeters;
+        }
+
+        const updated = await (prisma as any).serviceAreaGeometry.update({
+            where: { id: geomId },
+            data,
+        });
+
+        if (norm && (await isPostGisAvailable())) {
+            const multiPoly = norm.geoJson.type === "MultiPolygon"
+                ? norm.geoJson
+                : { type: "MultiPolygon", coordinates: [norm.geoJson.coordinates] };
+            await prisma.$executeRawUnsafe(
+                `UPDATE service_area_geometries SET geom = ST_SetSRID(ST_GeomFromGeoJSON($1), 4326) WHERE id = $2`,
+                JSON.stringify(multiPoly),
+                updated.id
+            ).catch(() => {});
+        }
+
+        if (!updated.isDraft) {
+            await ConfigurationVersionService.bumpVersion({
+                entityType: "GEOMETRY",
+                entityId: updated.id,
+                districtId: id,
+                reason: `Updated polygon geometry ${updated.name || updated.id}`,
+            });
+        }
+
+        await logAudit(req, "GEOMETRY", geomId, "UPDATE", existing, updated);
+        return res.status(200).json({ message: "Polygon geometry updated", geometry: updated });
+    } catch (error: any) {
+        return res.status(400).json({ message: error?.message || "Failed to update polygon geometry" });
+    }
+};
+
+export const deleteAreaGeometry = async (req: Request, res: Response) => {
+    try {
+        const { id, areaId, geomId } = req.params as { id: string; areaId: string; geomId: string };
+        const existing = await (prisma as any).serviceAreaGeometry.findUnique({ where: { id: geomId } });
+        if (!existing || existing.serviceAreaId !== areaId) {
+            return res.status(404).json({ message: "Polygon geometry not found" });
+        }
+
+        await (prisma as any).serviceAreaGeometry.delete({ where: { id: geomId } });
+        await logAudit(req, "GEOMETRY", geomId, "DELETE", existing, null);
+        const configVersion = await ConfigurationVersionService.bumpVersion({
+            entityType: "GEOMETRY",
+            entityId: geomId,
+            districtId: id,
+            reason: `Deleted polygon geometry ${existing.name || geomId}`,
+        });
+        return res.status(200).json({ message: "Polygon geometry deleted", configVersion });
+    } catch (error: any) {
+        return res.status(500).json({ message: error?.message || "Failed to delete polygon geometry" });
+    }
+};
+
+export const publishConfiguration = async (req: Request, res: Response) => {
+    try {
+        const summary = typeof req.body?.summary === "string" && req.body.summary.trim()
+            ? req.body.summary.trim()
+            : "Published regional polygon & serviceability changes";
+        const adminId = (req as any).adminId;
+        const admin = adminId
+            ? await prisma.admin.findUnique({ where: { id: adminId }, select: { email: true, firstName: true, lastName: true } })
+            : null;
+
+        const drafts = await (prisma as any).serviceAreaGeometry.findMany({
+            where: { isDraft: true },
+        });
+
+        await (prisma as any).serviceAreaGeometry.updateMany({
+            where: { isDraft: true },
+            data: { isDraft: false },
+        });
+
+        // Sync published geometries onto parent ServiceArea summary columns
+        for (const g of drafts) {
+            await prisma.serviceArea.update({
+                where: { id: g.serviceAreaId },
+                data: {
+                    geometryType: g.geometryType,
+                    polygonGeoJson: g.geoJson as any,
+                    minLat: g.minLat,
+                    maxLat: g.maxLat,
+                    minLng: g.minLng,
+                    maxLng: g.maxLng,
+                    centerLat: g.centerLat,
+                    centerLng: g.centerLng,
+                },
+            }).catch(() => {});
+        }
+
+        const version = await ConfigurationVersionService.bumpVersion({
+            entityType: "CONFIG",
+            reason: summary,
+            actorId: adminId,
+            actorEmail: admin?.email,
+            actorName: admin ? `${admin.firstName} ${admin.lastName || ""}`.trim() : undefined,
+            changesSnapshot: {
+                publishedDraftGeometriesCount: drafts.length,
+                geometryIds: drafts.map((d: any) => d.id),
+            },
+        });
+
+        await logAudit(req, "CONFIG", `version_${version}`, "PUBLISH", null, { summary, publishedDraftCount: drafts.length }, version);
+
+        return res.status(200).json({
+            success: true,
+            message: `Published configuration v${version} (${drafts.length} draft polygon(s) activated).`,
+            configVersion: version,
+            publishedDraftCount: drafts.length,
+        });
+    } catch (error: any) {
+        return res.status(500).json({ message: error?.message || "Failed to publish configuration" });
+    }
+};
+
+export const getConfigVersions = async (_req: Request, res: Response) => {
+    try {
+        const [policy, versions, activeVersion] = await Promise.all([
+            ConfigurationVersionService.getPolicy(),
+            (prisma as any).serviceabilityConfigurationVersion?.findMany
+                ? (prisma as any).serviceabilityConfigurationVersion.findMany({
+                      orderBy: { version: "desc" },
+                      take: 30,
+                  })
+                : Promise.resolve([]),
+            ConfigurationVersionService.getVersion(),
+        ]);
+        return res.status(200).json({ activeVersion, policy, versions });
+    } catch (error: any) {
+        return res.status(500).json({ message: error?.message || "Failed to fetch configuration history" });
+    }
+};
+
+export const updateAccuracyPolicy = async (req: Request, res: Response) => {
+    try {
+        const { excellentAccuracyMeters, acceptableAccuracyMeters, maxGpsAgeMs, allowBoundaryPoints } = req.body ?? {};
+        const excellent = Math.max(5, Math.min(100, Number(excellentAccuracyMeters) || 20));
+        const acceptable = Math.max(excellent, Math.min(500, Number(acceptableAccuracyMeters) || 50));
+        const maxAge = Math.max(5000, Math.min(300_000, Number(maxGpsAgeMs) || 60_000));
+        const allowBoundary = allowBoundaryPoints !== false;
+
+        const updated = await (prisma as any).serviceabilityConfiguration.upsert({
+            where: { key: "GLOBAL_POLICY" },
+            update: {
+                excellentAccuracyMeters: excellent,
+                acceptableAccuracyMeters: acceptable,
+                maxGpsAgeMs: maxAge,
+                allowBoundaryPoints: allowBoundary,
+            },
+            create: {
+                key: "GLOBAL_POLICY",
+                activeVersion: await ConfigurationVersionService.getVersion(),
+                excellentAccuracyMeters: excellent,
+                acceptableAccuracyMeters: acceptable,
+                maxGpsAgeMs: maxAge,
+                allowBoundaryPoints: allowBoundary,
+            },
+        });
+
+        const version = await ConfigurationVersionService.bumpVersion({
+            entityType: "CONFIG",
+            reason: `Updated GPS accuracy policy (${excellent}m / ${acceptable}m)`,
+        });
+        await logAudit(req, "CONFIG", "GLOBAL_POLICY", "UPDATE", null, updated, version);
+        return res.status(200).json({ message: "Accuracy policy updated", policy: updated, configVersion: version });
+    } catch (error: any) {
+        return res.status(500).json({ message: error?.message || "Failed to update accuracy policy" });
     }
 };

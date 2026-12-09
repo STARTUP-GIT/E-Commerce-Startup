@@ -204,8 +204,8 @@ export function ShopInteractiveMap({
         marker.addListener('dragend', () => {
           const pos = marker.getPosition();
           if (!pos) return;
-          const newLat = Number(pos.lat().toFixed(6));
-          const newLng = Number(pos.lng().toFixed(6));
+          const newLat = pos.lat();
+          const newLng = pos.lng();
           isInternalMoveRef.current = true;
           onLocationSelectRef.current(newLat, newLng, 'MAP_PIN_SELECTED');
         });
@@ -214,8 +214,8 @@ export function ShopInteractiveMap({
       // Tap on map: moves or drops shop entrance pin immediately
       map.addListener('click', (e: any) => {
         if (disabled || !e.latLng) return;
-        const newLat = Number(e.latLng.lat().toFixed(6));
-        const newLng = Number(e.latLng.lng().toFixed(6));
+        const newLat = e.latLng.lat();
+        const newLng = e.latLng.lng();
         if (!markerRef.current) {
           const newMarker = new google.maps.Marker({
             position: { lat: newLat, lng: newLng },
@@ -228,8 +228,8 @@ export function ShopInteractiveMap({
           newMarker.addListener('dragend', () => {
             const pos = newMarker.getPosition();
             if (!pos) return;
-            const dragLat = Number(pos.lat().toFixed(6));
-            const dragLng = Number(pos.lng().toFixed(6));
+            const dragLat = pos.lat();
+            const dragLng = pos.lng();
             isInternalMoveRef.current = true;
             onLocationSelectRef.current(dragLat, dragLng, 'MAP_PIN_SELECTED');
           });
@@ -287,8 +287,8 @@ export function ShopInteractiveMap({
         newMarker.addListener('dragend', () => {
           const mPos = newMarker.getPosition();
           if (!mPos) return;
-          const dragLat = Number(mPos.lat().toFixed(6));
-          const dragLng = Number(mPos.lng().toFixed(6));
+          const dragLat = mPos.lat();
+          const dragLng = mPos.lng();
           isInternalMoveRef.current = true;
           onLocationSelectRef.current(dragLat, dragLng, 'MAP_PIN_SELECTED');
         });

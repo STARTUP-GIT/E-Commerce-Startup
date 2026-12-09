@@ -705,8 +705,8 @@ export function ShopPickupAddressForm({
           }
         }
         if (place && typeof place.latitude === 'number' && typeof place.longitude === 'number') {
-          const lat = Number(place.latitude.toFixed(6));
-          const lng = Number(place.longitude.toFixed(6));
+          const lat = place.latitude;
+          const lng = place.longitude;
           setLatitude(lat);
           setLongitude(lng);
           setPlaceId(place.placeId || result.placeId);
@@ -745,9 +745,9 @@ export function ShopPickupAddressForm({
   };
 
   const fallbackSelect = async (result: any) => {
-    if (result.latitude && result.longitude) {
-      const lat = Number(Number(result.latitude).toFixed(6));
-      const lng = Number(Number(result.longitude).toFixed(6));
+    if (result.latitude != null && result.longitude != null) {
+      const lat = Number(result.latitude);
+      const lng = Number(result.longitude);
       setLatitude(lat);
       setLongitude(lng);
       if (result.placeId) setPlaceId(result.placeId);

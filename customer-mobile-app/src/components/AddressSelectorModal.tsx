@@ -131,12 +131,6 @@ export const AddressSelectorModal: React.FC = () => {
   const handleSelectCustomState = (stateName: string) => {
     setCustomState(stateName);
     setCustomDistrict('');
-
-    const stateObj = allStates.find((s) => s.name.toLowerCase() === stateName.toLowerCase());
-    if (stateObj && !stateObj.isEnabled) {
-      setAddressSelectorOpen(false);
-      setComingSoon(true, stateName);
-    }
   };
 
   const handleConfirmCustomDistrict = (districtName: string) => {

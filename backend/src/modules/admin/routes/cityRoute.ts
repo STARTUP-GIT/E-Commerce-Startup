@@ -26,7 +26,15 @@ import {
     deleteLocality,
     getServiceAreaDirectory,
     diagnoseCoverage,
-    getLocationDiagnosticLogs
+    getLocationDiagnosticLogs,
+    getHierarchyTree,
+    listAreaGeometries,
+    createAreaGeometry,
+    updateAreaGeometry,
+    deleteAreaGeometry,
+    publishConfiguration,
+    getConfigVersions,
+    updateAccuracyPolicy
 } from "../controllers/districtDetailController.js";
 import { adminAuth } from "../../../middleware/adminAuth.js";
 import { requirePermission } from "../../../middleware/requirePermission.js";
@@ -35,7 +43,11 @@ const router = express.Router();
 
 router.use(adminAuth);
 
-// Coverage Diagnostics & Service Area Directory (static paths before /:id)
+// Coverage Diagnostics, Hierarchy Dashboard, Publishing & Service Area Directory (static paths before /:id)
+router.get("/hierarchy", requirePermission("catalog.view"), getHierarchyTree);
+router.get("/config/versions", requirePermission("catalog.view"), getConfigVersions);
+router.post("/config/publish", requirePermission("catalog.manage"), publishConfiguration);
+router.put("/config/policy", requirePermission("catalog.manage"), updateAccuracyPolicy);
 router.get("/diagnostics", requirePermission("catalog.view"), diagnoseCoverage);
 router.post("/diagnostics", requirePermission("catalog.view"), diagnoseCoverage);
 router.get("/location-diagnostics", requirePermission("catalog.view"), getLocationDiagnosticLogs);
@@ -68,11 +80,15 @@ router.post("/:id/localities", requirePermission("catalog.manage"), createLocali
 router.put("/:id/localities/:localityId", requirePermission("catalog.manage"), updateLocality);
 router.delete("/:id/localities/:localityId", requirePermission("catalog.manage"), deleteLocality);
 
-// Child Service Areas
+// Child Service Areas & Multi-Polygon Geometries
 router.get("/:id/service-areas", requirePermission("catalog.view"), listServiceAreas);
 router.post("/:id/service-areas", requirePermission("catalog.manage"), createServiceArea);
 router.put("/:id/service-areas/:areaId", requirePermission("catalog.manage"), updateServiceArea);
 router.delete("/:id/service-areas/:areaId", requirePermission("catalog.manage"), deleteServiceArea);
+router.get("/:id/service-areas/:areaId/geometries", requirePermission("catalog.view"), listAreaGeometries);
+router.post("/:id/service-areas/:areaId/geometries", requirePermission("catalog.manage"), createAreaGeometry);
+router.put("/:id/service-areas/:areaId/geometries/:geomId", requirePermission("catalog.manage"), updateAreaGeometry);
+router.delete("/:id/service-areas/:areaId/geometries/:geomId", requirePermission("catalog.manage"), deleteAreaGeometry);
 
 // Requests & Audit Trail
 router.get("/:id/requests", requirePermission("catalog.view"), getDistrictRequests);

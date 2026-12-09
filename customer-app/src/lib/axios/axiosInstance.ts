@@ -44,13 +44,17 @@ axiosInstance.interceptors.request.use(
 
 axiosInstance.interceptors.request.use(
   (config) => {
-    if (config.method?.toLowerCase() === 'get') {
+    const url = config.url || '';
+    const isCatalogDiscoveryGet =
+      config.method?.toLowerCase() === 'get' &&
+      (url.startsWith('/api/products') || url.startsWith('/api/shops'));
+    if (isCatalogDiscoveryGet) {
       const store = useLocationStore.getState();
       if (store.selectedDistrict && store.selectedState) {
         config.params = {
-          ...config.params,
           district: store.selectedDistrict,
           state: store.selectedState,
+          ...config.params,
         };
       }
     }

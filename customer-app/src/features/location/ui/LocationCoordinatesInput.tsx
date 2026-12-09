@@ -236,8 +236,8 @@ export function LocationCoordinatesInput({
       m.addListener('dragend', () => {
         const pos = m.getPosition();
         if (!pos) return;
-        const newLat = Number(pos.lat().toFixed(6));
-        const newLng = Number(pos.lng().toFixed(6));
+        const newLat = pos.lat();
+        const newLng = pos.lng();
         handlePinMoved(newLat, newLng);
       });
     };
@@ -256,8 +256,8 @@ export function LocationCoordinatesInput({
 
     map.addListener('click', (e: any) => {
       if (!e.latLng || disabled) return;
-      const newLat = Number(e.latLng.lat().toFixed(6));
-      const newLng = Number(e.latLng.lng().toFixed(6));
+      const newLat = e.latLng.lat();
+      const newLng = e.latLng.lng();
       if (!markerRef.current) {
         const newMarker = new google.maps.Marker({
           position: { lat: newLat, lng: newLng },
@@ -322,7 +322,7 @@ export function LocationCoordinatesInput({
         newMarker.addListener('dragend', () => {
           const mPos = newMarker.getPosition();
           if (!mPos) return;
-          handlePinMoved(Number(mPos.lat().toFixed(6)), Number(mPos.lng().toFixed(6)));
+          handlePinMoved(mPos.lat(), mPos.lng());
         });
         markerRef.current = newMarker;
       } else {
@@ -631,8 +631,8 @@ export function LocationCoordinatesInput({
           }
         }
         if (place && typeof place.latitude === 'number' && typeof place.longitude === 'number') {
-          const lat = Number(place.latitude.toFixed(6));
-          const lng = Number(place.longitude.toFixed(6));
+          const lat = place.latitude;
+          const lng = place.longitude;
           isInternalMoveRef.current = true;
           setLatInput(String(lat));
           setLngInput(String(lng));
@@ -679,9 +679,9 @@ export function LocationCoordinatesInput({
       }
     }
 
-    if (r.latitude && r.longitude) {
-      const lat = Number(Number(r.latitude).toFixed(6));
-      const lng = Number(Number(r.longitude).toFixed(6));
+    if (r.latitude != null && r.longitude != null) {
+      const lat = Number(r.latitude);
+      const lng = Number(r.longitude);
       isInternalMoveRef.current = true;
       setLatInput(String(lat));
       setLngInput(String(lng));

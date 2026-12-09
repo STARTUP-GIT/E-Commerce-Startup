@@ -16,7 +16,10 @@ export type AvailabilityStatus =
   | 'UNCONFIGURED'
   | 'COMING_SOON'
   | 'LOCATION_REQUIRED'
-  | 'LOCATION_VERIFICATION_REQUIRED';
+  | 'LOCATION_UNAVAILABLE'
+  | 'LOCATION_VERIFICATION_REQUIRED'
+  | 'ADDRESS_RESOLUTION_FAILED'
+  | 'SERVICEABILITY_CHECK_FAILED';
 
 export interface ServiceabilityInfo {
   isServiceable?: boolean;
@@ -192,6 +195,8 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setIsCheckingLocation(false);
       return serviceable;
     } catch {
+      setAvailabilityStatus('SERVICEABILITY_CHECK_FAILED');
+      setIsServiceable(false);
       setIsCheckingLocation(false);
       return false;
     }
@@ -245,11 +250,26 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       res?.status === 'UNCONFIGURED' ||
       res?.status === 'COMING_SOON' ||
       res?.status === 'LOCATION_REQUIRED' ||
-      res?.status === 'LOCATION_VERIFICATION_REQUIRED'
+      res?.status === 'LOCATION_UNAVAILABLE' ||
+      res?.status === 'LOCATION_VERIFICATION_REQUIRED' ||
+      res?.status === 'ADDRESS_RESOLUTION_FAILED' ||
+      res?.status === 'SERVICEABILITY_CHECK_FAILED'
         ? res.status
         : serviceable
           ? 'AVAILABLE'
-          : 'UNCONFIGURED';
+          : 'SERVICEABILITY_CHECK_FAILED';
+
+    const finalState = res?.state || state;
+    const finalDistrict = res?.district || district;
+    const finalLocality = res?.locality || res?.matchedServiceArea?.locality || res?.serviceArea || extra?.locality || extra?.serviceArea;
+    const finalPostal = res?.postalCode || res?.pincode || extra?.postalCode;
+    const finalFormatted = res?.resolvedAddress?.formattedAddress || extra?.formattedAddress;
+
+    setSelectedState(finalState);
+    setSelectedDistrict(finalDistrict);
+    if (finalLocality) setSelectedLocality(finalLocality);
+    if (finalPostal) setSelectedPostalCode(finalPostal);
+    if (finalFormatted) setFormattedAddress(finalFormatted);
 
     setIsServiceable(serviceable);
     setAvailabilityStatus(nextStatus);
@@ -259,11 +279,11 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       configVersionRef.current = ver;
       setConfigurationVersion(ver);
     }
-    if (!serviceable && nextStatus !== 'LOCATION_VERIFICATION_REQUIRED' && nextStatus !== 'LOCATION_REQUIRED') {
+    if (!serviceable && (nextStatus === 'DISABLED' || nextStatus === 'UNCONFIGURED' || nextStatus === 'COMING_SOON')) {
       setComingSoonOpen(true);
-      setComingSoonState(res?.state || state);
-      setComingSoonDistrict(res?.district || district);
-    } else if (!serviceable) {
+      setComingSoonState(finalState);
+      setComingSoonDistrict(finalDistrict);
+    } else if (!serviceable && nextStatus !== 'SERVICEABILITY_CHECK_FAILED') {
       setAddressSelectorOpen(true);
     }
     return serviceable;
@@ -279,6 +299,14 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       setIsCheckingLocation(true);
 
+      const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => true);
+      if (!servicesEnabled) {
+        setAvailabilityStatus('LOCATION_UNAVAILABLE');
+        setIsCheckingLocation(false);
+        setAddressSelectorOpen(true);
+        return;
+      }
+
       const existing = await Location.getForegroundPermissionsAsync();
       let status = existing.status;
 
@@ -290,6 +318,7 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       if (status !== 'granted') {
         setLocationPermissionDenied(true);
+        setAvailabilityStatus('LOCATION_UNAVAILABLE');
         await AsyncStorage.setItem(PERMISSION_DENIED_KEY, 'true');
         setIsCheckingLocation(false);
         setAddressSelectorOpen(true);
@@ -401,7 +430,7 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         await AsyncStorage.setItem(EXTRA_META_KEY, JSON.stringify(resolvedMeta));
         await AsyncStorage.setItem(IS_MANUAL_KEY, 'false');
 
-        if (!serviceable && nextStatus !== 'LOCATION_VERIFICATION_REQUIRED' && nextStatus !== 'LOCATION_REQUIRED') {
+        if (!serviceable && (nextStatus === 'DISABLED' || nextStatus === 'UNCONFIGURED' || nextStatus === 'COMING_SOON')) {
           setComingSoonOpen(true);
           setComingSoonState(state);
           setComingSoonDistrict(district);
@@ -455,9 +484,12 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           // Revalidate current configuration via backend SSOT
           const serviceable = await checkServiceability(storedState || '', storedDistrict || '', parsedExtra);
           if (!serviceable) {
-            setComingSoonOpen(true);
-            setComingSoonState(storedState || '');
-            setComingSoonDistrict(storedDistrict || '');
+            const curResStatus = serviceabilityDetails?.status;
+            if (curResStatus === 'DISABLED' || curResStatus === 'UNCONFIGURED' || curResStatus === 'COMING_SOON') {
+              setComingSoonOpen(true);
+              setComingSoonState(storedState || '');
+              setComingSoonDistrict(storedDistrict || '');
+            }
           }
         } else {
           // First launch: request permission if not asked before

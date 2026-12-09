@@ -1,6 +1,6 @@
 import { prisma } from "../../../config/prisma.js";
 import { logger } from "../../../config/logger.js";
-import { ServiceabilityService, normalizeDistrictName } from "../../../services/location/serviceability.service.js";
+import { RegionalServiceabilityEngine } from "../../../location-platform/serviceability/RegionalServiceabilityEngine.js";
 import { DeliverySettingsService } from "./deliverySettings.service.js";
 
 export interface DeliveryEligibilityResult {
@@ -143,65 +143,77 @@ export class DeliveryLocationService {
       activeLocations: coverage.activeLocations,
     };
 
-    const result = await ServiceabilityService.checkServiceability({
+    const result = await RegionalServiceabilityEngine.check({
       state: params.state,
       district: params.district,
       districtId: params.districtId,
       town: params.town,
       townId: params.townId,
-      serviceArea: params.serviceArea,
+      locality: params.serviceArea,
       serviceAreaId: params.serviceAreaId,
-      postalCode: params.postalCode,
+      pincode: params.postalCode,
       latitude: params.latitude,
       longitude: params.longitude,
       accuracyMeters: params.accuracyMeters,
-      locationSource: params.locationSource,
+      source: params.locationSource,
       userRole: "DELIVERY",
-      source: params.source || "DELIVERY_SERVICE",
+      appSource: params.source || "DELIVERY_SERVICE",
     });
 
     let mappedStatus: DeliveryEligibilityResult["status"] = "AVAILABLE";
-    if (!result.isServiceable) {
-      if (result.status === "LOCATION_VERIFICATION_REQUIRED" || result.status === "LOCATION_REQUIRED") {
+    if (!result.serviceable) {
+      if (
+        result.status === "LOCATION_VERIFICATION_REQUIRED" ||
+        result.status === "LOCATION_REQUIRED" ||
+        result.status === "LOCATION_UNAVAILABLE"
+      ) {
         mappedStatus = "LOCATION_UNRESOLVED";
       } else if (result.status === "UNCONFIGURED") {
         mappedStatus = "UNCONFIGURED";
-      } else if (
-        result.detailStatus === "DISTRICT_DISABLED" ||
-        result.detailStatus === "TOWN_DISABLED" ||
-        result.detailStatus === "SERVICE_AREA_DISABLED" ||
-        result.detailStatus === "MAINTENANCE"
-      ) {
-        mappedStatus = result.detailStatus;
+      } else if (result.reason === "DISABLED_BY_DISTRICT") {
+        mappedStatus = "DISTRICT_DISABLED";
+      } else if (result.reason === "DISABLED_BY_CITY_TOWN") {
+        mappedStatus = "TOWN_DISABLED";
+      } else if (result.reason === "DISABLED_BY_SERVICE_AREA" || result.reason === "DELIVERY_DISABLED_BY_SERVICE_AREA") {
+        mappedStatus = "SERVICE_AREA_DISABLED";
+      } else if (result.reason === "DISTRICT_MAINTENANCE") {
+        mappedStatus = "MAINTENANCE";
       } else {
         mappedStatus = "DISABLED";
       }
     }
 
+    const canonicalCompat =
+      result.status === "LOCATION_UNAVAILABLE" ||
+      result.status === "ADDRESS_RESOLUTION_FAILED" ||
+      result.status === "SERVICEABILITY_CHECK_FAILED"
+        ? "LOCATION_VERIFICATION_REQUIRED"
+        : result.status;
+
     return {
-      isDeliveryEligible: Boolean(result.isServiceable && result.deliveryEnabled),
+      isDeliveryEligible: Boolean(result.serviceable && result.capabilities.deliveryEnabled),
       status: mappedStatus,
-      canonicalStatus: result.status,
+      canonicalStatus: canonicalCompat,
       reason: result.reason,
-      configurationVersion: result.configurationVersion,
+      configurationVersion: result.configVersion,
       message: result.message,
-      comingSoonMessage: result.comingSoonMessage,
+      comingSoonMessage: null,
       resolvedLocation: {
-        state: result.state,
-        district: result.district,
-        districtId: result.districtId,
-        town: result.town || result.city,
-        townId: result.townId,
-        locality: result.locality,
-        localityId: result.localityId,
-        serviceArea: result.serviceArea,
-        serviceAreaId: result.serviceAreaId,
-        postalCode: result.postalCode,
-        formattedAddress: result.resolvedAddress?.formattedAddress,
-        latitude: params.latitude,
-        longitude: params.longitude,
+        state: result.address?.state || result.hierarchy.state.name,
+        district: result.hierarchy.district.name || result.address?.district,
+        districtId: result.hierarchy.district.id,
+        town: result.hierarchy.town.name || result.address?.city,
+        townId: result.hierarchy.town.id,
+        locality: result.hierarchy.locality.name || result.address?.locality,
+        localityId: result.hierarchy.locality.id,
+        serviceArea: result.matchedArea?.name,
+        serviceAreaId: result.matchedArea?.id,
+        postalCode: result.address?.pincode,
+        formattedAddress: result.address?.formattedAddress,
+        latitude: result.location.selectedLatitude ?? params.latitude,
+        longitude: result.location.selectedLongitude ?? params.longitude,
       },
-      matchedServiceArea: result.matchedServiceArea,
+      matchedServiceArea: result.matchedArea,
       operationalCoverage: operationalCoverageSummary,
     };
   }

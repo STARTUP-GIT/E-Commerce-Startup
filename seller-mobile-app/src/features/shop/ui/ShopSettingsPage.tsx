@@ -181,8 +181,8 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
         showToast('Stale GPS fix (>30s). Retry outdoors or search your address.', 'error');
         return;
       }
-      const lat = parseFloat(pos.coords.latitude.toFixed(6));
-      const lng = parseFloat(pos.coords.longitude.toFixed(6));
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
       const acc = typeof pos.coords.accuracy === 'number' && pos.coords.accuracy >= 0 ? Math.round(pos.coords.accuracy) : null;
       setPickupLat(String(lat));
       setPickupLng(String(lng));
@@ -371,9 +371,9 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
   };
 
   const handleNudgeCoordinate = (direction: 'N' | 'S' | 'E' | 'W') => {
-    const lat = parseFloat(pickupLat) || 0;
-    const lng = parseFloat(pickupLng) || 0;
-    if (!lat || !lng) return;
+    const lat = parseFloat(pickupLat);
+    const lng = parseFloat(pickupLng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
     const step = 0.0001; // ~11 meters
     let newLat = lat;
     let newLng = lng;

@@ -399,7 +399,17 @@ export function ProfileDashboard() {
         setShowAddressConfirmStep(false);
         setPendingValidatedData(null);
         if (res?.address) {
-          setLocation(res.address.id, res.address.state, res.address.city || res.address.district || '');
+          const a = res.address;
+          setLocation(a.id, a.state, a.district || a.city || '', true, null, null, null, {
+            city: a.city,
+            locality: a.locality || a.area,
+            postalCode: a.postalCode,
+            latitude: a.latitude ?? undefined,
+            longitude: a.longitude ?? undefined,
+            placeId: a.placeId ?? undefined,
+            formattedAddress: a.formattedAddress ?? undefined,
+            locationSource: 'SAVED_ADDRESS',
+          });
         }
         if (coordinates.latitude !== null && coordinates.longitude !== null) {
           appToast.success('Location coordinates saved.');
@@ -436,7 +446,16 @@ export function ProfileDashboard() {
   const handleSetDefaultAddress = async (addr: Address) => {
     try {
       await setDefaultAddress(addr.id);
-      setLocation(addr.id, addr.state, addr.city || addr.district || '');
+      setLocation(addr.id, addr.state, addr.district || addr.city || '', true, null, null, null, {
+        city: addr.city,
+        locality: addr.locality || addr.area,
+        postalCode: addr.postalCode,
+        latitude: addr.latitude ?? undefined,
+        longitude: addr.longitude ?? undefined,
+        placeId: addr.placeId ?? undefined,
+        formattedAddress: addr.formattedAddress ?? undefined,
+        locationSource: 'SAVED_ADDRESS',
+      });
       appToast.success('Default address updated successfully.');
     } catch (err: any) {
       const msg = getApiErrorMessage(err, 'Failed to set default address.');

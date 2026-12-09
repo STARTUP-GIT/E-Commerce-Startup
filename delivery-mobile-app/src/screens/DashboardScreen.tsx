@@ -140,24 +140,25 @@ export function DashboardScreen() {
           });
         }
         const permission = await Location.requestForegroundPermissionsAsync();
-        if (permission.granted) {
-          const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-          const validated = validateRiderGpsCoords({
-            latitude: location.coords.latitude,
-            longitude: location.coords.longitude,
-            accuracy: location.coords.accuracy,
-            timestamp: location.timestamp,
-          });
-          if (!validated.valid) {
-            throw new Error(validated.message);
-          }
-          coordinates = {
-            latitude: validated.latitude,
-            longitude: validated.longitude,
-            accuracyMeters: validated.accuracyMeters,
-            reportedAt: validated.reportedAt,
-          } as any;
+        if (!permission.granted) {
+          throw new Error("Location permission is required to go online and receive nearby delivery jobs.");
         }
+        const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        const validated = validateRiderGpsCoords({
+          latitude: location.coords.latitude,
+          longitude: location.coords.longitude,
+          accuracy: location.coords.accuracy,
+          timestamp: location.timestamp,
+        });
+        if (!validated.valid) {
+          throw new Error(validated.message);
+        }
+        coordinates = {
+          latitude: validated.latitude,
+          longitude: validated.longitude,
+          accuracyMeters: validated.accuracyMeters,
+          reportedAt: validated.reportedAt,
+        } as any;
       }
       const { data } = await apiClient.post("/api/delivery/availability", {
         isAvailable: !rider.isAvailable,

@@ -71,9 +71,9 @@ export function CheckoutPage() {
   const enabledMethods = paymentMethodsData?.paymentMethods || [];
 
   const enabledDeliveryMethods = deliveryMethodsData?.deliveryMethods || [];
-  const isAtlasBasketGloballyEnabled = enabledDeliveryMethods.length === 0 || enabledDeliveryMethods.some((m) => m.code === 'ATLASBASKET_DELIVERY' || m.code === 'PORTAL_DELIVERY');
+  const isAtlasBasketGloballyEnabled = enabledDeliveryMethods.some((m) => m.code === 'ATLASBASKET_DELIVERY' || m.code === 'PORTAL_DELIVERY');
   const isThirdPartyGloballyEnabled = enabledDeliveryMethods.some((m) => m.code === 'THIRD_PARTY_DELIVERY' || m.code === 'THIRD_PARTY_ONLINE');
-  const isSellerDeliveryGloballyEnabled = enabledDeliveryMethods.length === 0 || enabledDeliveryMethods.some((m) => m.code === 'SELLER_DELIVERY' || m.code === 'SELF_DELIVERY');
+  const isSellerDeliveryGloballyEnabled = enabledDeliveryMethods.some((m) => m.code === 'SELLER_DELIVERY' || m.code === 'SELF_DELIVERY');
 
   const { data: locationsConfig } = useQuery({
     queryKey: ['locations-config'],
@@ -84,8 +84,7 @@ export function CheckoutPage() {
   const addresses = profile?.addresses || [];
   const activeAddress = addresses.find((a) => a.id === selectedAddressId) || addresses.find((a) => a.isDefault) || addresses[0];
 
-  // Validate delivery availability against backend Single Source of Truth using complete address fields
-  const { data: ssotServiceability } = useQuery({
+  const { data: ssotServiceability, isError: isServiceabilityError, refetch: refetchServiceability } = useQuery({
     queryKey: [
       'checkout-serviceability',
       activeAddress?.id,
@@ -111,7 +110,10 @@ export function CheckoutPage() {
       }
       params.set('userRole', 'CUSTOMER');
       const res = await fetch(`/api/serviceability/check?${params.toString()}`, { cache: 'no-store' });
-      return res.ok ? res.json() : null;
+      if (!res.ok) {
+        throw new Error('SERVICEABILITY_CHECK_FAILED');
+      }
+      return res.json();
     },
     enabled: !!activeAddress,
     staleTime: 0,
@@ -326,12 +328,29 @@ export function CheckoutPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              {availableDeliveryMethods.length === 0 ? (
+              {isServiceabilityError ? (
+                <div className="p-3.5 text-xs font-medium text-amber-400 bg-amber-500/10 rounded-xl border border-amber-500/20 flex items-center justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
+                    <div>
+                      <span className="font-bold block">Serviceability Check Failed</span>
+                      <span>Could not verify delivery availability right now. Please retry.</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => refetchServiceability()}
+                    className="px-3 py-1.5 rounded-lg bg-amber-400 text-zinc-950 font-semibold text-xs shrink-0 hover:bg-amber-300 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : availableDeliveryMethods.length === 0 ? (
                 <div className="p-3.5 text-xs font-medium text-amber-400 bg-amber-500/10 rounded-xl border border-amber-500/20 flex items-start gap-2">
                   <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
                   <div>
                     <span className="font-bold block">Delivery Unavailable</span>
-                    <span>No delivery methods are currently operational for {activeAddress?.city || 'this area'}, {activeAddress?.state}. Coming soon.</span>
+                    <span>AtlasBasket does not currently deliver to {activeAddress?.area || activeAddress?.city || 'this area'}, {activeAddress?.state}.</span>
                   </div>
                 </div>
               ) : (

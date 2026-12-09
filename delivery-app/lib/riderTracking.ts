@@ -143,8 +143,9 @@ export async function reportRiderGpsPosition(
 
     return {
       synced: true,
-      latitude: loc?.currentLat ?? checked.latitude,
-      longitude: loc?.currentLng ?? checked.longitude,
+      // Always preserve the client's exact acquired GPS coordinates
+      latitude: checked.latitude,
+      longitude: checked.longitude,
       accuracyMeters:
         typeof loc?.lastLocationAccuracyMeters === "number"
           ? loc.lastLocationAccuracyMeters

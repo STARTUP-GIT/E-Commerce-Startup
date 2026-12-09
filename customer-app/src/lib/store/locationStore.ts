@@ -7,7 +7,10 @@ export type AvailabilityStatus =
   | 'UNCONFIGURED'
   | 'COMING_SOON'
   | 'LOCATION_REQUIRED'
-  | 'LOCATION_VERIFICATION_REQUIRED';
+  | 'LOCATION_UNAVAILABLE'
+  | 'LOCATION_VERIFICATION_REQUIRED'
+  | 'ADDRESS_RESOLUTION_FAILED'
+  | 'SERVICEABILITY_CHECK_FAILED';
 
 export interface ServiceabilityDetails {
   isServiceable?: boolean;
@@ -76,11 +79,14 @@ export function normalizeAvailabilityStatus(status: unknown, serviceable: boolea
     upper === 'UNCONFIGURED' ||
     upper === 'COMING_SOON' ||
     upper === 'LOCATION_REQUIRED' ||
-    upper === 'LOCATION_VERIFICATION_REQUIRED'
+    upper === 'LOCATION_UNAVAILABLE' ||
+    upper === 'LOCATION_VERIFICATION_REQUIRED' ||
+    upper === 'ADDRESS_RESOLUTION_FAILED' ||
+    upper === 'SERVICEABILITY_CHECK_FAILED'
   ) {
     return upper as AvailabilityStatus;
   }
-  return serviceable ? 'AVAILABLE' : 'UNCONFIGURED';
+  return serviceable ? 'AVAILABLE' : 'SERVICEABILITY_CHECK_FAILED';
 }
 
 export interface DetectedCoordinates {
@@ -375,7 +381,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       set({
         isCheckingServiceability: false,
         isServiceable: false,
-        availabilityStatus: 'LOCATION_VERIFICATION_REQUIRED',
+        availabilityStatus: 'SERVICEABILITY_CHECK_FAILED',
         locationError: 'Service availability check could not be completed. Please retry.',
       });
       return false;
@@ -384,7 +390,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       set({
         isCheckingServiceability: false,
         isServiceable: false,
-        availabilityStatus: 'LOCATION_VERIFICATION_REQUIRED',
+        availabilityStatus: 'SERVICEABILITY_CHECK_FAILED',
         locationError: 'Unable to reach location service. Please check your connection and retry.',
       });
       return false;
@@ -547,7 +553,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     // Never misclassify a backend/network error as Coming Soon (UNCONFIGURED)
     const availabilityStatus: AvailabilityStatus = checkSucceeded
       ? normalizeAvailabilityStatus(details?.status, serviceable)
-      : 'LOCATION_VERIFICATION_REQUIRED';
+      : 'SERVICEABILITY_CHECK_FAILED';
 
     set({
       isServiceable: serviceable,
@@ -641,6 +647,19 @@ export const useLocationStore = create<LocationState>((set, get) => ({
           localStorage.setItem(DENIED_KEY, 'true');
         } catch {}
       }
+      // Record device GPS acquisition failure telemetry without substituting coordinates
+      fetch('/api/locations/acquire', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'DEVICE_GPS',
+          platform: 'WEB',
+          appSource: 'CUSTOMER_WEB',
+          permissionState: gps.code === 'PERMISSION_DENIED' ? 'DENIED' : 'GRANTED',
+          deviceError: gps.code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : gps.code === 'TIMEOUT' ? 'LOCATION_TIMEOUT' : 'GPS_DISABLED',
+        }),
+      }).catch(() => {});
+
       const hasExisting = Boolean(get().selectedDistrict || get().selectedPostalCode || get().selectedLatitude !== undefined);
       set({
         locationPermissionDenied: gps.code === 'PERMISSION_DENIED',
@@ -648,7 +667,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         locationErrorCode: gps.code,
         isDetectingLocation: false,
         isLocationHydrated: true,
-        availabilityStatus: hasExisting ? get().availabilityStatus : 'LOCATION_REQUIRED',
+        availabilityStatus: hasExisting ? get().availabilityStatus : 'LOCATION_UNAVAILABLE',
         addressSelectorOpen: hasExisting ? get().addressSelectorOpen : true,
       });
       return false;
@@ -663,6 +682,22 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       timestamp,
     };
     const timestampIso = new Date(timestamp).toISOString();
+
+    // Record exact GPS acquisition before resolution (non-blocking if offline)
+    fetch('/api/locations/acquire', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        latitude,
+        longitude,
+        accuracyMeters,
+        capturedAt: timestampIso,
+        source: 'DEVICE_GPS',
+        platform: 'WEB',
+        appSource: 'CUSTOMER_WEB',
+        permissionState: 'GRANTED',
+      }),
+    }).catch(() => {});
 
     try {
       const res = await fetch('/api/locations/resolve', {

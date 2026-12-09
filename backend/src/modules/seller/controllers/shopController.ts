@@ -3,7 +3,8 @@ import crypto from "crypto";
 import { prisma } from "../../../config/prisma.js";
 import { SellerOrderStatus, SellerAddressType } from "@prisma/client";
 import { invalidatePublicCache } from "../../../middleware/cache.js";
-import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
+import { RegionalServiceabilityEngine } from "../../../location-platform/serviceability/RegionalServiceabilityEngine.js";
+import { normalizeLocationSource } from "../../../location-platform/contracts.js";
 
 export const validateCoordinatePair = (latitude: any, longitude: any): { valid: boolean; message?: string; lat: number | null; lng: number | null } => {
     const latProvided = latitude !== undefined && latitude !== null && String(latitude).trim() !== '';
@@ -20,7 +21,7 @@ export const validateCoordinatePair = (latitude: any, longitude: any): { valid: 
     const nLat = Number(latitude);
     const nLng = Number(longitude);
 
-    if (isNaN(nLat) || isNaN(nLng)) {
+    if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) {
         return { valid: false, message: "Latitude and longitude must be valid numeric values.", lat: null, lng: null };
     }
 
@@ -30,6 +31,10 @@ export const validateCoordinatePair = (latitude: any, longitude: any): { valid: 
 
     if (nLng < -180 || nLng > 180) {
         return { valid: false, message: "Longitude must be between -180 and 180.", lat: null, lng: null };
+    }
+
+    if (nLat === 0 && nLng === 0) {
+        return { valid: false, message: "Coordinates (0, 0) are not valid.", lat: null, lng: null };
     }
 
     return { valid: true, lat: nLat, lng: nLng };
@@ -59,15 +64,22 @@ export const createShop = async (req: Request,res: Response) => {
             country,
             latitude,
             longitude,
+            originalLatitude,
+            originalLongitude,
             formattedAddress,
             placeId,
             doorNo,
             buildingName,
+            apartment,
+            establishment,
             street,
             cross,
             area,
+            neighborhood,
+            locality,
             landmark,
             locationSource,
+            addressResolutionStatus,
             accuracyMeters,
             gstRegistered,
             gstNumber
@@ -170,22 +182,33 @@ export const createShop = async (req: Request,res: Response) => {
             cleanGst = validatedGst;
         }
 
-        // Verify seller registration location is serviceable using the authoritative serviceability engine
-        const serviceabilityResult = await ServiceabilityService.checkServiceability({
+        const coordValidation = validateCoordinatePair(latitude, longitude);
+        if (!coordValidation.valid) {
+            return res.status(400).json({
+                message: coordValidation.message
+            });
+        }
+        const validLat = coordValidation.lat;
+        const validLng = coordValidation.lng;
+        const origCoordValidation = validateCoordinatePair(originalLatitude, originalLongitude);
+        const validOrigLat = origCoordValidation.valid && origCoordValidation.lat !== null ? origCoordValidation.lat : validLat;
+        const validOrigLng = origCoordValidation.valid && origCoordValidation.lng !== null ? origCoordValidation.lng : validLng;
+
+        // Evaluate actual regional serviceability without blocking registration in unconfigured/disabled regions
+        const serviceabilityResult = await RegionalServiceabilityEngine.check({
             state: state.trim(),
             district: (district || city)?.trim(),
             city: city?.trim(),
-            postalCode: postalCode?.trim(),
-            latitude: latitude !== undefined && latitude !== null ? Number(latitude) : undefined,
-            longitude: longitude !== undefined && longitude !== null ? Number(longitude) : undefined,
-            userRole: "SELLER"
+            locality: (locality || area)?.trim(),
+            pincode: postalCode?.trim(),
+            latitude: validLat ?? undefined,
+            longitude: validLng ?? undefined,
+            originalLatitude: validOrigLat ?? undefined,
+            originalLongitude: validOrigLng ?? undefined,
+            source: locationSource || (validLat !== null ? "MAP_PIN" : "MANUAL_SELECTION"),
+            userRole: "SELLER",
+            appSource: "SELLER_WEB",
         });
-
-        if (!serviceabilityResult.isServiceable) {
-            return res.status(400).json({
-                message: serviceabilityResult.message || `We do not currently operate seller services in ${city || district}, ${state}`
-            });
-        }
 
         const seller = await prisma.seller.findUnique({
             where: {
@@ -234,14 +257,7 @@ export const createShop = async (req: Request,res: Response) => {
             });
         }
 
-        const coordValidation = validateCoordinatePair(latitude, longitude);
-        if (!coordValidation.valid) {
-            return res.status(400).json({
-                message: coordValidation.message
-            });
-        }
-        const validLat = coordValidation.lat;
-        const validLng = coordValidation.lng;
+        // Coordinates already validated above before checking serviceability
 
         const result = await prisma.$transaction(
             async (tx) => {
@@ -273,16 +289,24 @@ export const createShop = async (req: Request,res: Response) => {
 
                             latitude: validLat,
                             longitude: validLng,
+                            originalLatitude: validOrigLat,
+                            originalLongitude: validOrigLng,
                             formattedAddress: derivedFormatted,
                             placeId: placeId?.trim() || null,
 
                             doorNo: effectiveDoorNo || null,
                             buildingName: effectiveBuilding || null,
+                            apartment: typeof apartment === "string" && apartment.trim() ? apartment.trim() : null,
+                            establishment: typeof establishment === "string" && establishment.trim() ? establishment.trim() : null,
                             street: effectiveStreet || null,
                             cross: effectiveCross || null,
                             area: effectiveArea || null,
+                            neighborhood: typeof neighborhood === "string" && neighborhood.trim() ? neighborhood.trim() : null,
+                            locality: typeof locality === "string" && locality.trim() ? locality.trim() : (effectiveArea || null),
+                            serviceAreaId: serviceabilityResult.matchedArea?.id || null,
                             landmark: effectiveLandmark || null,
-                            locationSource: locationSource || (validLat && validLng ? "GPS_DETECTED" : "MANUALLY_ENTERED"),
+                            locationSource: locationSource ? normalizeLocationSource(locationSource) : (validLat !== null && validLng !== null ? "DEVICE_GPS" : "MANUAL_SELECTION"),
+                            addressResolutionStatus: typeof addressResolutionStatus === "string" ? addressResolutionStatus : null,
                             accuracyMeters: accuracyMeters !== undefined && accuracyMeters !== null ? Number(accuracyMeters) : null,
                             lastLocationUpdatedAt: validLat !== null && validLng !== null ? new Date() : null,
 
@@ -379,7 +403,8 @@ export const createShop = async (req: Request,res: Response) => {
         return res.status(201).json({
             message: "Shop created successfully",
             shop: result.shop,
-            address: result.address
+            address: result.address,
+            serviceability: serviceabilityResult,
         });
 
     } catch (error: any) {
@@ -1143,15 +1168,22 @@ export const updateShop = async (req: Request, res: Response) => {
             country,
             latitude,
             longitude,
+            originalLatitude,
+            originalLongitude,
             formattedAddress,
             placeId,
             doorNo,
             buildingName,
+            apartment,
+            establishment,
             street,
             cross,
             area,
+            neighborhood,
+            locality,
             landmark,
             locationSource,
+            addressResolutionStatus,
             accuracyMeters,
         } = req.body;
 
@@ -1187,23 +1219,23 @@ export const updateShop = async (req: Request, res: Response) => {
             return res.status(400).json({ message: locCoordCheck.message });
         }
 
+        const origCheck = validateCoordinatePair(originalLatitude, originalLongitude);
+        let updateServiceability: any = null;
         if (state || city || postalCode || locCoordCheck.lat !== null) {
-            const serviceability = await ServiceabilityService.checkServiceability({
+            updateServiceability = await RegionalServiceabilityEngine.check({
                 state: state ? state.trim() : undefined,
                 district: (district || city) ? String(district || city).trim() : undefined,
                 city: city ? city.trim() : undefined,
-                serviceArea: area ? String(area).trim() : undefined,
-                postalCode: postalCode ? String(postalCode).trim() : undefined,
+                locality: (locality || area) ? String(locality || area).trim() : undefined,
+                pincode: postalCode ? String(postalCode).trim() : undefined,
                 latitude: locCoordCheck.lat ?? undefined,
                 longitude: locCoordCheck.lng ?? undefined,
+                originalLatitude: origCheck.valid ? (origCheck.lat ?? undefined) : undefined,
+                originalLongitude: origCheck.valid ? (origCheck.lng ?? undefined) : undefined,
+                source: locationSource || (locCoordCheck.lat !== null ? "MAP_PIN" : "MANUAL_SELECTION"),
                 userRole: "SELLER",
+                appSource: "SELLER_WEB",
             });
-
-            if (!serviceability.isServiceable) {
-                return res.status(400).json({
-                    message: serviceability.message || `Selected shop location (${city || ""}, ${state || ""}) is not currently serviceable for sellers.`
-                });
-            }
         }
 
         const effectiveDoorNo = typeof doorNo === "string" ? doorNo.trim() : (doorNo === null ? "" : undefined);
@@ -1251,14 +1283,8 @@ export const updateShop = async (req: Request, res: Response) => {
                 : null;
 
             if (latitude !== undefined || longitude !== undefined) {
-                const coordValidation = validateCoordinatePair(latitude, longitude);
-                if (!coordValidation.valid) {
-                    return res.status(400).json({
-                        message: coordValidation.message
-                    });
-                }
-                updatedLat = coordValidation.lat;
-                updatedLng = coordValidation.lng;
+                updatedLat = locCoordCheck.lat;
+                updatedLng = locCoordCheck.lng;
             }
 
             if (shop.defaultPickupAddressId) {
@@ -1275,15 +1301,23 @@ export const updateShop = async (req: Request, res: Response) => {
                         country: country ?? undefined,
                         latitude: updatedLat,
                         longitude: updatedLng,
+                        originalLatitude: origCheck.valid && origCheck.lat !== null ? origCheck.lat : (shop.defaultPickupAddress?.originalLatitude ?? updatedLat),
+                        originalLongitude: origCheck.valid && origCheck.lng !== null ? origCheck.lng : (shop.defaultPickupAddress?.originalLongitude ?? updatedLng),
                         formattedAddress: formattedAddress !== undefined ? (formattedAddress?.trim() || null) : undefined,
                         placeId: placeId !== undefined ? (placeId?.trim() || null) : undefined,
                         doorNo: effectiveDoorNo !== undefined ? (effectiveDoorNo || null) : undefined,
                         buildingName: effectiveBuilding !== undefined ? (effectiveBuilding || null) : undefined,
+                        apartment: apartment !== undefined ? (typeof apartment === "string" && apartment.trim() ? apartment.trim() : null) : undefined,
+                        establishment: establishment !== undefined ? (typeof establishment === "string" && establishment.trim() ? establishment.trim() : null) : undefined,
                         street: effectiveStreet !== undefined ? (effectiveStreet || null) : undefined,
                         cross: effectiveCross !== undefined ? (effectiveCross || null) : undefined,
                         area: effectiveArea !== undefined ? (effectiveArea || null) : undefined,
+                        neighborhood: neighborhood !== undefined ? (typeof neighborhood === "string" && neighborhood.trim() ? neighborhood.trim() : null) : undefined,
+                        locality: locality !== undefined ? (typeof locality === "string" && locality.trim() ? locality.trim() : null) : undefined,
+                        serviceAreaId: updateServiceability ? (updateServiceability.matchedArea?.id || null) : undefined,
                         landmark: effectiveLandmark !== undefined ? (effectiveLandmark || null) : undefined,
-                        locationSource: locationSource ?? undefined,
+                        locationSource: locationSource !== undefined ? (locationSource ? normalizeLocationSource(locationSource) : undefined) : undefined,
+                        addressResolutionStatus: addressResolutionStatus !== undefined ? (typeof addressResolutionStatus === "string" ? addressResolutionStatus : null) : undefined,
                         accuracyMeters: accuracyMeters !== undefined && accuracyMeters !== null ? Number(accuracyMeters) : undefined,
                         lastLocationUpdatedAt: (latitude !== undefined || longitude !== undefined) && updatedLat !== null && updatedLng !== null ? new Date() : undefined,
                     }
@@ -1345,7 +1379,8 @@ export const updateShop = async (req: Request, res: Response) => {
 
         return res.status(200).json({
             message: "Shop updated successfully",
-            shop: result
+            shop: result,
+            serviceability: updateServiceability,
         });
 
     } catch (error) {

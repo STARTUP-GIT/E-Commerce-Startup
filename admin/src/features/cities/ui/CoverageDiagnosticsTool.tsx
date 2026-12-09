@@ -256,17 +256,36 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
                   'N/A'}
               </p>
               <p className="text-[11px] text-white/60 leading-relaxed">
-                Road: <strong>{result.resolvedAddress?.road || 'N/A'}</strong> • Neighbourhood:{' '}
-                <strong>{result.resolvedAddress?.neighbourhood || 'N/A'}</strong> • Sublocality:{' '}
-                <strong>{result.resolvedAddress?.sublocality || 'N/A'}</strong>
+                Door/House: <strong>{(result.resolvedAddress as any)?.houseNumber || 'N/A'}</strong> • Building:{' '}
+                <strong>{(result.resolvedAddress as any)?.buildingName || 'N/A'}</strong> • Flat:{' '}
+                <strong>{(result.resolvedAddress as any)?.apartment || 'N/A'}</strong> • Road:{' '}
+                <strong>{(result.resolvedAddress as any)?.street || result.resolvedAddress?.road || 'N/A'}</strong>
+                <br />
+                Neighbourhood: <strong>{(result.resolvedAddress as any)?.neighborhood || result.resolvedAddress?.neighbourhood || 'N/A'}</strong> • Sublocality:{' '}
+                <strong>{result.resolvedAddress?.sublocality || result.locality || 'N/A'}</strong>
+                {(result.resolvedAddress as any)?.establishment ? (
+                  <>
+                    {' '}
+                    • Establishment: <strong>{(result.resolvedAddress as any).establishment}</strong>
+                  </>
+                ) : null}
                 <br />
                 State: <strong>{result.state || 'N/A'}</strong> • District: <strong>{result.district || 'N/A'}</strong> • Town:{' '}
                 <strong>{result.town || 'N/A'}</strong> • Locality: <strong>{result.locality || 'N/A'}</strong> • PIN:{' '}
                 <strong>{result.pincode || 'N/A'}</strong>
+                {(result as any).addressResolutionStatus ? (
+                  <>
+                    {' '}
+                    • Resolution: <strong>{(result as any).addressResolutionStatus}</strong>
+                  </>
+                ) : null}
               </p>
               {result.coordinates && (
                 <p className="text-[10px] font-mono text-white/50">
-                  Coords: {result.coordinates.lat}, {result.coordinates.lng}
+                  Selected: {result.coordinates.lat}, {result.coordinates.lng}
+                  {(result as any).location?.originalLatitude != null && (result as any).location?.originalLongitude != null
+                    ? ` • Original: ${(result as any).location.originalLatitude}, ${(result as any).location.originalLongitude}`
+                    : ''}
                   {result.gpsAccuracyMeters ? ` • Acc: ${result.gpsAccuracyMeters}m` : ''}
                   {result.locationSource ? ` • Source: ${result.locationSource}` : ''}
                 </p>

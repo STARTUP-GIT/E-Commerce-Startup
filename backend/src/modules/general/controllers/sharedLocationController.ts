@@ -1,721 +1,576 @@
 import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
-import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
-import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
-import { LocationResolutionService, computeLocationConfidence } from "../../../services/location/locationResolution.service.js";
-import { LocationDiagnosticsService } from "../../../services/location/locationDiagnostics.service.js";
 import { getBackendVersion } from "../../../config/healthCheck.js";
+import { LocationAcquisitionEngine } from "../../../location-platform/acquisition/LocationAcquisitionEngine.js";
+import { AddressResolutionEngine } from "../../../location-platform/address/AddressResolutionEngine.js";
+import { ConfigurationVersionService } from "../../../location-platform/config/ConfigurationVersionService.js";
+import { LocationDiagnosticsEngine } from "../../../location-platform/diagnostics/LocationDiagnosticsEngine.js";
+import { RegionalServiceabilityEngine } from "../../../location-platform/serviceability/RegionalServiceabilityEngine.js";
+import { isExactValidCoordinatePair, normalizeLocationSource } from "../../../location-platform/contracts.js";
+import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
+import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
+
+/**
+ * POST /api/locations/acquire
+ * Records device GPS acquisition metadata, validates freshness/accuracy tiers,
+ * and echoes exact coordinates unchanged.
+ */
+export const acquireLocation = async (req: Request, res: Response) => {
+  try {
+    const body = req.body ?? {};
+    const result = await LocationAcquisitionEngine.acquire({
+      latitude: body.latitude ?? body.lat,
+      longitude: body.longitude ?? body.lng,
+      accuracyMeters: body.accuracyMeters !== undefined && body.accuracyMeters !== null ? Number(body.accuracyMeters) : null,
+      capturedAt: body.capturedAt ?? body.timestamp ?? null,
+      source: body.source ?? body.locationSource ?? "DEVICE_GPS",
+      platform: body.platform ?? "UNKNOWN",
+      appSource: body.appSource,
+      permissionState: body.permissionState,
+      deviceError: body.deviceError,
+      placeId: body.placeId,
+    });
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json(result);
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error?.message || "Location acquisition error" });
+  }
+};
 
 /**
  * POST /api/locations/resolve
- * Reverse geocodes coordinates (or verifies provided state/district) and checks serviceability
+ * Resolves structured address for exact coordinates (or placeId) without modifying coordinates,
+ * and evaluates serviceability using the shared RegionalServiceabilityEngine.
  */
 export const resolveLocation = async (req: Request, res: Response) => {
-    try {
-        const {
-            latitude,
-            longitude,
-            districtId,
-            townId,
-            localityId,
-            serviceAreaId,
-            stateId,
-            state,
-            district,
-            city,
-            town,
-            serviceArea,
-            locality,
-            road,
-            street,
-            address,
-            placeId,
-            postalCode: inputPostalCode,
-            accuracyMeters: rawAccuracyMeters,
-            locationSource: rawLocationSource,
-            timestamp: rawTimestamp,
-            neighbourhood: inputNeighbourhood,
-            sublocality: inputSublocality,
-            userRole,
-            role,
-            source,
-            recordUnknown
-        } = req.body ?? {};
+  try {
+    const body = req.body ?? {};
+    const rawLat = body.latitude ?? body.lat;
+    const rawLng = body.longitude ?? body.lng;
+    const rawOrigLat = body.originalLatitude;
+    const rawOrigLng = body.originalLongitude;
+    const placeId = typeof body.placeId === "string" && body.placeId.trim() ? body.placeId.trim() : null;
+    const locationSource = normalizeLocationSource(body.locationSource ?? body.source ?? (placeId ? "PLACE_SEARCH" : "DEVICE_GPS"));
+    const accuracyMeters =
+      body.accuracyMeters !== undefined && body.accuracyMeters !== null && !Number.isNaN(Number(body.accuracyMeters))
+        ? Math.round(Number(body.accuracyMeters))
+        : null;
+    const effectiveRole = String(body.userRole || body.role || "CUSTOMER").toUpperCase() as any;
 
-        const effectiveRole = (userRole || role || "CUSTOMER").toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
-        const parsedAccuracyMeters =
-            rawAccuracyMeters !== undefined && rawAccuracyMeters !== null && !isNaN(Number(rawAccuracyMeters))
-                ? Math.round(Number(rawAccuracyMeters))
-                : null;
-        const effectiveSource = typeof rawLocationSource === "string" && rawLocationSource.trim() ? rawLocationSource.trim() : undefined;
+    const coordCheck = isExactValidCoordinatePair(rawLat, rawLng);
+    let resolvedAddrResult = null;
+    let geocodeStatus = "NOT_ATTEMPTED";
+    let geocodeError: string | undefined;
 
-        let resolvedState = state?.trim();
-        let resolvedDistrict = district?.trim();
-        let resolvedCity = city?.trim();
-        let resolvedTown = town?.trim();
-        let resolvedServiceArea = serviceArea?.trim();
-        let postalCode = inputPostalCode?.trim();
-        let formattedAddress: string | undefined = undefined;
-        let resolvedPlaceId: string | undefined = undefined;
-        let resolvedAddressLine1: string | undefined = undefined;
-        let resolvedAddressLine2: string | undefined = undefined;
-        let resolvedCountry: string = "India";
-        let resolvedDoorNo: string | undefined = undefined;
-        let resolvedBuildingName: string | undefined = undefined;
-        let resolvedStreet: string | undefined = undefined;
-        let resolvedCross: string | undefined = undefined;
-        let resolvedNeighbourhood: string | undefined = inputNeighbourhood?.trim();
-        let resolvedArea: string | undefined = undefined;
-        let resolvedLocality: string | undefined = undefined;
-        let resolvedSublocality: string | undefined = inputSublocality?.trim();
-        let resolvedLandmark: string | undefined = undefined;
-        let resolvedNearestRoadName: string | undefined = undefined;
-        let resolvedSnappedRoadPoint: { lat: number; lng: number } | undefined = undefined;
-        let resolvedPrecision: string | undefined = undefined;
-        let resolvedHasMissingDoorNo: boolean | undefined = undefined;
-        let resolvedCandidateAreas: string[] = [];
-        let resolvedAddressCandidates: string[] = [];
-        let resolvedSelectedReason: string | undefined = undefined;
-        let resolvedEvaluatedCandidatesCount: number | undefined = undefined;
-        let resolvedCandidateScores: any[] | undefined = undefined;
-        let resolvedConfidence = computeLocationConfidence(parsedAccuracyMeters, effectiveSource);
-        let resolvedRequestId: string | undefined = undefined;
-        let resolvedProvenanceSource: string | undefined = effectiveSource;
-        let resolvedTimestamp: string = typeof rawTimestamp === "string" && rawTimestamp ? rawTimestamp : new Date().toISOString();
-        let geocodeStatus: string | undefined = undefined;
-        let geocodeError: string | undefined = undefined;
-
-        if (latitude !== undefined && longitude !== undefined && !isNaN(Number(latitude)) && !isNaN(Number(longitude))) {
-            const geocodeResult = await LocationResolutionService.resolveCoordinates({
-                latitude: Number(latitude),
-                longitude: Number(longitude),
-                accuracyMeters: parsedAccuracyMeters,
-                source: effectiveSource,
-                timestamp: rawTimestamp,
-            });
-            geocodeStatus = geocodeResult.geocodeStatus;
-            geocodeError = geocodeResult.geocodeError;
-            resolvedConfidence = geocodeResult.confidence;
-            resolvedRequestId = geocodeResult.requestId;
-            resolvedProvenanceSource = geocodeResult.locationSource;
-            resolvedTimestamp = geocodeResult.timestamp;
-            if (geocodeResult.geocodeStatus === "OK") {
-                // Selected coordinates are authoritative when Google reverse geocoding succeeded
-                resolvedState = geocodeResult.state || resolvedState || undefined;
-                resolvedDistrict = geocodeResult.district || resolvedDistrict || undefined;
-                resolvedCity = geocodeResult.city || resolvedCity || undefined;
-                resolvedServiceArea = geocodeResult.serviceArea || geocodeResult.area || geocodeResult.sublocality || resolvedServiceArea || undefined;
-                postalCode = geocodeResult.postalCode || postalCode;
-            }
-            formattedAddress = geocodeResult.formattedAddress;
-            resolvedPlaceId = geocodeResult.placeId;
-            resolvedAddressLine1 = geocodeResult.addressLine1;
-            resolvedAddressLine2 = geocodeResult.addressLine2;
-            resolvedCountry = geocodeResult.country || resolvedCountry || "India";
-            resolvedDoorNo = geocodeResult.doorNo;
-            resolvedBuildingName = geocodeResult.buildingName;
-            resolvedStreet = geocodeResult.street;
-            resolvedCross = geocodeResult.cross;
-            resolvedNeighbourhood = geocodeResult.neighbourhood || geocodeResult.area || resolvedNeighbourhood;
-            resolvedArea = geocodeResult.area;
-            resolvedLocality = geocodeResult.locality;
-            resolvedSublocality = geocodeResult.sublocality || resolvedSublocality;
-            resolvedLandmark = geocodeResult.landmark;
-            resolvedNearestRoadName = geocodeResult.nearestRoadName;
-            resolvedSnappedRoadPoint = geocodeResult.snappedRoadPoint;
-            resolvedPrecision = geocodeResult.precision;
-            resolvedHasMissingDoorNo = geocodeResult.hasMissingDoorNo;
-            resolvedCandidateAreas = geocodeResult.candidateAreas || [];
-            resolvedAddressCandidates = geocodeResult.addressCandidates || [];
-            resolvedSelectedReason = geocodeResult.selectedReason;
-            resolvedEvaluatedCandidatesCount = geocodeResult.evaluatedCandidatesCount;
-            resolvedCandidateScores = geocodeResult.candidateScores;
-        }
-
-        const serviceability = await ServiceabilityService.checkServiceability({
-            districtId,
-            townId,
-            localityId,
-            serviceAreaId,
-            stateId,
-            state: resolvedState,
-            district: resolvedDistrict,
-            city: resolvedCity,
-            town: resolvedTown,
-            serviceArea: resolvedServiceArea || locality,
-            neighbourhood: resolvedNeighbourhood || resolvedArea,
-            sublocality: resolvedSublocality,
-            locality: resolvedLocality || locality,
-            candidateAreas: resolvedCandidateAreas,
-            road: resolvedStreet || resolvedNearestRoadName || road || street,
-            address: formattedAddress || address,
-            placeId: resolvedPlaceId || placeId,
-            postalCode,
-            latitude: latitude !== undefined ? Number(latitude) : undefined,
-            longitude: longitude !== undefined ? Number(longitude) : undefined,
-            accuracyMeters: parsedAccuracyMeters,
-            locationSource: resolvedProvenanceSource,
-            userRole: effectiveRole,
-            source: typeof source === "string" ? source : undefined,
-            recordUnknown: recordUnknown !== false,
+    if (coordCheck.valid || placeId) {
+      try {
+        resolvedAddrResult = await AddressResolutionEngine.resolve({
+          latitude: coordCheck.valid ? coordCheck.latitude : undefined,
+          longitude: coordCheck.valid ? coordCheck.longitude : undefined,
+          placeId,
         });
+        geocodeStatus = resolvedAddrResult.geocodeStatus;
+        geocodeError = resolvedAddrResult.error;
+      } catch (err: any) {
+        geocodeStatus = "ERROR";
+        geocodeError = err?.message || "Address resolution failed";
+      }
+    }
 
-        const hasResolvedLocation = Boolean(
-            resolvedState ||
-            resolvedDistrict ||
-            resolvedCity ||
-            formattedAddress ||
-            resolvedAddressLine1 ||
-            resolvedNearestRoadName
-        );
+    const serviceability = await RegionalServiceabilityEngine.check({
+      latitude: resolvedAddrResult ? resolvedAddrResult.latitude : rawLat,
+      longitude: resolvedAddrResult ? resolvedAddrResult.longitude : rawLng,
+      originalLatitude: rawOrigLat ?? (coordCheck.valid ? coordCheck.latitude : undefined),
+      originalLongitude: rawOrigLng ?? (coordCheck.valid ? coordCheck.longitude : undefined),
+      accuracyMeters,
+      capturedAt: body.capturedAt ?? body.timestamp,
+      source: locationSource,
+      platform: body.platform,
+      appSource: body.source || body.appSource,
+      userRole: effectiveRole,
+      placeId: resolvedAddrResult?.placeId || placeId,
+      address: resolvedAddrResult?.address || undefined,
+      state: body.state,
+      district: body.district,
+      city: body.city,
+      town: body.town,
+      locality: body.locality,
+      pincode: body.postalCode ?? body.pincode,
+      recordUnknown: body.recordUnknown !== false,
+    });
 
-        res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json({
-            resolvedLocation: hasResolvedLocation ? {
-                requestId: resolvedRequestId || serviceability.requestId,
-                districtId: serviceability.districtId || districtId,
-                townId: serviceability.townId || townId,
-                serviceAreaId: serviceability.serviceAreaId || serviceAreaId,
-                doorNo: resolvedDoorNo,
-                buildingName: resolvedBuildingName,
-                street: resolvedStreet,
-                cross: resolvedCross,
-                neighbourhood: resolvedNeighbourhood,
-                area: resolvedArea,
-                locality: resolvedLocality,
-                sublocality: resolvedSublocality,
-                landmark: resolvedLandmark,
-                nearestRoadName: resolvedNearestRoadName,
-                snappedRoadPoint: resolvedSnappedRoadPoint,
-                addressLine1: resolvedAddressLine1,
-                addressLine2: resolvedAddressLine2,
-                state: resolvedState || "",
-                district: resolvedDistrict || "",
-                city: resolvedCity || "",
-                town: resolvedTown,
-                serviceArea: resolvedServiceArea,
-                postalCode,
-                country: resolvedCountry,
-                latitude: latitude !== undefined ? Number(latitude) : undefined,
-                longitude: longitude !== undefined ? Number(longitude) : undefined,
-                accuracyMeters: parsedAccuracyMeters,
-                confidence: resolvedConfidence,
-                locationSource: resolvedProvenanceSource,
-                timestamp: resolvedTimestamp,
-                formattedAddress,
-                placeId: resolvedPlaceId,
-                precision: resolvedPrecision,
-                hasMissingDoorNo: resolvedHasMissingDoorNo,
-                candidateAreas: resolvedCandidateAreas,
-                addressCandidates: resolvedAddressCandidates,
-                selectedReason: resolvedSelectedReason,
-                evaluatedCandidatesCount: resolvedEvaluatedCandidatesCount,
-                candidateScores: resolvedCandidateScores,
-                geocodeStatus,
-                geocodeError,
-            } : null,
+    const addr = resolvedAddrResult?.address || serviceability.address;
+    const finalLat = serviceability.location.selectedLatitude;
+    const finalLng = serviceability.location.selectedLongitude;
+
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({
+      success: true,
+      location: serviceability.location,
+      address: addr,
+      addressResolutionStatus: resolvedAddrResult?.addressResolutionStatus || serviceability.addressResolutionStatus,
+      geocodeStatus,
+      geocodeError,
+      // Unified compatibility shape for web/mobile consumers
+      resolvedLocation: addr || finalLat !== null
+        ? {
+            requestId: serviceability.requestId,
+            originalLatitude: serviceability.location.originalLatitude,
+            originalLongitude: serviceability.location.originalLongitude,
+            selectedLatitude: finalLat,
+            selectedLongitude: finalLng,
+            latitude: finalLat,
+            longitude: finalLng,
+            accuracyMeters: serviceability.location.accuracyMeters,
+            accuracyTier: serviceability.location.accuracyTier,
+            locationSource: serviceability.location.source,
+            placeId: serviceability.location.placeId,
+            addressResolutionStatus: resolvedAddrResult?.addressResolutionStatus || serviceability.addressResolutionStatus,
+            doorNo: addr?.houseNumber,
+            houseNumber: addr?.houseNumber,
+            buildingName: addr?.buildingName,
+            apartment: addr?.apartment,
+            establishment: addr?.establishment,
+            street: addr?.street,
+            locality: addr?.locality,
+            neighborhood: addr?.neighborhood,
+            neighbourhood: addr?.neighborhood,
+            area: addr?.locality || addr?.neighborhood,
+            sublocality: addr?.locality,
+            city: addr?.city || "",
+            district: addr?.district || "",
+            state: addr?.state || "",
+            postalCode: addr?.pincode,
+            pincode: addr?.pincode,
+            country: addr?.country || "",
+            formattedAddress: addr?.formattedAddress,
+            districtId: serviceability.hierarchy.district.id,
+            townId: serviceability.hierarchy.town.id,
+            serviceAreaId: serviceability.matchedArea?.id,
             geocodeStatus,
             geocodeError,
-            serviceability
-        });
-    } catch (error: any) {
-        console.error("RESOLVE LOCATION ERROR:", error);
-        return res.status(500).json({ message: error.message || "Internal Server Error" });
-    }
+          }
+        : null,
+      serviceability,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error?.message || "Internal Server Error" });
+  }
 };
 
 /**
  * GET /api/locations/search?q=...&city=...
- * Autocomplete & search for buildings, streets, areas, and localities
  */
 export const searchLocations = async (req: Request, res: Response) => {
-    try {
-        const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
-        const cityHint = typeof req.query.city === "string" ? req.query.city.trim() : undefined;
-        const sessionToken = typeof req.query.sessionToken === "string" ? req.query.sessionToken.trim() : undefined;
-        const latNum = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
-        const lngNum = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
-        const latitude = latNum !== undefined && Number.isFinite(latNum) ? latNum : undefined;
-        const longitude = lngNum !== undefined && Number.isFinite(lngNum) ? lngNum : undefined;
+  try {
+    const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    const cityHint = typeof req.query.city === "string" ? req.query.city.trim() : undefined;
+    const sessionToken = typeof req.query.sessionToken === "string" ? req.query.sessionToken.trim() : undefined;
+    const latNum = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
+    const lngNum = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
+    const latitude = latNum !== undefined && Number.isFinite(latNum) ? latNum : undefined;
+    const longitude = lngNum !== undefined && Number.isFinite(lngNum) ? lngNum : undefined;
 
-        if (!query || query.length < 2) {
-            return res.status(200).json({ results: [] });
-        }
-
-        const results = await ServiceabilityService.searchAddress(query, cityHint, {
-            sessionToken,
-            latitude,
-            longitude,
-        });
-        return res.status(200).json({ results });
-    } catch (error: any) {
-        console.error("SEARCH LOCATIONS ERROR:", error);
-        return res.status(500).json({ message: error.message || "Failed to search locations", results: [] });
+    if (!query || query.length < 2) {
+      return res.status(200).json({ results: [] });
     }
+
+    const { suggestions, error } = await AddressResolutionEngine.searchPlaces({
+      query,
+      cityHint,
+      sessionToken,
+      latitude,
+      longitude,
+    });
+
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({ results: suggestions, error });
+  } catch (error: any) {
+    return res.status(500).json({ message: error?.message || "Failed to search locations", results: [] });
+  }
 };
 
 /**
  * GET /api/locations/place-details?placeId=...&sessionToken=...
- * Resolves full structured address & coordinates via Places API (New)
  */
 export const getPlaceDetails = async (req: Request, res: Response) => {
-    try {
-        const placeId = typeof req.query.placeId === "string" ? req.query.placeId.trim() : "";
-        const sessionToken = typeof req.query.sessionToken === "string" ? req.query.sessionToken.trim() : undefined;
-        const userRole = typeof req.query.userRole === "string" ? req.query.userRole.trim().toUpperCase() : "CUSTOMER";
+  try {
+    const placeId = typeof req.query.placeId === "string" ? req.query.placeId.trim() : "";
+    const sessionToken = typeof req.query.sessionToken === "string" ? req.query.sessionToken.trim() : undefined;
+    const userRole = typeof req.query.userRole === "string" ? req.query.userRole.trim().toUpperCase() : "CUSTOMER";
 
-        if (!placeId) {
-            return res.status(400).json({ message: "placeId query parameter is required" });
-        }
-
-        const { place, error } = await LocationResolutionService.getPlaceDetails(placeId, sessionToken);
-        if (!place) {
-            const statusCode = error === "QUOTA_EXCEEDED" ? 429 : 404;
-            return res.status(statusCode).json({
-                message: error === "QUOTA_EXCEEDED"
-                    ? "Location search quota exceeded. Please try again or adjust the pin manually."
-                    : "Unable to resolve details for the selected place.",
-                error,
-            });
-        }
-
-        const serviceability = await ServiceabilityService.checkServiceability({
-            state: place.state,
-            district: place.district || place.city,
-            city: place.city,
-            serviceArea: place.area || place.sublocality,
-            neighbourhood: place.neighborhood || place.area,
-            sublocality: place.sublocality,
-            locality: place.locality,
-            candidateAreas: [place.area, place.sublocality, place.neighborhood].filter(Boolean) as string[],
-            road: place.street,
-            address: place.formattedAddress,
-            placeId: place.placeId,
-            postalCode: place.postalCode,
-            latitude: place.latitude,
-            longitude: place.longitude,
-            locationSource: "GOOGLE_PLACES",
-            userRole: (userRole === "SELLER" ? "SELLER" : userRole === "DELIVERY" ? "DELIVERY" : userRole === "ADMIN" ? "ADMIN" : userRole === "GUEST" ? "GUEST" : "CUSTOMER"),
-            recordUnknown: userRole !== "ADMIN",
-        });
-
-        res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json({
-            place,
-            serviceability,
-        });
-    } catch (error: any) {
-        console.error("PLACE DETAILS ERROR:", error);
-        return res.status(500).json({ message: error.message || "Failed to fetch place details" });
+    if (!placeId) {
+      return res.status(400).json({ message: "placeId query parameter is required" });
     }
+
+    const { place, error } = await AddressResolutionEngine.getPlaceDetails(placeId, sessionToken);
+    if (!place) {
+      const statusCode = error === "QUOTA_EXCEEDED" ? 429 : 404;
+      return res.status(statusCode).json({
+        message:
+          error === "QUOTA_EXCEEDED"
+            ? "Location search quota exceeded. Please try again or place your pin manually."
+            : "Unable to resolve details for the selected place.",
+        error,
+      });
+    }
+
+    const serviceability = await RegionalServiceabilityEngine.check({
+      latitude: place.latitude,
+      longitude: place.longitude,
+      originalLatitude: place.latitude,
+      originalLongitude: place.longitude,
+      source: "PLACE_SEARCH",
+      placeId: place.placeId,
+      address: place.address,
+      userRole: (["SELLER", "DELIVERY", "ADMIN", "GUEST"].includes(userRole) ? userRole : "CUSTOMER") as any,
+      recordUnknown: userRole !== "ADMIN",
+    });
+
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({
+      place: {
+        ...place,
+        // Flat address fields for backward consumer convenience alongside place.address
+        houseNumber: place.address.houseNumber,
+        doorNo: place.address.houseNumber,
+        buildingName: place.address.buildingName,
+        apartment: place.address.apartment,
+        establishment: place.address.establishment,
+        street: place.address.street,
+        locality: place.address.locality,
+        neighborhood: place.address.neighborhood,
+        area: place.address.locality || place.address.neighborhood,
+        sublocality: place.address.locality,
+        city: place.address.city || "",
+        district: place.address.district || "",
+        state: place.address.state || "",
+        postalCode: place.address.pincode,
+        pincode: place.address.pincode,
+        country: place.address.country || "",
+      },
+      serviceability,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ message: error?.message || "Failed to fetch place details" });
+  }
 };
 
 /**
- * POST /api/locations/check-serviceability
- * Also supports query params when called as GET
- */
-export const checkServiceability = async (req: Request, res: Response) => {
-    try {
-        const sourceObj = req.method === "GET" ? req.query : req.body ?? {};
-        const {
-            districtId,
-            townId,
-            localityId,
-            serviceAreaId,
-            stateId,
-            state,
-            district,
-            city,
-            town,
-            serviceArea,
-            locality,
-            neighbourhood,
-            sublocality,
-            area,
-            candidateAreas,
-            road,
-            street,
-            postalCode,
-            pincode,
-            address,
-            placeId,
-            latitude,
-            longitude,
-            lat,
-            lng,
-            accuracyMeters,
-            locationSource,
-            userRole,
-            role,
-            source,
-            recordUnknown
-        } = sourceObj;
-
-        const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
-        const effectiveLat = latitude !== undefined ? Number(latitude) : (lat !== undefined ? Number(lat) : undefined);
-        const effectiveLng = longitude !== undefined ? Number(longitude) : (lng !== undefined ? Number(lng) : undefined);
-        const effectiveAccuracy = accuracyMeters !== undefined && accuracyMeters !== null && !isNaN(Number(accuracyMeters))
-            ? Math.round(Number(accuracyMeters))
-            : undefined;
-        const shouldRecordUnknown = recordUnknown === "false" || recordUnknown === false ? false : true;
-        const parsedCandidates = Array.isArray(candidateAreas)
-            ? candidateAreas.map((c: any) => String(c).trim()).filter(Boolean)
-            : typeof candidateAreas === "string"
-            ? candidateAreas.split(",").map((c) => c.trim()).filter(Boolean)
-            : undefined;
-
-        const result = await ServiceabilityService.checkServiceability({
-            districtId: districtId ? String(districtId).trim() : undefined,
-            townId: townId ? String(townId).trim() : undefined,
-            localityId: localityId ? String(localityId).trim() : undefined,
-            serviceAreaId: serviceAreaId ? String(serviceAreaId).trim() : undefined,
-            stateId: stateId ? String(stateId).trim() : undefined,
-            state: state ? String(state).trim() : undefined,
-            district: district ? String(district).trim() : undefined,
-            city: city ? String(city).trim() : undefined,
-            town: town ? String(town).trim() : undefined,
-            serviceArea: serviceArea ? String(serviceArea).trim() : undefined,
-            locality: locality ? String(locality).trim() : undefined,
-            neighbourhood: neighbourhood ? String(neighbourhood).trim() : undefined,
-            sublocality: sublocality ? String(sublocality).trim() : undefined,
-            area: area ? String(area).trim() : undefined,
-            candidateAreas: parsedCandidates,
-            road: (road || street) ? String(road || street).trim() : undefined,
-            postalCode: (postalCode || pincode) ? String(postalCode || pincode).trim() : undefined,
-            address: address ? String(address).trim() : undefined,
-            placeId: placeId ? String(placeId).trim() : undefined,
-            latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
-            longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
-            accuracyMeters: effectiveAccuracy,
-            locationSource: locationSource ? String(locationSource).trim() : undefined,
-            userRole: effectiveRole,
-            source: source ? String(source).trim() : undefined,
-            recordUnknown: shouldRecordUnknown
-        });
-
-        res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json(result);
-    } catch (error: any) {
-        console.error("CHECK SERVICEABILITY ERROR:", error);
-        return res.status(500).json({ message: error.message || "Internal Server Error" });
-    }
-};
-
-/**
- * GET /api/serviceability/check & POST /api/serviceability/check
- * Canonical Single Source of Truth availability endpoint.
+ * GET|POST /api/serviceability/check & /api/locations/check-serviceability
  */
 export const checkCanonicalServiceability = async (req: Request, res: Response) => {
-    try {
-        const sourceObj = req.method === "GET" ? req.query : req.body ?? {};
-        const {
-            districtId,
-            townId,
-            localityId,
-            serviceAreaId,
-            stateId,
-            state,
-            district,
-            city,
-            town,
-            serviceArea,
-            locality,
-            neighbourhood,
-            sublocality,
-            area,
-            candidateAreas,
-            road,
-            street,
-            postalCode,
-            pincode,
-            address,
-            placeId,
-            latitude,
-            longitude,
-            lat,
-            lng,
-            accuracyMeters,
-            locationSource,
-            userRole,
-            role,
-            source,
-            recordUnknown
-        } = sourceObj;
+  try {
+    const src = req.method === "GET" ? req.query : req.body ?? {};
+    const rawLat = src.latitude ?? src.lat;
+    const rawLng = src.longitude ?? src.lng;
+    const rawOrigLat = src.originalLatitude;
+    const rawOrigLng = src.originalLongitude;
 
-        const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
-        const effectiveLat = latitude !== undefined ? Number(latitude) : (lat !== undefined ? Number(lat) : undefined);
-        const effectiveLng = longitude !== undefined ? Number(longitude) : (lng !== undefined ? Number(lng) : undefined);
-        const effectiveAccuracy = accuracyMeters !== undefined && accuracyMeters !== null && !isNaN(Number(accuracyMeters))
-            ? Math.round(Number(accuracyMeters))
-            : undefined;
-        const shouldRecordUnknown = recordUnknown === "false" || recordUnknown === false ? false : true;
-        const parsedCandidates = Array.isArray(candidateAreas)
-            ? candidateAreas.map((c: any) => String(c).trim()).filter(Boolean)
-            : typeof candidateAreas === "string"
-            ? candidateAreas.split(",").map((c) => c.trim()).filter(Boolean)
-            : undefined;
+    const effectiveAccuracy =
+      src.accuracyMeters !== undefined && src.accuracyMeters !== null && !Number.isNaN(Number(src.accuracyMeters))
+        ? Math.round(Number(src.accuracyMeters))
+        : null;
 
-        const result = await ServiceabilityService.checkServiceability({
-            districtId: districtId ? String(districtId).trim() : undefined,
-            townId: townId ? String(townId).trim() : undefined,
-            localityId: localityId ? String(localityId).trim() : undefined,
-            serviceAreaId: serviceAreaId ? String(serviceAreaId).trim() : undefined,
-            stateId: stateId ? String(stateId).trim() : undefined,
-            state: state ? String(state).trim() : undefined,
-            district: district ? String(district).trim() : undefined,
-            city: city ? String(city).trim() : undefined,
-            town: town ? String(town).trim() : undefined,
-            serviceArea: serviceArea ? String(serviceArea).trim() : undefined,
-            locality: locality ? String(locality).trim() : undefined,
-            neighbourhood: neighbourhood ? String(neighbourhood).trim() : undefined,
-            sublocality: sublocality ? String(sublocality).trim() : undefined,
-            area: area ? String(area).trim() : undefined,
-            candidateAreas: parsedCandidates,
-            road: (road || street) ? String(road || street).trim() : undefined,
-            postalCode: (postalCode || pincode) ? String(postalCode || pincode).trim() : undefined,
-            address: address ? String(address).trim() : undefined,
-            placeId: placeId ? String(placeId).trim() : undefined,
-            latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
-            longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
-            accuracyMeters: effectiveAccuracy,
-            locationSource: locationSource ? String(locationSource).trim() : undefined,
-            userRole: effectiveRole,
-            source: source ? String(source).trim() : undefined,
-            recordUnknown: shouldRecordUnknown
-        });
+    const result = await RegionalServiceabilityEngine.check({
+      latitude: rawLat,
+      longitude: rawLng,
+      originalLatitude: rawOrigLat,
+      originalLongitude: rawOrigLng,
+      accuracyMeters: effectiveAccuracy,
+      capturedAt: src.capturedAt ? String(src.capturedAt) : undefined,
+      source: src.source ? String(src.source) : undefined,
+      locationSource: src.locationSource ? String(src.locationSource) : undefined,
+      platform: src.platform ? String(src.platform) : undefined,
+      appSource: src.appSource ? String(src.appSource) : undefined,
+      userRole: (src.userRole || src.role || "CUSTOMER").toString().toUpperCase() as any,
+      placeId: src.placeId ? String(src.placeId).trim() : undefined,
+      address: src.address && typeof src.address === "object" ? src.address : undefined,
+      stateId: src.stateId ? String(src.stateId).trim() : undefined,
+      districtId: src.districtId ? String(src.districtId).trim() : undefined,
+      townId: src.townId ? String(src.townId).trim() : undefined,
+      localityId: src.localityId ? String(src.localityId).trim() : undefined,
+      serviceAreaId: src.serviceAreaId ? String(src.serviceAreaId).trim() : undefined,
+      state: src.state ? String(src.state).trim() : undefined,
+      district: src.district ? String(src.district).trim() : undefined,
+      city: src.city ? String(src.city).trim() : undefined,
+      town: src.town ? String(src.town).trim() : undefined,
+      locality: (src.locality || src.serviceArea || src.area) ? String(src.locality || src.serviceArea || src.area).trim() : undefined,
+      pincode: (src.pincode || src.postalCode) ? String(src.pincode || src.postalCode).trim() : undefined,
+      recordUnknown: src.recordUnknown === "false" || src.recordUnknown === false ? false : true,
+    });
 
-        res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json({
-            ...result,
-            serviceable: result.isServiceable,
-            status: result.status,
-            detailStatus: result.detailStatus,
-            reason: result.reason || result.inheritedStatus,
-        });
-    } catch (error: any) {
-        console.error("CANONICAL SERVICEABILITY CHECK ERROR:", error);
-        return res.status(500).json({ message: error.message || "Internal Server Error" });
-    }
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({
+      ...result,
+      // Canonical top-level compatibility accessors
+      isServiceable: result.serviceable,
+      availabilityStatus: result.status,
+      detailStatus:
+        result.reason === "DISABLED_BY_STATE"
+          ? "STATE_DISABLED"
+          : [
+              "DISABLED_BY_DISTRICT",
+              "DISTRICT_MAINTENANCE",
+              "DISTRICT_COMING_SOON",
+              "CUSTOMER_DISABLED_BY_DISTRICT",
+              "SELLER_DISABLED_BY_DISTRICT",
+              "DELIVERY_DISABLED_BY_DISTRICT",
+            ].includes(result.reason)
+          ? "DISTRICT_DISABLED"
+          : ["DISABLED_BY_CITY_TOWN", "TOWN_COMING_SOON"].includes(result.reason)
+          ? "TOWN_DISABLED"
+          : result.reason === "DISABLED_BY_LOCALITY"
+          ? "LOCALITY_DISABLED"
+          : ["DISABLED_BY_SERVICE_AREA", "DISABLED_BY_POLYGON_GEOMETRY", "DELIVERY_DISABLED_BY_SERVICE_AREA"].includes(
+              result.reason
+            )
+          ? "SERVICE_AREA_DISABLED"
+          : result.status,
+      inheritedStatus:
+        result.reason === "DISABLED_BY_CITY_TOWN" || result.reason === "TOWN_COMING_SOON"
+          ? "DISABLED_BY_CITY"
+          : result.status === "DISABLED"
+          ? result.reason
+          : result.status === "AVAILABLE"
+          ? "ACTIVE"
+          : result.status,
+      coordinates:
+        result.location.selectedLatitude !== null && result.location.selectedLongitude !== null
+          ? { lat: result.location.selectedLatitude, lng: result.location.selectedLongitude }
+          : null,
+      configurationVersion: result.configVersion,
+      matchedServiceArea: result.matchedArea,
+      overlappingServiceAreas: result.overlappingAreas,
+      latitude: result.location.selectedLatitude,
+      longitude: result.location.selectedLongitude,
+      state: result.address?.state,
+      district: result.hierarchy.district.name || result.address?.district,
+      city: result.address?.city || result.hierarchy.town.name,
+      town: result.hierarchy.town.name,
+      locality: result.hierarchy.locality.name || result.address?.locality,
+      serviceArea: result.matchedArea?.name,
+      serviceAreaId: result.matchedArea?.id,
+      districtId: result.hierarchy.district.id,
+      townId: result.hierarchy.town.id,
+      localityId: result.hierarchy.locality.id,
+      pincode: result.address?.pincode,
+      postalCode: result.address?.pincode,
+      allowCustomerBrowsing: result.capabilities.allowCustomerBrowsing,
+      allowCustomerOrdering: result.capabilities.allowCustomerOrdering,
+      allowSellerRegistration: result.capabilities.allowSellerRegistration,
+      allowShopCreation: result.capabilities.allowShopCreation,
+      deliveryEnabled: result.capabilities.deliveryEnabled,
+    });
+  } catch (error: any) {
+    return res.status(500).json({
+      success: false,
+      serviceable: false,
+      status: "SERVICEABILITY_CHECK_FAILED",
+      reason: "SERVICEABILITY_CHECK_FAILED",
+      message: error?.message || "Unable to verify serviceability.",
+    });
+  }
 };
 
-export const getLocationConfigVersion = async (req: Request, res: Response) => {
-    try {
-        const version = await LocationConfigService.getVersion();
-        res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json({
-            version,
-            configurationVersion: version,
-            backendVersion: getBackendVersion(),
-            timestamp: new Date().toISOString(),
-        });
-    } catch (error: any) {
-        return res.status(500).json({ message: error.message || "Internal Server Error" });
-    }
+export const checkServiceability = checkCanonicalServiceability;
+
+export const getLocationConfigVersion = async (_req: Request, res: Response) => {
+  try {
+    const version = await LocationConfigService.getVersion();
+    const policy = await ConfigurationVersionService.getPolicy();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({
+      version,
+      configurationVersion: version,
+      policy,
+      backendVersion: getBackendVersion(),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error: any) {
+    return res.status(500).json({ message: error?.message || "Internal Server Error" });
+  }
 };
 
 export const getLocationDiagnostics = async (req: Request, res: Response) => {
-    try {
-        const limit = req.query.limit ? Math.min(200, Math.max(1, Number(req.query.limit))) : 50;
-        const appSource = typeof req.query.appSource === "string" ? req.query.appSource.trim() : undefined;
-        const status = typeof req.query.status === "string" ? req.query.status.trim() : undefined;
-        const items = await LocationDiagnosticsService.getRecent({ limit, appSource, status });
-        res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json({
-            backendVersion: getBackendVersion(),
-            count: items.length,
-            items,
-        });
-    } catch (error: any) {
-        return res.status(500).json({ message: error.message || "Internal Server Error" });
-    }
+  try {
+    const limit = req.query.limit ? Math.min(200, Math.max(1, Number(req.query.limit))) : 50;
+    const appSource = typeof req.query.appSource === "string" ? req.query.appSource.trim() : undefined;
+    const status = typeof req.query.status === "string" ? req.query.status.trim() : undefined;
+    const items = await LocationDiagnosticsEngine.getRecent({ limit, appSource, status });
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({
+      backendVersion: getBackendVersion(),
+      count: items.length,
+      items,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ message: error?.message || "Internal Server Error" });
+  }
 };
 
-/**
- * GET /api/locations/available-cities
- * List all currently available and serviceable cities/districts dynamically from backend
- * Supports ?role=CUSTOMER (default) and ?role=SELLER
- */
 export const getAvailableCities = async (req: Request, res: Response) => {
-    try {
-        const role = (req.query.role || req.query.userRole || "CUSTOMER").toString().toUpperCase();
+  try {
+    const role = String(req.query.role || req.query.userRole || "CUSTOMER").toUpperCase();
+    const activeStates = await prisma.state.findMany({
+      where: { isActive: true },
+      select: { id: true, name: true },
+      orderBy: { name: "asc" },
+    });
 
-        const activeStates = await prisma.state.findMany({
-            where: { isActive: true },
-            select: { id: true, name: true },
-            orderBy: { name: "asc" }
-        });
-
-        const districtWhere: any = {
-            isActive: true,
-            maintenanceMode: false,
-            launchStatus: "LAUNCHED",
-        };
-
-        if (activeStates.length > 0) {
-            districtWhere.state = { in: activeStates.map(s => s.name) };
-        }
-
-        if (role === "CUSTOMER") {
-            districtWhere.isCustomerEnabled = true;
-        } else if (role === "SELLER") {
-            districtWhere.isSellerEnabled = true;
-        }
-
-        const activeDistricts = await prisma.city.findMany({
-            where: districtWhere,
-            select: {
-                id: true,
-                name: true,
-                displayName: true,
-                state: true,
-                isCustomerEnabled: true,
-                isSellerEnabled: true,
-                isDeliveryEnabled: true,
-                displayOrder: true,
-            },
-            orderBy: [{ displayOrder: "asc" }, { name: "asc" }]
-        });
-
-        const cities = activeDistricts.map(d => ({
-            id: d.id,
-            name: d.displayName || d.name,
-            canonicalName: d.name,
-            state: d.state,
-            isCustomerEnabled: d.isCustomerEnabled,
-            isSellerEnabled: d.isSellerEnabled,
-            isDeliveryEnabled: d.isDeliveryEnabled,
-        }));
-
-        const configurationVersion = await LocationConfigService.getVersion();
-        res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json({
-            cities,
-            states: activeStates,
-            totalAvailable: cities.length,
-            configurationVersion,
-        });
-    } catch (error: any) {
-        console.error("GET AVAILABLE CITIES ERROR:", error);
-        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    const districtWhere: any = {
+      isActive: true,
+      maintenanceMode: false,
+      launchStatus: "LAUNCHED",
+    };
+    if (activeStates.length > 0) {
+      districtWhere.state = { in: activeStates.map((s) => s.name) };
     }
+    if (role === "CUSTOMER") districtWhere.isCustomerEnabled = true;
+    else if (role === "SELLER") districtWhere.isSellerEnabled = true;
+    else if (role === "DELIVERY") districtWhere.isDeliveryEnabled = true;
+
+    const activeDistricts = await prisma.city.findMany({
+      where: districtWhere,
+      select: {
+        id: true,
+        name: true,
+        displayName: true,
+        state: true,
+        isCustomerEnabled: true,
+        isSellerEnabled: true,
+        isDeliveryEnabled: true,
+        displayOrder: true,
+      },
+      orderBy: [{ displayOrder: "asc" }, { name: "asc" }],
+    });
+
+    const cities = activeDistricts.map((d) => ({
+      id: d.id,
+      name: d.displayName || d.name,
+      canonicalName: d.name,
+      state: d.state,
+      isCustomerEnabled: d.isCustomerEnabled,
+      isSellerEnabled: d.isSellerEnabled,
+      isDeliveryEnabled: d.isDeliveryEnabled,
+    }));
+
+    const configurationVersion = await ConfigurationVersionService.getVersion();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({
+      cities,
+      states: activeStates,
+      totalAvailable: cities.length,
+      configurationVersion,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ message: error?.message || "Internal Server Error" });
+  }
 };
 
-/**
- * POST /api/locations/request
- * Submit a customer or seller request to launch in their city
- */
 export const submitLocationRequest = async (req: Request, res: Response) => {
-    try {
-        const {
-            requestType = "CUSTOMER",
-            source,
-            name,
-            requesterName,
-            email,
-            requesterEmail,
-            phone,
-            requesterPhone,
-            state,
-            district,
-            city,
-            locality,
-            road,
-            address,
-            postalCode,
-            placeId,
-            latitude,
-            longitude,
-            notes
-        } = req.body ?? {};
+  try {
+    const {
+      requestType = "CUSTOMER",
+      source,
+      name,
+      requesterName,
+      email,
+      requesterEmail,
+      phone,
+      requesterPhone,
+      state,
+      district,
+      city,
+      locality,
+      road,
+      address,
+      postalCode,
+      placeId,
+      latitude,
+      longitude,
+      notes,
+    } = req.body ?? {};
 
-        let customerId = (req as any).customerId;
-        let sellerId = (req as any).sellerId;
+    let customerId = (req as any).customerId;
+    let sellerId = (req as any).sellerId;
 
-        if (!customerId && req.cookies?.customer_session) {
-            try {
-                const { verifyAccessToken } = await import("../../../config/token.js");
-                const decoded = verifyAccessToken(req.cookies.customer_session) as any;
-                if (decoded?.id) customerId = decoded.id;
-            } catch {}
-        }
-
-        if (!sellerId && req.cookies?.seller_session) {
-            try {
-                const { verifyAccessToken } = await import("../../../config/token.js");
-                const decoded = verifyAccessToken(req.cookies.seller_session) as any;
-                if (decoded?.id) sellerId = decoded.id;
-            } catch {}
-        }
-
-        const result = await ServiceabilityService.submitLocationRequest({
-            requestType: requestType === "SELLER" ? "SELLER" : requestType === "DELIVERY" ? "DELIVERY" : "CUSTOMER",
-            source,
-            customerId,
-            sellerId,
-            name: name || requesterName,
-            email: email || requesterEmail,
-            phone: phone || requesterPhone,
-            state,
-            district,
-            city,
-            locality,
-            road,
-            address,
-            postalCode,
-            placeId,
-            latitude: latitude !== undefined ? Number(latitude) : undefined,
-            longitude: longitude !== undefined ? Number(longitude) : undefined,
-            notes
-        });
-
-        return res.status(201).json(result);
-    } catch (error: any) {
-        console.error("SUBMIT LOCATION REQUEST ERROR:", error);
-        return res.status(400).json({ message: error.message || "Unable to submit location request" });
+    if (!customerId && req.cookies?.customer_session) {
+      try {
+        const { verifyAccessToken } = await import("../../../config/token.js");
+        const decoded = verifyAccessToken(req.cookies.customer_session) as any;
+        if (decoded?.id) customerId = decoded.id;
+      } catch {}
     }
+
+    if (!sellerId && req.cookies?.seller_session) {
+      try {
+        const { verifyAccessToken } = await import("../../../config/token.js");
+        const decoded = verifyAccessToken(req.cookies.seller_session) as any;
+        if (decoded?.id) sellerId = decoded.id;
+      } catch {}
+    }
+
+    const result = await ServiceabilityService.submitLocationRequest({
+      requestType: requestType === "SELLER" ? "SELLER" : requestType === "DELIVERY" ? "DELIVERY" : "CUSTOMER",
+      source,
+      customerId,
+      sellerId,
+      name: name || requesterName,
+      email: email || requesterEmail,
+      phone: phone || requesterPhone,
+      state,
+      district,
+      city,
+      locality,
+      road,
+      address,
+      postalCode,
+      placeId,
+      latitude: latitude !== undefined && latitude !== null ? Number(latitude) : undefined,
+      longitude: longitude !== undefined && longitude !== null ? Number(longitude) : undefined,
+      notes,
+    });
+
+    return res.status(201).json(result);
+  } catch (error: any) {
+    return res.status(400).json({ message: error?.message || "Unable to submit location request" });
+  }
 };
 
-/**
- * GET /api/locations/states
- */
-export const getStatesList = async (req: Request, res: Response) => {
-    try {
-        const states = await prisma.state.findMany({
-            where: { isActive: true },
-            select: { id: true, name: true },
-            orderBy: { name: "asc" }
-        });
-        const configurationVersion = await LocationConfigService.getVersion();
-        res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json({ states, configurationVersion });
-    } catch (error: any) {
-        return res.status(500).json({ message: error.message || "Internal Server Error" });
-    }
+export const getStatesList = async (_req: Request, res: Response) => {
+  try {
+    const states = await prisma.state.findMany({
+      where: { isActive: true },
+      select: { id: true, name: true },
+      orderBy: { name: "asc" },
+    });
+    const configurationVersion = await ConfigurationVersionService.getVersion();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({ states, configurationVersion });
+  } catch (error: any) {
+    return res.status(500).json({ message: error?.message || "Internal Server Error" });
+  }
 };
 
-/**
- * GET /api/locations/districts
- */
 export const getDistrictsList = async (req: Request, res: Response) => {
-    try {
-        const stateName = req.query.state as string;
-        if (!stateName) {
-            return res.status(400).json({ message: "state query parameter is required" });
-        }
-
-        const districts = await prisma.city.findMany({
-            where: {
-                state: { equals: stateName.trim(), mode: "insensitive" },
-                isActive: true
-            },
-            select: { id: true, name: true, displayName: true, state: true },
-            orderBy: [{ displayOrder: "asc" }, { name: "asc" }]
-        });
-
-        const configurationVersion = await LocationConfigService.getVersion();
-        res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json({ districts, configurationVersion });
-    } catch (error: any) {
-        return res.status(500).json({ message: error.message || "Internal Server Error" });
+  try {
+    const stateName = req.query.state as string;
+    if (!stateName) {
+      return res.status(400).json({ message: "state query parameter is required" });
     }
+    const districts = await prisma.city.findMany({
+      where: {
+        state: { equals: stateName.trim(), mode: "insensitive" },
+        isActive: true,
+      },
+      select: { id: true, name: true, displayName: true, state: true },
+      orderBy: [{ displayOrder: "asc" }, { name: "asc" }],
+    });
+    const configurationVersion = await ConfigurationVersionService.getVersion();
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({ districts, configurationVersion });
+  } catch (error: any) {
+    return res.status(500).json({ message: error?.message || "Internal Server Error" });
+  }
 };

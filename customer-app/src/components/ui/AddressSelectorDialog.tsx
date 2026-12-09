@@ -132,7 +132,7 @@ export function AddressSelectorDialog() {
 
     invalidateLocationQueries();
     const status = useLocationStore.getState().availabilityStatus;
-    if (!serviceable && status !== 'LOCATION_VERIFICATION_REQUIRED' && status !== 'LOCATION_REQUIRED') {
+    if (!serviceable && (status === 'DISABLED' || status === 'UNCONFIGURED' || status === 'COMING_SOON')) {
       setComingSoon(true, addr.state, addr.district || addr.city);
       return;
     }
@@ -178,7 +178,7 @@ export function AddressSelectorDialog() {
       );
       invalidateLocationQueries();
       const status = useLocationStore.getState().availabilityStatus;
-      if (!serviceable && status !== 'LOCATION_VERIFICATION_REQUIRED' && status !== 'LOCATION_REQUIRED') {
+      if (!serviceable && (status === 'DISABLED' || status === 'UNCONFIGURED' || status === 'COMING_SOON')) {
         setComingSoon(true, stateVal, districtVal);
         return;
       }

@@ -1,4 +1,5 @@
-import axiosInstance from './api.service';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import axiosInstance, { STORAGE_KEYS } from './api.service';
 import { API_ROUTES } from '../config/api';
 
 export interface Shop {
@@ -24,28 +25,27 @@ export interface Shop {
   categories?: any[];
 }
 
-let cachedFeaturedShops: Shop[] | null = null;
-let featuredShopsFetchedAt = 0;
+let cachedFeaturedShops: { key: string; shops: Shop[]; fetchedAt: number } | null = null;
 const FEATURED_SHOPS_CACHE_TTL = 3 * 60 * 1000;
 
 export const shopService = {
   getFeaturedShops: async (limit: number = 24): Promise<{ shops: Shop[] }> => {
     const now = Date.now();
-    if (cachedFeaturedShops && (now - featuredShopsFetchedAt < FEATURED_SHOPS_CACHE_TTL)) {
-      return { shops: cachedFeaturedShops };
+    const state = (await AsyncStorage.getItem(STORAGE_KEYS.LOCATION_STATE)) || '';
+    const district = (await AsyncStorage.getItem(STORAGE_KEYS.LOCATION_DISTRICT)) || '';
+    const cacheKey = `${state}::${district}::${limit}`;
+    if (cachedFeaturedShops && cachedFeaturedShops.key === cacheKey && (now - cachedFeaturedShops.fetchedAt < FEATURED_SHOPS_CACHE_TTL)) {
+      return { shops: cachedFeaturedShops.shops };
     }
     try {
       const res = await axiosInstance.get(API_ROUTES.shops.featured, {
         params: { limit },
       });
       const list = res.data?.shops || res.data || [];
-      if (list.length > 0) {
-        cachedFeaturedShops = list;
-        featuredShopsFetchedAt = now;
-      }
+      cachedFeaturedShops = { key: cacheKey, shops: list, fetchedAt: now };
       return { shops: list };
     } catch {
-      return { shops: cachedFeaturedShops || [] };
+      return { shops: cachedFeaturedShops?.key === cacheKey ? cachedFeaturedShops.shops : [] };
     }
   },
 

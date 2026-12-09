@@ -47,18 +47,7 @@ function RequestMapInspectorModal({
   const lng = request.longitude !== null && request.longitude !== undefined ? Number(request.longitude) : null;
 
   const [mode, setMode] = useState<'CREATE' | 'ASSIGN'>('CREATE');
-  const [polygon, setPolygon] = useState<Array<{ lat: number; lng: number }>>(() => {
-    if (lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng)) {
-      const d = 0.008;
-      return [
-        { lat: Number((lat - d).toFixed(6)), lng: Number((lng - d).toFixed(6)) },
-        { lat: Number((lat - d).toFixed(6)), lng: Number((lng + d).toFixed(6)) },
-        { lat: Number((lat + d).toFixed(6)), lng: Number((lng + d).toFixed(6)) },
-        { lat: Number((lat + d).toFixed(6)), lng: Number((lng - d).toFixed(6)) },
-      ];
-    }
-    return [];
-  });
+  const [polygon, setPolygon] = useState<Array<{ lat: number; lng: number }>>([]);
 
   const matchedDistrict = districts.find(
     (d) => d.name?.toLowerCase() === String(request.district || request.city || '').toLowerCase()
@@ -91,10 +80,11 @@ function RequestMapInspectorModal({
     loadGoogleMapsBrowserApi()
       .then((google) => {
         if (!active || !mapRef.current) return;
-        const center = lat !== null && lng !== null ? { lat, lng } : { lat: 12.2958, lng: 76.6394 };
+        const hasPoint = lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng);
+        const center = hasPoint ? { lat, lng } : { lat: 20.5937, lng: 78.9629 };
         const map = new google.maps.Map(mapRef.current, {
           center,
-          zoom: 14,
+          zoom: hasPoint ? 14 : 5,
           styles: ATLAS_DARK_MAP_STYLES,
           mapTypeControl: false,
           streetViewControl: false,

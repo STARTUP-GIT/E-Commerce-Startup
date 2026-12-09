@@ -15,6 +15,7 @@ import { MapPin, Plus, Trash2, Filter, AlertCircle, Sliders, Search, Compass, Li
 import { useForm } from 'react-hook-form';
 import { DistrictDetailModal } from './DistrictDetailModal';
 import { CoverageDiagnosticsTool } from './CoverageDiagnosticsTool';
+import { RegionHierarchyDashboard } from './RegionHierarchyDashboard';
 
 function CitiesForm() {
   const queryClient = useQueryClient();
@@ -24,7 +25,7 @@ function CitiesForm() {
   const [showForm, setShowForm] = useState(false);
   const [selectedDistrictId, setSelectedDistrictId] = useState<string | null>(null);
   const [districtSearch, setDistrictSearch] = useState('');
-  const [viewMode, setViewMode] = useState<'districts' | 'directory' | 'diagnostics'>('districts');
+  const [viewMode, setViewMode] = useState<'districts' | 'hierarchy' | 'directory' | 'diagnostics'>('districts');
   const [dirSearch, setDirSearch] = useState('');
   const [dirStatus, setDirStatus] = useState<string>('');
   const [dirPostal, setDirPostal] = useState('');
@@ -67,7 +68,7 @@ function CitiesForm() {
     (s: any) => s.name.toLowerCase() === pathStateName.toLowerCase()
   );
   
-  const isStateEnabled = currentStateObj ? currentStateObj.isActive : true;
+  const isStateEnabled = currentStateObj ? Boolean(currentStateObj.isActive) : false;
 
   const createForm = useForm({ 
     defaultValues: { 
@@ -190,6 +191,15 @@ function CitiesForm() {
         </button>
         <button
           type="button"
+          onClick={() => setViewMode('hierarchy')}
+          className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+            viewMode === 'hierarchy' ? 'bg-purple-500/20 text-purple-200 border border-purple-500/30' : 'text-white/50 hover:text-white bg-white/[0.02] border border-white/5'
+          }`}
+        >
+          <Sliders className="h-3.5 w-3.5" /> Region Hierarchy & Publish
+        </button>
+        <button
+          type="button"
           onClick={() => setViewMode('directory')}
           className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
             viewMode === 'directory' ? 'bg-purple-500/20 text-purple-200 border border-purple-500/30' : 'text-white/50 hover:text-white bg-white/[0.02] border border-white/5'
@@ -208,7 +218,9 @@ function CitiesForm() {
         </button>
       </div>
 
-      {viewMode === 'diagnostics' ? (
+      {viewMode === 'hierarchy' ? (
+        <RegionHierarchyDashboard onSelectDistrict={(districtId) => setSelectedDistrictId(districtId)} />
+      ) : viewMode === 'diagnostics' ? (
         <CoverageDiagnosticsTool defaultState={pathStateName} />
       ) : viewMode === 'directory' ? (
         <div className="space-y-4">

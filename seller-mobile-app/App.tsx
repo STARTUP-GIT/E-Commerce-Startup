@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, StyleSheet, ActivityIndicator } from 'react-native';
+import { AppState, View, StyleSheet, ActivityIndicator } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
@@ -16,6 +16,7 @@ import { GuidelineAcceptanceModal } from './src/components/ui/GuidelineAcceptanc
 
 import { appStorage } from './src/lib/storage';
 import { useAuthBootstrapStore } from './src/lib/store/authBootstrapStore';
+import { useLocationStore } from './src/lib/store/locationStore';
 import { Colors } from './src/theme/colors';
 
 const queryClient = new QueryClient({
@@ -39,6 +40,7 @@ export default function App() {
       try {
         // Preload AsyncStorage cache for synchronous header lookups
         await appStorage.preload();
+        void useLocationStore.getState().initLocationFromStorage();
 
         if (mounted) {
           setBootstrapped(true);
@@ -55,8 +57,15 @@ export default function App() {
 
     initialize();
 
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void useLocationStore.getState().revalidateIfConfigStale();
+      }
+    });
+
     return () => {
       mounted = false;
+      sub.remove();
     };
   }, [setBootstrapped]);
 

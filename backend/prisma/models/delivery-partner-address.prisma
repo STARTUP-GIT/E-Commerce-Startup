@@ -15,8 +15,16 @@ model DeliveryPartnerAddress {
   area              String?                    @db.VarChar(200)
   locality          String?                    @db.VarChar(200)
   serviceAreaId     String?
-  latitude          Decimal?                   @db.Decimal(10, 8)
-  longitude         Decimal?                   @db.Decimal(11, 8)
+  latitude                Decimal?                   @db.Decimal(10, 8)
+  longitude               Decimal?                   @db.Decimal(11, 8)
+  originalLatitude        Decimal?                   @db.Decimal(10, 8)
+  originalLongitude       Decimal?                   @db.Decimal(11, 8)
+  formattedAddress        String?                    @db.VarChar(500)
+  placeId                 String?                    @db.VarChar(255)
+  locationSource          String?                    @db.VarChar(50)
+  addressResolutionStatus String?                    @db.VarChar(40)
+  accuracyMeters          Float?
+  lastLocationUpdatedAt   DateTime?
   isDefault         Boolean                    @default(false)
   isActive          Boolean                    @default(true)
   createdAt         DateTime                   @default(now())

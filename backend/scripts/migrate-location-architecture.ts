@@ -22,6 +22,7 @@ export interface MigrationReport {
         missingRelationships: Array<{ model: string; id: string; detail: string }>;
         inconsistentSpellings: Array<{ model: string; id: string; raw: string; canonical: string }>;
         overlappingPostalCodes: Array<{ postalCode: string; areas: string[] }>;
+        regionsNeedingPolygons: Array<{ id: string; name: string; district: string; state: string; geometryType: string; isActive: boolean }>;
     };
     actionsTaken: {
         localitiesCreated: number;
@@ -72,6 +73,7 @@ export async function runLocationArchitectureMigration(dryRun = false): Promise<
             missingRelationships: [],
             inconsistentSpellings: [],
             overlappingPostalCodes: [],
+            regionsNeedingPolygons: [],
         },
         actionsTaken: {
             localitiesCreated: 0,
@@ -112,6 +114,16 @@ export async function runLocationArchitectureMigration(dryRun = false): Promise<
                 model: "ServiceArea",
                 id: area.id,
                 detail: `ServiceArea "${area.name}" has null localityId`,
+            });
+        }
+        if (area.geometryType !== "POLYGON" && area.geometryType !== "MULTIPOLYGON") {
+            report.findings.regionsNeedingPolygons.push({
+                id: area.id,
+                name: area.name,
+                district: distName,
+                state: area.district?.state || "",
+                geometryType: area.geometryType || "NONE",
+                isActive: Boolean(area.isActive),
             });
         }
     }

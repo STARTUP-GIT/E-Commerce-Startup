@@ -17,6 +17,8 @@ model Delivery {
   pickupLng                Decimal?                @db.Decimal(11, 8)
   dropoffLat               Decimal?                @db.Decimal(10, 8)
   dropoffLng               Decimal?                @db.Decimal(11, 8)
+  pickupLocationSource     String?                 @db.VarChar(50)
+  dropoffLocationSource    String?                 @db.VarChar(50)
   distanceKm               Decimal?                @db.Decimal(6, 2)
   estimatedDurationMins    Int?
   routePolyline            String?

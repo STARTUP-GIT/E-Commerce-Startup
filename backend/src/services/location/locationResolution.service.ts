@@ -1,9 +1,10 @@
-import { GoogleMapsService } from "../../modules/delivery/services/googleMaps.service.js";
 import {
-  ServiceabilityService,
-  normalizeDistrictName,
-  type AddressSearchResult,
-  type GeocodeLocationResult,
+  AddressResolutionEngine,
+  canonicalizeDistrictName,
+} from "../../location-platform/address/AddressResolutionEngine.js";
+import type {
+  AddressSearchResult,
+  GeocodeLocationResult,
 } from "./serviceability.service.js";
 import { generateLocationRequestId, normalizeAcquisitionMethod } from "./locationDiagnostics.service.js";
 
@@ -60,12 +61,33 @@ export class LocationResolutionService {
         ? input.timestamp
         : new Date().toISOString();
 
-    const base = await ServiceabilityService.resolveCoordinates(input.latitude, input.longitude);
+    const resolved = await AddressResolutionEngine.resolve({
+      latitude: input.latitude,
+      longitude: input.longitude,
+    });
+    const addr = resolved.address;
 
     return {
-      ...base,
+      doorNo: addr?.houseNumber,
+      buildingName: addr?.buildingName,
+      street: addr?.street || "",
+      area: addr?.locality || addr?.neighborhood || "",
+      sublocality: addr?.locality || "",
+      locality: addr?.locality || addr?.city || "",
+      neighbourhood: addr?.neighborhood || addr?.locality || "",
+      city: addr?.city || "",
+      district: addr?.district || "",
+      state: addr?.state || "",
+      postalCode: addr?.pincode || "",
+      country: addr?.country || "",
+      formattedAddress: addr?.formattedAddress || "",
+      placeId: resolved.placeId || "",
+      latitude: input.latitude,
+      longitude: input.longitude,
+      hasMissingDoorNo: !addr?.houseNumber,
+      geocodeStatus: resolved.geocodeStatus as GeocodeLocationResult["geocodeStatus"],
+      geocodeError: resolved.error,
       requestId,
-      neighbourhood: base.neighbourhood || base.area,
       accuracyMeters,
       confidence,
       locationSource,
@@ -77,23 +99,52 @@ export class LocationResolutionService {
     query: string,
     options?: { cityHint?: string; sessionToken?: string; latitude?: number; longitude?: number }
   ): Promise<AddressSearchResult[]> {
-    return ServiceabilityService.searchAddress(query, options?.cityHint, {
+    const { suggestions } = await AddressResolutionEngine.searchPlaces({
+      query,
+      cityHint: options?.cityHint,
       sessionToken: options?.sessionToken,
       latitude: options?.latitude,
       longitude: options?.longitude,
     });
+    return suggestions.map((s) => ({
+      placeId: s.placeId,
+      formattedAddress: s.formattedAddress,
+      mainText: s.mainText,
+      secondaryText: s.secondaryText,
+      isGooglePlace: true,
+      types: s.types,
+      city: "",
+      district: "",
+      state: "",
+      country: "",
+      hasMissingDoorNo: true,
+    }));
   }
 
   static async getPlaceDetails(placeId: string, sessionToken?: string) {
-    const { place, error } = await GoogleMapsService.getPlaceDetails(placeId, sessionToken);
+    const { place, error } = await AddressResolutionEngine.getPlaceDetails(placeId, sessionToken);
     if (!place) return { place: null, error };
-    const canonicalDistrict = place.district ? normalizeDistrictName(place.district, place.city) : "";
+    const canonicalDistrict = place.address.district
+      ? canonicalizeDistrictName(place.address.district, place.address.city)
+      : "";
     return {
       place: {
-        ...place,
-        neighbourhood: place.neighborhood || place.area,
+        placeId: place.placeId,
+        formattedAddress: place.formattedAddress,
+        latitude: place.latitude,
+        longitude: place.longitude,
+        road: place.address.street,
+        area: place.address.locality,
+        sublocality: place.address.locality,
+        neighborhood: place.address.neighborhood,
+        neighbourhood: place.address.neighborhood || place.address.locality,
+        locality: place.address.locality,
         district: canonicalDistrict,
-        city: place.city || "",
+        city: place.address.city,
+        state: place.address.state,
+        pincode: place.address.pincode,
+        country: place.address.country,
+        types: place.types,
       },
       error: undefined,
     };

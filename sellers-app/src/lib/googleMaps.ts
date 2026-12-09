@@ -292,8 +292,8 @@ export function startAccurateGeolocationWatch(options: AccurateGeolocationWatchO
     if (acc !== null) lastAcceptedAccuracy = acc;
 
     options.onFix({
-      latitude: Number(latitude.toFixed(6)),
-      longitude: Number(longitude.toFixed(6)),
+      latitude,
+      longitude,
       accuracyMeters: acc,
       timestamp: ts,
     });
@@ -601,8 +601,8 @@ export async function fetchPlaceDetailsBrowserNew(
 
     return {
       placeId: String(place.id || suggestion.placeId),
-      latitude: Number(lat.toFixed(6)),
-      longitude: Number(lng.toFixed(6)),
+      latitude: lat,
+      longitude: lng,
       formattedAddress: String(place.formattedAddress || suggestion.formattedAddress || ''),
       ...parsed,
     };

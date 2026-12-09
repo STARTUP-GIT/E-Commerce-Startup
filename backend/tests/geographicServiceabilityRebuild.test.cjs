@@ -532,9 +532,9 @@ async function runTests() {
 
   await test("7. Overlapping service areas -> deterministic priority & smaller-area tie-breaker", async () => {
     resetStore();
-    // Add an overlapping circle over Vivekananda Nagar with lower priority (priority 2) vs polygon (priority 10)
+    // Add a wider overlapping polygon over Vivekananda Nagar with lower priority (priority 2) vs narrow polygon (priority 10)
     store.serviceAreas.push({
-      id: "sa-wider-circle",
+      id: "sa-wider-polygon",
       districtId: "dist-mysuru",
       cityTownId: "town-mysuru",
       localityId: "loc-central",
@@ -543,11 +543,17 @@ async function runTests() {
       isActive: true,
       deliveryEligible: true,
       priority: 2,
-      geometryType: "CIRCLE",
+      geometryType: "POLYGON",
       centerLat: 12.290,
       centerLng: 76.625,
-      radiusMeters: 4000,
-      boundaries: { center: { lat: 12.290, lng: 76.625 }, radiusMeters: 4000 },
+      boundaries: {
+        polygon: [
+          { lat: 12.270, lng: 76.605 },
+          { lat: 12.270, lng: 76.645 },
+          { lat: 12.310, lng: 76.645 },
+          { lat: 12.310, lng: 76.605 },
+        ],
+      },
     });
     const res = makeMockRes();
     await checkCanonicalServiceability({ method: "GET", query: { lat: "12.290", lng: "76.625" } }, res);
@@ -776,14 +782,14 @@ async function runTests() {
     await getLocationConfigVersion({}, vRes);
     assert.strictEqual(vRes.out.body.version, 42);
 
-    // Invalid coordinates -> LOCATION_VERIFICATION_REQUIRED
+    // Invalid out-of-range coordinates -> LOCATION_UNAVAILABLE (never substitutes defaults)
     const invalidRes = makeMockRes();
     await checkCanonicalServiceability(
       { method: "GET", query: { lat: "999", lng: "200" } },
       invalidRes
     );
     assert.strictEqual(invalidRes.out.body.serviceable, false);
-    assert.strictEqual(invalidRes.out.body.status, "LOCATION_VERIFICATION_REQUIRED");
+    assert.strictEqual(invalidRes.out.body.status, "LOCATION_UNAVAILABLE");
 
     // Empty input -> LOCATION_REQUIRED
     const emptyRes = makeMockRes();

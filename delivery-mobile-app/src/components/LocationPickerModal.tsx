@@ -138,8 +138,8 @@ export function LocationPickerModal({ visible, onClose }: Props) {
         if (isMounted) {
           setCheckResult({
             isDeliveryEligible: false,
-            status: "ERROR",
-            message: err.response?.data?.message || "Could not check location.",
+            status: "SERVICEABILITY_CHECK_FAILED",
+            message: err.response?.data?.message || "Could not verify location serviceability. Please retry.",
           });
         }
       } finally {
@@ -364,7 +364,13 @@ export function LocationPickerModal({ visible, onClose }: Props) {
                     <Clock size={16} color="#38bdf8" />
                   )}
                   <Text style={styles.statusTitle}>
-                    {checkResult.isDeliveryEligible ? "Delivery Operational" : "Coming Soon"}
+                    {checkResult.isDeliveryEligible
+                      ? "Delivery Operational"
+                      : checkResult.status === "SERVICEABILITY_CHECK_FAILED"
+                      ? "Serviceability Check Failed"
+                      : checkResult.status === "UNCONFIGURED"
+                      ? "Outside Configured Coverage"
+                      : "Coming Soon"}
                   </Text>
                 </View>
                 <Text style={styles.statusMessage}>{checkResult.message}</Text>

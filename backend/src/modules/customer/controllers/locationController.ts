@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
+import { RegionalServiceabilityEngine } from "../../../location-platform/serviceability/RegionalServiceabilityEngine.js";
 import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
 
 export const getEnabledStates = async (req: Request, res: Response) => {
@@ -91,7 +92,7 @@ export const checkLocationServiceability = async (req: Request, res: Response) =
             serviceAreaId,
         } = req.body;
 
-        const result = await ServiceabilityService.checkServiceability({
+        const result = await RegionalServiceabilityEngine.check({
             districtId,
             townId,
             serviceAreaId,
@@ -99,17 +100,21 @@ export const checkLocationServiceability = async (req: Request, res: Response) =
             district,
             city,
             town,
-            serviceArea,
-            locality,
-            area,
-            postalCode: postalCode || pincode,
+            locality: locality || serviceArea || area,
+            pincode: postalCode || pincode,
             address,
-            latitude: latitude !== undefined ? Number(latitude) : undefined,
-            longitude: longitude !== undefined ? Number(longitude) : undefined,
+            latitude,
+            longitude,
+            userRole: "CUSTOMER",
         });
 
         res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json(result);
+        return res.status(200).json({
+            ...result,
+            isServiceable: result.serviceable,
+            availabilityStatus: result.status,
+            configurationVersion: result.configVersion,
+        });
     } catch (error: any) {
         console.error("CHECK LOCATION SERVICEABILITY ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });

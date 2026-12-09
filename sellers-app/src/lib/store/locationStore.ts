@@ -7,7 +7,10 @@ export type AvailabilityStatus =
   | 'UNCONFIGURED'
   | 'COMING_SOON'
   | 'LOCATION_REQUIRED'
-  | 'LOCATION_VERIFICATION_REQUIRED';
+  | 'LOCATION_UNAVAILABLE'
+  | 'LOCATION_VERIFICATION_REQUIRED'
+  | 'ADDRESS_RESOLUTION_FAILED'
+  | 'SERVICEABILITY_CHECK_FAILED';
 
 export interface ServiceabilityDetails {
   isServiceable?: boolean;
@@ -48,11 +51,14 @@ function normalizeSellerStatus(status: unknown, serviceable: boolean): Availabil
     upper === 'UNCONFIGURED' ||
     upper === 'COMING_SOON' ||
     upper === 'LOCATION_REQUIRED' ||
-    upper === 'LOCATION_VERIFICATION_REQUIRED'
+    upper === 'LOCATION_UNAVAILABLE' ||
+    upper === 'LOCATION_VERIFICATION_REQUIRED' ||
+    upper === 'ADDRESS_RESOLUTION_FAILED' ||
+    upper === 'SERVICEABILITY_CHECK_FAILED'
   ) {
     return upper as AvailabilityStatus;
   }
-  return serviceable ? 'AVAILABLE' : 'UNCONFIGURED';
+  return serviceable ? 'AVAILABLE' : 'SERVICEABILITY_CHECK_FAILED';
 }
 
 export interface DetectedCoordinates {
@@ -268,7 +274,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       }
       set({
         isCheckingServiceability: false,
-        availabilityStatus: 'LOCATION_VERIFICATION_REQUIRED',
+        availabilityStatus: 'SERVICEABILITY_CHECK_FAILED',
         locationError: 'Unable to verify seller serviceability right now. Please retry.',
       });
       return false;
@@ -276,7 +282,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       console.warn('Error checking seller location serviceability:', err);
       set({
         isCheckingServiceability: false,
-        availabilityStatus: 'LOCATION_VERIFICATION_REQUIRED',
+        availabilityStatus: 'SERVICEABILITY_CHECK_FAILED',
         locationError: 'Unable to reach location service. Please check your connection.',
       });
       return false;

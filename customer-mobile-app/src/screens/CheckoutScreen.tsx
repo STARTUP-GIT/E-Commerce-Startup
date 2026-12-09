@@ -138,37 +138,42 @@ export const CheckoutScreen: React.FC = () => {
     return addresses.find((a) => a.id === selectedAddressId) || addresses[0];
   }, [addresses, selectedAddressId]);
 
-  // 2. Fetch district coverage when active address state changes
+  // 2. Authoritative Backend Serviceability Check for Selected Address (never guess locally)
+  const [ssotServiceability, setSsotServiceability] = useState<{ serviceable: boolean; status: string } | null>(null);
   useEffect(() => {
-    if (!activeAddress?.state) return;
+    if (!activeAddress) {
+      setSsotServiceability(null);
+      return;
+    }
+    const params: Record<string, any> = {
+      state: activeAddress.state,
+      district: (activeAddress as any).district || activeAddress.city,
+      city: activeAddress.city,
+      locality: (activeAddress as any).locality || (activeAddress as any).area,
+      postalCode: activeAddress.postalCode,
+      userRole: 'CUSTOMER',
+      source: 'CUSTOMER_MOBILE',
+    };
+    if ((activeAddress as any).latitude != null && (activeAddress as any).longitude != null) {
+      params.lat = (activeAddress as any).latitude;
+      params.lng = (activeAddress as any).longitude;
+    }
     axiosInstance
-      .get(API_ROUTES.locations.districts(activeAddress.state))
-      .then((res) => setAddrDistrictsData(res.data))
-      .catch(() => setAddrDistrictsData(null));
-  }, [activeAddress?.state]);
+      .get(API_ROUTES.locations.checkServiceability, { params })
+      .then((res) => {
+        const ok = Boolean(res.data?.serviceable ?? res.data?.isServiceable);
+        setSsotServiceability({ serviceable: ok, status: res.data?.status || (ok ? 'AVAILABLE' : 'UNCONFIGURED') });
+      })
+      .catch(() => {
+        setSsotServiceability({ serviceable: false, status: 'SERVICEABILITY_CHECK_FAILED' });
+      });
+  }, [activeAddress]);
 
-  // 3. Location Operational Coverage Check (AtlasBasket In-House Delivery)
-  const isPortalCovered = useMemo(() => {
-    if (!activeAddress) return true;
-    const stateObj = locationsConfig?.allStates?.find(
-      (st: any) => st.name?.toLowerCase() === activeAddress.state?.toLowerCase()
-    );
-    const districtObj = addrDistrictsData?.allDistricts?.find(
-      (d: any) => d.name?.toLowerCase() === activeAddress.city?.toLowerCase()
-    );
-
-    return !(
-      (stateObj && !stateObj.isEnabled) ||
-      (districtObj && !districtObj.isEnabled)
-    );
-  }, [activeAddress, locationsConfig, addrDistrictsData]);
+  const isPortalCovered = activeAddress ? Boolean(ssotServiceability?.serviceable) : false;
 
   // 4. Compute Available Delivery Methods (Exact Website Parity)
   const isAtlasBasketGloballyEnabled = useMemo(() => {
-    return (
-      enabledDeliveryMethods.length === 0 ||
-      enabledDeliveryMethods.some((m) => m.code === 'ATLASBASKET_DELIVERY' || m.code === 'PORTAL_DELIVERY')
-    );
+    return enabledDeliveryMethods.some((m) => m.code === 'ATLASBASKET_DELIVERY' || m.code === 'PORTAL_DELIVERY');
   }, [enabledDeliveryMethods]);
 
   const isThirdPartyGloballyEnabled = useMemo(() => {
@@ -178,10 +183,7 @@ export const CheckoutScreen: React.FC = () => {
   }, [enabledDeliveryMethods]);
 
   const isSellerDeliveryGloballyEnabled = useMemo(() => {
-    return (
-      enabledDeliveryMethods.length === 0 ||
-      enabledDeliveryMethods.some((m) => m.code === 'SELLER_DELIVERY' || m.code === 'SELF_DELIVERY')
-    );
+    return enabledDeliveryMethods.some((m) => m.code === 'SELLER_DELIVERY' || m.code === 'SELF_DELIVERY');
   }, [enabledDeliveryMethods]);
 
   const availableDeliveryMethods = useMemo<DeliveryMethodOption[]>(() => {

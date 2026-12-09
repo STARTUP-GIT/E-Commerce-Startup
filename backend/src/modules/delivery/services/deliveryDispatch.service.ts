@@ -106,10 +106,30 @@ export class DeliveryDispatchService {
 
     const { pickupCheck, dropoffCheck } = await DeliveryLocationService.validateDeliveryJobLocations(pickupLoc, dropoffLoc);
 
-    const pickupLat = pickupAddress.latitude ? Number(pickupAddress.latitude) : (pickupCheck.resolvedLocation.latitude || 0);
-    const pickupLng = pickupAddress.longitude ? Number(pickupAddress.longitude) : (pickupCheck.resolvedLocation.longitude || 0);
-    const dropoffLat = dropoffAddress.latitude ? Number(dropoffAddress.latitude) : (dropoffCheck.resolvedLocation.latitude || 0);
-    const dropoffLng = dropoffAddress.longitude ? Number(dropoffAddress.longitude) : (dropoffCheck.resolvedLocation.longitude || 0);
+    const rawPickupLat = pickupAddress.latitude != null ? Number(pickupAddress.latitude) : pickupCheck.resolvedLocation.latitude;
+    const rawPickupLng = pickupAddress.longitude != null ? Number(pickupAddress.longitude) : pickupCheck.resolvedLocation.longitude;
+    const rawDropoffLat = dropoffAddress.latitude != null ? Number(dropoffAddress.latitude) : dropoffCheck.resolvedLocation.latitude;
+    const rawDropoffLng = dropoffAddress.longitude != null ? Number(dropoffAddress.longitude) : dropoffCheck.resolvedLocation.longitude;
+
+    if (
+      rawPickupLat == null || !Number.isFinite(rawPickupLat) ||
+      rawPickupLng == null || !Number.isFinite(rawPickupLng) ||
+      (rawPickupLat === 0 && rawPickupLng === 0)
+    ) {
+      throw new Error("Exact seller pickup coordinates are missing or invalid; cannot dispatch delivery.");
+    }
+    if (
+      rawDropoffLat == null || !Number.isFinite(rawDropoffLat) ||
+      rawDropoffLng == null || !Number.isFinite(rawDropoffLng) ||
+      (rawDropoffLat === 0 && rawDropoffLng === 0)
+    ) {
+      throw new Error("Exact customer drop-off coordinates are missing or invalid; cannot dispatch delivery.");
+    }
+
+    const pickupLat = rawPickupLat;
+    const pickupLng = rawPickupLng;
+    const dropoffLat = rawDropoffLat;
+    const dropoffLng = rawDropoffLng;
 
     const route = await GoogleMapsService.calculateRoute(
       { lat: pickupLat, lng: pickupLng },
@@ -147,6 +167,8 @@ export class DeliveryDispatchService {
         pickupLng: new Prisma.Decimal(pickupLng),
         dropoffLat: new Prisma.Decimal(dropoffLat),
         dropoffLng: new Prisma.Decimal(dropoffLng),
+        pickupLocationSource: (pickupAddress as any).locationSource || "SAVED_ADDRESS",
+        dropoffLocationSource: (dropoffAddress as any).locationSource || "SAVED_ADDRESS",
         distanceKm: new Prisma.Decimal(route.distanceKm),
         estimatedDurationMins: route.durationMins,
         routePolyline: route.polyline || null,
@@ -239,10 +261,30 @@ export class DeliveryDispatchService {
 
     const { pickupCheck, dropoffCheck } = await DeliveryLocationService.validateDeliveryJobLocations(shopLoc, dropoffLoc);
 
-    const pickupLat = shop.latitude ? Number(shop.latitude) : (pickupCheck.resolvedLocation.latitude || 0);
-    const pickupLng = shop.longitude ? Number(shop.longitude) : (pickupCheck.resolvedLocation.longitude || 0);
-    const dropoffLat = input.dropoffAddress.latitude || dropoffCheck.resolvedLocation.latitude || 0;
-    const dropoffLng = input.dropoffAddress.longitude || dropoffCheck.resolvedLocation.longitude || 0;
+    const rawPickupLat = shop.latitude != null ? Number(shop.latitude) : pickupCheck.resolvedLocation.latitude;
+    const rawPickupLng = shop.longitude != null ? Number(shop.longitude) : pickupCheck.resolvedLocation.longitude;
+    const rawDropoffLat = input.dropoffAddress.latitude != null ? Number(input.dropoffAddress.latitude) : dropoffCheck.resolvedLocation.latitude;
+    const rawDropoffLng = input.dropoffAddress.longitude != null ? Number(input.dropoffAddress.longitude) : dropoffCheck.resolvedLocation.longitude;
+
+    if (
+      rawPickupLat == null || !Number.isFinite(rawPickupLat) ||
+      rawPickupLng == null || !Number.isFinite(rawPickupLng) ||
+      (rawPickupLat === 0 && rawPickupLng === 0)
+    ) {
+      throw new Error("Exact external shop pickup coordinates are missing or invalid.");
+    }
+    if (
+      rawDropoffLat == null || !Number.isFinite(rawDropoffLat) ||
+      rawDropoffLng == null || !Number.isFinite(rawDropoffLng) ||
+      (rawDropoffLat === 0 && rawDropoffLng === 0)
+    ) {
+      throw new Error("Exact customer drop-off coordinates are missing or invalid.");
+    }
+
+    const pickupLat = rawPickupLat;
+    const pickupLng = rawPickupLng;
+    const dropoffLat = rawDropoffLat;
+    const dropoffLng = rawDropoffLng;
 
     const route = await GoogleMapsService.calculateRoute(
       { lat: pickupLat, lng: pickupLng },
@@ -306,6 +348,8 @@ export class DeliveryDispatchService {
         pickupLng: new Prisma.Decimal(pickupLng),
         dropoffLat: new Prisma.Decimal(dropoffLat),
         dropoffLng: new Prisma.Decimal(dropoffLng),
+        pickupLocationSource: "SAVED_ADDRESS",
+        dropoffLocationSource: "MANUAL_SELECTION",
         distanceKm: new Prisma.Decimal(route.distanceKm),
         estimatedDurationMins: route.durationMins,
         routePolyline: route.polyline || null,

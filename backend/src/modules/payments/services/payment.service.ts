@@ -3,7 +3,7 @@ import * as razorpayService from "./razorpay.service.js";
 import * as phonepeService from "./phonepe.service.js";
 import { sendPaymentNotification } from "../utils/paymentHelper.js";
 import { IndianGstService, roundCurrency } from "../../../services/gst/gst.service.js";
-import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
+import { RegionalServiceabilityEngine } from "../../../location-platform/serviceability/RegionalServiceabilityEngine.js";
 import { FulfilmentService } from "../../../services/fulfilment/fulfilment.service.js";
 
 // Helper to calculate payment totals (including packaging fees, shipping, platform fee placeholder, and GST)
@@ -102,17 +102,24 @@ export const calculateTotals = async (params: {
         const address = shippingAddressRecord;
         shippingCity = (address.district || address.city).trim().toLowerCase();
 
-        // Verify shipping location is serviceable using the authoritative serviceability engine
-        const serviceabilityResult = await ServiceabilityService.checkServiceability({
+        // Verify shipping location is serviceable using the authoritative RegionalServiceabilityEngine (coordinates first!)
+        const serviceabilityResult = await RegionalServiceabilityEngine.check({
             state: address.state,
             district: address.district || address.city,
             city: address.city,
-            postalCode: address.postalCode,
-            userRole: "CUSTOMER"
+            locality: address.locality || address.area || undefined,
+            pincode: address.postalCode,
+            latitude: address.latitude != null ? Number(address.latitude) : undefined,
+            longitude: address.longitude != null ? Number(address.longitude) : undefined,
+            originalLatitude: address.originalLatitude != null ? Number(address.originalLatitude) : undefined,
+            originalLongitude: address.originalLongitude != null ? Number(address.originalLongitude) : undefined,
+            source: address.locationSource || "SAVED_ADDRESS",
+            userRole: "CUSTOMER",
+            appSource: "CHECKOUT_PAYMENT_SERVICE",
         });
 
-        if (!serviceabilityResult.isServiceable) {
-            throw new Error(serviceabilityResult.message || `Delivery is not currently available at your location (${address.city || address.district}, ${address.state}). Coming soon to your area.`);
+        if (!serviceabilityResult.serviceable) {
+            throw new Error(serviceabilityResult.message || `Delivery is not currently available at your location (${address.city || address.district}, ${address.state}).`);
         }
     } else if (customerId) {
         shippingAddressRecord = await prisma.customerAddress.findFirst({

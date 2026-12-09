@@ -215,8 +215,8 @@ export const locationService = {
       return {
         isServiceable: false,
         serviceable: false,
-        status: 'LOCATION_VERIFICATION_REQUIRED',
-        message: 'Unable to verify delivery availability right now.',
+        status: 'SERVICEABILITY_CHECK_FAILED',
+        message: 'Unable to verify delivery availability right now. Please retry.',
       };
     }
   },
