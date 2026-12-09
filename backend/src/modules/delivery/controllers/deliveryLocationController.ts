@@ -26,10 +26,16 @@ export const checkDeliveryServiceability = async (req: Request, res: Response) =
       postalCode,
       latitude,
       longitude,
+      accuracyMeters,
+      locationSource,
+      source,
     } = req.body;
 
     const lat = typeof latitude === "number" ? latitude : latitude ? parseFloat(latitude) : undefined;
     const lng = typeof longitude === "number" ? longitude : longitude ? parseFloat(longitude) : undefined;
+    const acc = accuracyMeters !== undefined && accuracyMeters !== null && !isNaN(Number(accuracyMeters))
+      ? Math.round(Number(accuracyMeters))
+      : undefined;
 
     const result = await DeliveryLocationService.checkDeliveryEligibility({
       state,
@@ -42,6 +48,9 @@ export const checkDeliveryServiceability = async (req: Request, res: Response) =
       postalCode,
       latitude: lat,
       longitude: lng,
+      accuracyMeters: acc,
+      locationSource: locationSource ? String(locationSource) : undefined,
+      source: source ? String(source) : "DELIVERY_WEB",
     });
 
     return res.status(200).json({ success: true, ...result });
@@ -55,6 +64,9 @@ export const resolveGpsLocation = async (req: Request, res: Response) => {
   try {
     const latStr = (req.query.lat || req.query.latitude) as string;
     const lngStr = (req.query.lng || req.query.longitude) as string;
+    const accStr = req.query.accuracyMeters as string | undefined;
+    const locSource = req.query.locationSource as string | undefined;
+    const appSource = req.query.source as string | undefined;
 
     if (!latStr || !lngStr) {
       return res.status(400).json({ success: false, message: "Query params 'lat' and 'lng' are required." });
@@ -62,6 +74,7 @@ export const resolveGpsLocation = async (req: Request, res: Response) => {
 
     const lat = parseFloat(latStr);
     const lng = parseFloat(lngStr);
+    const acc = accStr && !isNaN(Number(accStr)) ? Math.round(Number(accStr)) : undefined;
 
     if (isNaN(lat) || isNaN(lng)) {
       return res.status(400).json({ success: false, message: "Invalid numerical coordinates." });
@@ -70,6 +83,9 @@ export const resolveGpsLocation = async (req: Request, res: Response) => {
     const result = await DeliveryLocationService.checkDeliveryEligibility({
       latitude: lat,
       longitude: lng,
+      accuracyMeters: acc,
+      locationSource: locSource || "DEVICE_GPS",
+      source: appSource || "DELIVERY_WEB",
     });
 
     return res.status(200).json({ success: true, ...result });

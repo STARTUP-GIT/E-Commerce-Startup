@@ -12,6 +12,7 @@ import {
     type LatLngPoint,
 } from "./spatial.service.js";
 import { LocationRequestService, normalizeTextKey } from "./locationRequest.service.js";
+import { LocationDiagnosticsService, generateLocationRequestId } from "./locationDiagnostics.service.js";
 
 export type CanonicalAvailabilityStatus =
     | "AVAILABLE"
@@ -49,7 +50,10 @@ export interface ServiceabilityCheckParams {
     town?: string;
     serviceArea?: string;
     locality?: string;
+    sublocality?: string;
+    neighbourhood?: string;
     area?: string;
+    candidateAreas?: string[];
     road?: string;
     street?: string;
     postalCode?: string;
@@ -60,6 +64,9 @@ export interface ServiceabilityCheckParams {
     longitude?: number;
     lat?: number;
     lng?: number;
+    accuracyMeters?: number | null;
+    locationSource?: string;
+    requestId?: string;
     userRole?: "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
     source?: string;
     recordUnknown?: boolean;
@@ -86,6 +93,7 @@ export interface MatchedServiceAreaSummary {
 }
 
 export interface ServiceabilityCheckResult {
+    requestId?: string;
     status: CanonicalAvailabilityStatus;
     availabilityStatus: CanonicalAvailabilityStatus;
     serviceable: boolean;
@@ -94,15 +102,25 @@ export interface ServiceabilityCheckResult {
     detailStatus: ServiceabilityStatus;
     inheritedStatus: string;
     coordinates: { lat: number; lng: number } | null;
+    gpsAccuracyMeters?: number | null;
+    accuracyMeters?: number | null;
+    locationSource?: string;
+    boundaryDistanceMeters?: number | null;
     resolvedAddress: {
         formattedAddress?: string;
+        doorNo?: string;
+        buildingName?: string;
         road?: string;
+        cross?: string;
+        neighbourhood?: string;
+        sublocality?: string;
         locality?: string;
         city?: string;
         town?: string;
         district?: string;
         state?: string;
         pincode?: string;
+        country?: string;
         placeId?: string;
     } | null;
     districtId?: string;
@@ -151,6 +169,7 @@ export interface GeocodeLocationResult {
     buildingName?: string;
     street?: string;
     cross?: string;
+    neighbourhood?: string;
     area?: string;
     sublocality?: string;
     locality?: string;
@@ -346,11 +365,29 @@ export const DISTRICT_ALIASES: Record<string, string> = {
     bagalkot: "Bagalkote",
 };
 
-export function normalizeDistrictName(rawName?: string): string {
+const DIVISION_FALLBACK_ALIASES: Record<string, string> = {
+    "mysore division": "Mysuru",
+    "mysuru division": "Mysuru",
+    "bangalore division": "Bengaluru Urban",
+    "bengaluru division": "Bengaluru Urban",
+    "belgaum division": "Belagavi",
+    "belagavi division": "Belagavi",
+    "gulbarga division": "Kalaburagi",
+    "kalaburagi division": "Kalaburagi",
+};
+
+export function normalizeDistrictName(rawName?: string, cityHint?: string): string {
     if (!rawName) return "";
     const trimmed = rawName.trim();
     const lower = trimmed.toLowerCase();
     if (DISTRICT_ALIASES[lower]) return DISTRICT_ALIASES[lower];
+    if (DIVISION_FALLBACK_ALIASES[lower]) {
+        if (cityHint?.trim()) {
+            const cityLower = cityHint.trim().toLowerCase();
+            if (DISTRICT_ALIASES[cityLower]) return DISTRICT_ALIASES[cityLower];
+        }
+        return DIVISION_FALLBACK_ALIASES[lower];
+    }
     const stripped = trimmed.replace(/\s+(district|dist\.?|taluk|taluka|city)$/i, "").trim();
     if (DISTRICT_ALIASES[stripped.toLowerCase()]) return DISTRICT_ALIASES[stripped.toLowerCase()];
     return stripped || trimmed;
@@ -491,15 +528,16 @@ function toMatchedSummary(
  * 4. Smaller spatial area (more specific sub-zone wins over broader zone)
  * 5. Deterministic tie-breaker: `id` ASC
  */
-function rankOverlappingGeoMatches(
-    matches: Array<{
+function rankOverlappingGeoMatches<
+    T extends {
         area: any;
         matchType: "POLYGON" | "CIRCLE";
         distanceMeters: number;
+        distanceToEdgeMeters?: number | null;
         areaSqMeters: number | null;
         effectiveActive: boolean;
-    }>
-) {
+    }
+>(matches: T[]): T[] {
     return [...matches].sort((a, b) => {
         const prioDiff = Number(b.area.priority || 0) - Number(a.area.priority || 0);
         if (prioDiff !== 0) return prioDiff;
@@ -620,15 +658,77 @@ export class ServiceabilityService {
      * State -> District -> Town/City -> Locality -> Geographic Service Area (Polygon/Circle).
      */
     static async checkServiceability(params: ServiceabilityCheckParams): Promise<ServiceabilityCheckResult> {
+        const requestId = params.requestId || generateLocationRequestId();
+        const role = (params.userRole || "CUSTOMER").toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
+        const rawLat = params.latitude ?? params.lat;
+        const rawLng = params.longitude ?? params.lng;
+        const hasValidCoords = isValidCoordinatePair(rawLat, rawLng);
+        const accuracyMeters =
+            typeof params.accuracyMeters === "number" && Number.isFinite(params.accuracyMeters)
+                ? Math.round(params.accuracyMeters)
+                : null;
+        const locationSource = params.locationSource || (hasValidCoords ? "DEVICE_GPS" : "MANUALLY_ENTERED");
+
+        const evalState = { geocodeStatus: null as string | null };
+        const result = await ServiceabilityService._evaluateServiceability(
+            { ...params, requestId, accuracyMeters, locationSource },
+            evalState
+        );
+
+        const finalResult: ServiceabilityCheckResult = {
+            ...result,
+            requestId,
+            gpsAccuracyMeters: accuracyMeters,
+            accuracyMeters,
+            locationSource,
+        };
+
+        await LocationDiagnosticsService.record({
+            requestId,
+            appSource: params.source || `${role}_API`,
+            acquisitionMethod: locationSource,
+            latitude: hasValidCoords ? Number(rawLat) : null,
+            longitude: hasValidCoords ? Number(rawLng) : null,
+            accuracyMeters,
+            geocodeStatus: evalState.geocodeStatus,
+            serviceabilityStatus: finalResult.status,
+            matchedServiceAreaId: finalResult.matchedServiceArea?.id || finalResult.serviceAreaId || null,
+            matchedServiceAreaName: finalResult.matchedServiceArea?.name || finalResult.serviceArea || null,
+            failureReason: finalResult.serviceable ? null : finalResult.reason,
+            configurationVersion: finalResult.configurationVersion,
+        });
+
+        return finalResult;
+    }
+
+    private static async _evaluateServiceability(
+        params: ServiceabilityCheckParams,
+        evalState: { geocodeStatus: string | null }
+    ): Promise<ServiceabilityCheckResult> {
         let rawState = params.state?.trim() || "";
         let rawDistrict = params.district?.trim() || "";
         let rawCity = params.city?.trim() || "";
         let rawTown = params.town?.trim() || "";
-        let rawServiceArea = (params.serviceArea || params.locality || params.area || "").trim();
+        let rawNeighbourhood = (params.neighbourhood || params.area || "").trim();
+        let rawSublocality = (params.sublocality || "").trim();
+        let rawServiceArea = (params.serviceArea || params.locality || rawNeighbourhood || rawSublocality || "").trim();
         let rawRoad = (params.road || params.street || "").trim();
         let rawFormattedAddress = params.address?.trim() || "";
         let rawPlaceId = params.placeId?.trim() || "";
         let postalCode = (params.postalCode || params.pincode || "").trim().replace(/\s+/g, "");
+        const candidateAreasList: string[] = [];
+        const pushCandidate = (v?: string | null) => {
+            const clean = (v || "").trim();
+            if (clean && !candidateAreasList.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+                candidateAreasList.push(clean);
+            }
+        };
+        pushCandidate(params.serviceArea);
+        pushCandidate(params.neighbourhood);
+        pushCandidate(params.area);
+        pushCandidate(params.sublocality);
+        pushCandidate(params.locality);
+        for (const c of params.candidateAreas || []) pushCandidate(c);
 
         if (!postalCode && rawFormattedAddress) {
             const pinMatch = rawFormattedAddress.match(/\b([1-9]\d{5})\b/);
@@ -643,6 +743,10 @@ export class ServiceabilityService {
         let hasValidCoords = isValidCoordinatePair(rawLat, rawLng);
         let lat = hasValidCoords ? Number(rawLat) : undefined;
         let lng = hasValidCoords ? Number(rawLng) : undefined;
+        const accuracyMeters =
+            typeof params.accuracyMeters === "number" && Number.isFinite(params.accuracyMeters)
+                ? Math.round(params.accuracyMeters)
+                : null;
 
         const role = (params.userRole || "CUSTOMER").toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
         const isDeliveryRole = role === "DELIVERY";
@@ -777,10 +881,20 @@ export class ServiceabilityService {
             area: any;
             matchType: "POLYGON" | "CIRCLE";
             distanceMeters: number;
+            distanceToEdgeMeters?: number | null;
             areaSqMeters: number | null;
             effectiveActive: boolean;
             blockedReason: string | null;
         }> = [];
+        let nearestOutsideEdgeMeters: number | null = null;
+        const normLocSource = String(params.locationSource || "").toUpperCase();
+        const isManualConfirmedSource =
+            normLocSource === "MANUAL_PIN" ||
+            normLocSource === "MAP_PIN_SELECTED" ||
+            normLocSource === "GOOGLE_PLACES" ||
+            normLocSource === "ADDRESS_SEARCHED" ||
+            normLocSource === "MANUAL_ENTRY" ||
+            normLocSource === "MANUALLY_ENTERED";
 
         if (hasValidCoords && prisma.serviceArea?.findMany) {
             try {
@@ -816,10 +930,16 @@ export class ServiceabilityService {
                             area,
                             matchType: match.matchType,
                             distanceMeters: match.distanceMeters ?? 0,
+                            distanceToEdgeMeters: match.distanceToEdgeMeters ?? null,
                             areaSqMeters: match.areaSqMeters,
                             effectiveActive,
                             blockedReason,
                         });
+                    } else if (typeof match.distanceToEdgeMeters === "number" && Number.isFinite(match.distanceToEdgeMeters)) {
+                        nearestOutsideEdgeMeters =
+                            nearestOutsideEdgeMeters === null
+                                ? match.distanceToEdgeMeters
+                                : Math.min(nearestOutsideEdgeMeters, match.distanceToEdgeMeters);
                     }
                 }
             } catch {
@@ -850,10 +970,16 @@ export class ServiceabilityService {
                                 area,
                                 matchType: match.matchType,
                                 distanceMeters: match.distanceMeters ?? 0,
+                                distanceToEdgeMeters: match.distanceToEdgeMeters ?? null,
                                 areaSqMeters: match.areaSqMeters,
                                 effectiveActive,
                                 blockedReason,
                             });
+                        } else if (typeof match.distanceToEdgeMeters === "number" && Number.isFinite(match.distanceToEdgeMeters)) {
+                            nearestOutsideEdgeMeters =
+                                nearestOutsideEdgeMeters === null
+                                    ? match.distanceToEdgeMeters
+                                    : Math.min(nearestOutsideEdgeMeters, match.distanceToEdgeMeters);
                         }
                     }
                 } catch {
@@ -865,28 +991,104 @@ export class ServiceabilityService {
         const rankedGeoMatches = rankOverlappingGeoMatches(geoMatches);
         const winningGeoMatch = rankedGeoMatches[0] || null;
 
+        // Boundary uncertainty / poor GPS accuracy guard (never overrides explicit manual pin or place selection)
+        if (hasValidCoords && !isManualConfirmedSource && accuracyMeters !== null) {
+            const tooInaccurateNoMatch =
+                !winningGeoMatch && accuracyMeters > 1000 && !params.serviceAreaId && !params.localityId;
+            const outsideNearBoundary =
+                !winningGeoMatch &&
+                accuracyMeters > 30 &&
+                nearestOutsideEdgeMeters !== null &&
+                nearestOutsideEdgeMeters <= Math.min(accuracyMeters, 150);
+            const insideNearBoundary =
+                Boolean(winningGeoMatch) &&
+                accuracyMeters > 30 &&
+                typeof winningGeoMatch?.distanceToEdgeMeters === "number" &&
+                winningGeoMatch.distanceToEdgeMeters <= Math.min(accuracyMeters, 75) &&
+                accuracyMeters >= winningGeoMatch.distanceToEdgeMeters * 2 &&
+                !rankedGeoMatches.some(
+                    (m) =>
+                        typeof m.distanceToEdgeMeters === "number" &&
+                        m.distanceToEdgeMeters > accuracyMeters &&
+                        m.effectiveActive === winningGeoMatch!.effectiveActive
+                );
+
+            if (tooInaccurateNoMatch || outsideNearBoundary || insideNearBoundary) {
+                const boundaryDist = winningGeoMatch?.distanceToEdgeMeters ?? nearestOutsideEdgeMeters;
+                return {
+                    status: "LOCATION_VERIFICATION_REQUIRED",
+                    availabilityStatus: "LOCATION_VERIFICATION_REQUIRED",
+                    serviceable: false,
+                    isServiceable: false,
+                    reason: tooInaccurateNoMatch ? "LOW_GPS_ACCURACY" : "BOUNDARY_UNCERTAINTY",
+                    detailStatus: "LOCATION_UNRESOLVED",
+                    inheritedStatus: "LOCATION_UNRESOLVED",
+                    coordinates: { lat: lat!, lng: lng! },
+                    resolvedAddress: rawFormattedAddress
+                        ? {
+                              state: rawState || undefined,
+                              district: rawDistrict || undefined,
+                              city: rawCity || undefined,
+                              locality: params.locality || undefined,
+                              sublocality: rawSublocality || undefined,
+                              neighbourhood: rawNeighbourhood || undefined,
+                              pincode: postalCode || undefined,
+                              formattedAddress: rawFormattedAddress,
+                          }
+                        : null,
+                    latitude: lat,
+                    longitude: lng,
+                    configurationVersion,
+                    message: tooInaccurateNoMatch
+                        ? `GPS accuracy (${accuracyMeters}m) is too coarse to verify delivery eligibility. Please retry GPS or place your pin on the map.`
+                        : `Your GPS fix (${accuracyMeters}m accuracy) falls near a service-area boundary${boundaryDist !== null && boundaryDist !== undefined ? ` (~${Math.round(boundaryDist)}m)` : ""}. Please confirm your exact pin on the map.`,
+                    allowCustomerBrowsing: false,
+                    allowCustomerOrdering: false,
+                    allowSellerRegistration: false,
+                    allowShopCreation: false,
+                    deliveryEnabled: false,
+                    availableStates: activeStates,
+                    availableDistricts: activeDistricts,
+                };
+            }
+        }
+
         // 2. Google Reverse Geocoding Enrichment when coordinates exist and address details are missing
         let geocodeFailedWithNoFallback = false;
         if (hasValidCoords && (!rawDistrict || !rawCity || !rawServiceArea || !postalCode || !rawFormattedAddress)) {
             try {
                 const geo = await ServiceabilityService.resolveCoordinates(lat!, lng!);
+                evalState.geocodeStatus = geo.geocodeStatus || null;
                 if (geo.geocodeStatus === "OK") {
                     rawState = rawState || geo.state || "";
                     rawDistrict = rawDistrict || geo.district || "";
                     rawCity = rawCity || geo.city || "";
+                    rawNeighbourhood = rawNeighbourhood || geo.neighbourhood || geo.area || "";
+                    rawSublocality = rawSublocality || geo.sublocality || "";
                     rawServiceArea = rawServiceArea || geo.serviceArea || geo.area || geo.sublocality || "";
                     rawRoad = rawRoad || geo.street || geo.nearestRoadName || "";
                     rawFormattedAddress = rawFormattedAddress || geo.formattedAddress || "";
                     rawPlaceId = rawPlaceId || geo.placeId || "";
                     postalCode = postalCode || geo.postalCode || "";
+                    pushCandidate(geo.serviceArea);
+                    pushCandidate(geo.neighbourhood);
+                    pushCandidate(geo.area);
+                    pushCandidate(geo.sublocality);
+                    pushCandidate(geo.locality);
+                    for (const c of geo.candidateAreas || []) pushCandidate(c);
                 } else if (!winningGeoMatch && !hasStructuredText) {
                     geocodeFailedWithNoFallback = true;
                 }
             } catch {
+                evalState.geocodeStatus = "ERROR";
                 if (!winningGeoMatch && !hasStructuredText) {
                     geocodeFailedWithNoFallback = true;
                 }
             }
+        } else if (!hasValidCoords) {
+            evalState.geocodeStatus = rawPlaceId ? "PLACE_ID" : "NOT_REQUIRED";
+        } else {
+            evalState.geocodeStatus = "SKIPPED_COMPLETE_INPUT";
         }
 
         if (geocodeFailedWithNoFallback && !winningGeoMatch) {
@@ -1052,12 +1254,17 @@ export class ServiceabilityService {
             }
         }
 
-        // Lookup by District name
+        // Lookup by District name (skip raw Division strings in favor of rawCity when division contains multiple districts)
         const rawDistrictOrCity = rawDistrict || rawCity;
         if (!district && rawDistrictOrCity) {
-            const candidateDistrictTerms = [rawDistrict, rawCity].filter(Boolean);
+            const isDivisionName = /\s+division$/i.test(rawDistrict);
+            const candidateDistrictTerms = (
+                isDivisionName && rawCity
+                    ? [rawCity, rawTown, rawDistrict]
+                    : [rawDistrict, rawCity, rawTown]
+            ).filter(Boolean);
             for (const term of candidateDistrictTerms) {
-                const normalizedTerm = normalizeDistrictName(term);
+                const normalizedTerm = normalizeDistrictName(term, rawCity || rawTown);
                 const stripped = term.replace(/\s+(district|dist\.?|taluk|taluka|city)$/i, "").trim();
                 const districtQueryConditions: any[] = [
                     { name: { equals: normalizedTerm, mode: "insensitive" } },
@@ -1065,7 +1272,7 @@ export class ServiceabilityService {
                     { name: { equals: term, mode: "insensitive" } },
                     { displayName: { equals: term, mode: "insensitive" } },
                 ];
-                if (stripped && stripped !== term && stripped !== normalizedTerm) {
+                if (stripped && stripped !== term && stripped !== normalizedTerm && !/\s+division$/i.test(term)) {
                     districtQueryConditions.push(
                         { name: { equals: stripped, mode: "insensitive" } },
                         { displayName: { equals: stripped, mode: "insensitive" } }
@@ -1551,19 +1758,23 @@ export class ServiceabilityService {
             ? localities.find((l: any) => l.id === preMatchedLocality.id) || preMatchedLocality
             : null;
 
-        // Check locality table by ID or name/alias
+        // Check locality table by ID or name/alias (across primary serviceArea + sublocality/neighbourhood candidates)
         if (!matchedLocality && params.localityId) {
             matchedLocality = localities.find((l: any) => l.id === params.localityId) || null;
         }
-        if (!matchedLocality && rawServiceArea && localities.length > 0) {
-            const normTarget = normalizeTextKey(rawServiceArea);
-            matchedLocality =
-                localities.find(
-                    (l: any) =>
-                        l.normalizedName === normTarget ||
-                        areLocationNamesSimilar(l.name, rawServiceArea) ||
-                        (Array.isArray(l.aliases) && l.aliases.some((al: string) => areLocationNamesSimilar(al, rawServiceArea)))
-                ) || null;
+        const localitySearchTerms = candidateAreasList.length > 0 ? candidateAreasList : (rawServiceArea ? [rawServiceArea] : []);
+        if (!matchedLocality && localities.length > 0 && localitySearchTerms.length > 0) {
+            for (const term of localitySearchTerms) {
+                const normTarget = normalizeTextKey(term);
+                matchedLocality =
+                    localities.find(
+                        (l: any) =>
+                            l.normalizedName === normTarget ||
+                            areLocationNamesSimilar(l.name, term) ||
+                            (Array.isArray(l.aliases) && l.aliases.some((al: string) => areLocationNamesSimilar(al, term)))
+                    ) || null;
+                if (matchedLocality) break;
+            }
         }
 
         const districtHasAnyGeometries = serviceAreas.some((a: any) => areaHasSpatialGeometry(a));
@@ -1571,22 +1782,41 @@ export class ServiceabilityService {
         if (!matchedArea) {
             if (hasValidCoords) {
                 // Coordinates did NOT match any polygon/circle in step 1!
-                // Check if any legacy boundary-less ServiceArea explicitly matches the locality name or serviceAreaId (never by PIN alone when locality name differs!)
+                // Check if any legacy boundary-less ServiceArea explicitly matches the primary area, sublocality, neighbourhood, or localityId (never by PIN alone when locality name differs!)
                 const boundarylessAreas = serviceAreas.filter((a: any) => !areaHasSpatialGeometry(a));
-                if (boundarylessAreas.length > 0 && (params.serviceAreaId || rawServiceArea || matchedLocality)) {
-                    const { area: legacyArea } = selectLegacyTextMatchingArea(boundarylessAreas, {
-                        serviceAreaId: params.serviceAreaId,
-                        localityId: matchedLocality?.id,
-                        areaName: rawServiceArea,
-                        postalCode,
-                        matchedTownId: matchedTown?.id,
-                        cityTowns,
-                        localities,
-                        isDeliveryRole,
-                        allowPostalFallback: false,
-                    });
-                    if (legacyArea) {
-                        matchedArea = legacyArea;
+                const areaTermsToCheck = candidateAreasList.length > 0 ? candidateAreasList : (rawServiceArea ? [rawServiceArea] : []);
+                if (boundarylessAreas.length > 0 && (params.serviceAreaId || areaTermsToCheck.length > 0 || matchedLocality)) {
+                    if (params.serviceAreaId || matchedLocality) {
+                        const { area: idArea } = selectLegacyTextMatchingArea(boundarylessAreas, {
+                            serviceAreaId: params.serviceAreaId,
+                            localityId: matchedLocality?.id,
+                            areaName: rawServiceArea || areaTermsToCheck[0],
+                            postalCode,
+                            matchedTownId: matchedTown?.id,
+                            cityTowns,
+                            localities,
+                            isDeliveryRole,
+                            allowPostalFallback: false,
+                        });
+                        if (idArea) matchedArea = idArea;
+                    }
+                    if (!matchedArea) {
+                        for (const candAreaName of areaTermsToCheck) {
+                            const { area: legacyArea } = selectLegacyTextMatchingArea(boundarylessAreas, {
+                                localityId: matchedLocality?.id,
+                                areaName: candAreaName,
+                                postalCode,
+                                matchedTownId: matchedTown?.id,
+                                cityTowns,
+                                localities,
+                                isDeliveryRole,
+                                allowPostalFallback: false,
+                            });
+                            if (legacyArea) {
+                                matchedArea = legacyArea;
+                                break;
+                            }
+                        }
                     }
                 } else if (
                     boundarylessAreas.length > 0 &&
@@ -2261,8 +2491,8 @@ export class ServiceabilityService {
                     const doorNo = parsed.doorNo || "";
                     const buildingName = parsed.buildingName || "";
                     const cross = parsed.cross || "";
-                    const canonicalDistrict = fallbackDistrict ? normalizeDistrictName(fallbackDistrict) : "";
                     const resolvedCity = fallbackCity || "";
+                    const canonicalDistrict = fallbackDistrict ? normalizeDistrictName(fallbackDistrict, resolvedCity) : "";
                     const area =
                         parsed.area ||
                         rankedCandidateAreas.find(
@@ -2272,7 +2502,7 @@ export class ServiceabilityService {
                         ) ||
                         "";
                     const sublocality = parsed.sublocality || parsed.sublocality2 || parsed.sublocality1 || "";
-                    const locality = parsed.locality || resolvedCity || area || "";
+                    const locality = parsed.locality || "";
                     const landmark = parsed.landmark || "";
 
                     const validCandidateAreas = rankedCandidateAreas.filter(
@@ -2304,6 +2534,7 @@ export class ServiceabilityService {
                         buildingName: buildingName || undefined,
                         street: street || undefined,
                         cross: cross || undefined,
+                        neighbourhood: parsed.neighborhood || undefined,
                         area: area || undefined,
                         sublocality: sublocality || undefined,
                         locality: locality || undefined,
@@ -2314,7 +2545,7 @@ export class ServiceabilityService {
                         district: canonicalDistrict,
                         city: resolvedCity,
                         country: parsed.country || "",
-                        serviceArea: area || parsed.sublocality1 || undefined,
+                        serviceArea: area || parsed.sublocality1 || sublocality || undefined,
                         postalCode: fallbackPostal,
                         latitude,
                         longitude,
@@ -2416,7 +2647,7 @@ export class ServiceabilityService {
         return {
             place: {
                 ...place,
-                district: place.district ? normalizeDistrictName(place.district) : "",
+                district: place.district ? normalizeDistrictName(place.district, place.city) : "",
                 city: place.city || "",
             },
             error: undefined,

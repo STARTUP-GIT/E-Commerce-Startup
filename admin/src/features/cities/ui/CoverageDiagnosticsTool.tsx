@@ -5,7 +5,7 @@ import { cityApi } from '../api/cityApi';
 import { Button } from '@/shared/components/Button';
 import { Input } from '@/shared/components/Input';
 import { Badge } from '@/shared/components/Badge';
-import { Search, CheckCircle2, AlertTriangle, HelpCircle, MapPin, Compass } from 'lucide-react';
+import { Search, CheckCircle2, AlertTriangle, HelpCircle, MapPin, Compass, Activity, RefreshCw } from 'lucide-react';
 
 interface CoverageDiagnosticsToolProps {
   defaultState?: string;
@@ -19,6 +19,7 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
 
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
+  const [accuracyMeters, setAccuracyMeters] = useState('');
   const [state, setState] = useState(defaultState);
   const [district, setDistrict] = useState(defaultDistrict);
   const [locality, setLocality] = useState('');
@@ -28,6 +29,20 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
   const [isTesting, setIsTesting] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
+  const [recentLogs, setRecentLogs] = useState<any[] | null>(null);
+  const [isLoadingLogs, setIsLoadingLogs] = useState(false);
+
+  const handleLoadLogs = async () => {
+    setIsLoadingLogs(true);
+    try {
+      const res = await cityApi.getLocationDiagnostics({ limit: 15 });
+      setRecentLogs(res?.items || []);
+    } catch {
+      setRecentLogs([]);
+    } finally {
+      setIsLoadingLogs(false);
+    }
+  };
 
   const handleSearchPlaces = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,6 +86,7 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
           postalCode: place.postalCode,
           address: place.formattedAddress,
           placeId: place.placeId,
+          locationSource: 'GOOGLE_PLACES',
           userRole,
         });
         setResult(diag);
@@ -87,13 +103,16 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
     setIsTesting(true);
     setError(null);
     try {
+      const hasCoords = Boolean(lat.trim() && lng.trim());
       const diag = await cityApi.diagnoseCoverage({
         lat: lat.trim() ? Number(lat.trim()) : undefined,
         lng: lng.trim() ? Number(lng.trim()) : undefined,
-        state: state.trim() || undefined,
-        district: district.trim() || undefined,
-        locality: locality.trim() || undefined,
-        postalCode: postalCode.trim() || undefined,
+        accuracyMeters: accuracyMeters.trim() ? Number(accuracyMeters.trim()) : undefined,
+        locationSource: accuracyMeters.trim() ? 'DEVICE_GPS' : 'MAP_PIN_SELECTED',
+        state: hasCoords ? undefined : state.trim() || undefined,
+        district: hasCoords ? undefined : district.trim() || undefined,
+        locality: hasCoords ? undefined : locality.trim() || undefined,
+        postalCode: hasCoords ? undefined : postalCode.trim() || undefined,
         userRole,
       });
       setResult(diag);
@@ -120,7 +139,7 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
             Coverage & Serviceability Diagnostics
           </h3>
           <p className="text-[11px] text-white/50 mt-0.5">
-            Test any Google Maps address, locality, PIN code, or GPS coordinates against the authoritative serviceability engine without recording a customer request.
+            Enter coordinates directly (resolved live via Google Maps & Polygon Engine) or test any place/locality/PIN without recording customer requests.
           </p>
         </div>
 
@@ -158,7 +177,7 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
         </div>
 
         {/* Direct coordinates & structured input */}
-        <form onSubmit={handleRunDiagnostics} className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-1 items-end">
+        <form onSubmit={handleRunDiagnostics} className="grid grid-cols-2 sm:grid-cols-7 gap-2 pt-1 items-end">
           <div>
             <label className="text-[10px] font-bold text-white/40 uppercase block mb-1">Latitude</label>
             <Input value={lat} onChange={(e) => setLat(e.target.value)} placeholder="12.2882" className="text-xs" />
@@ -168,12 +187,16 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
             <Input value={lng} onChange={(e) => setLng(e.target.value)} placeholder="76.6264" className="text-xs" />
           </div>
           <div>
+            <label className="text-[10px] font-bold text-white/40 uppercase block mb-1">GPS Acc (m)</label>
+            <Input value={accuracyMeters} onChange={(e) => setAccuracyMeters(e.target.value)} placeholder="Optional" className="text-xs" />
+          </div>
+          <div>
             <label className="text-[10px] font-bold text-white/40 uppercase block mb-1">Locality</label>
-            <Input value={locality} onChange={(e) => setLocality(e.target.value)} placeholder="Vivekananda Nagar" className="text-xs" />
+            <Input value={locality} onChange={(e) => setLocality(e.target.value)} placeholder="Optional if coords" className="text-xs" />
           </div>
           <div>
             <label className="text-[10px] font-bold text-white/40 uppercase block mb-1">PIN Code</label>
-            <Input value={postalCode} onChange={(e) => setPostalCode(e.target.value)} placeholder="570023" className="text-xs" />
+            <Input value={postalCode} onChange={(e) => setPostalCode(e.target.value)} placeholder="Optional" className="text-xs" />
           </div>
           <div>
             <label className="text-[10px] font-bold text-white/40 uppercase block mb-1">Role</label>
@@ -219,24 +242,33 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
                 <p className="text-xs text-white/70 mt-0.5">{result.message}</p>
               </div>
             </div>
-            <span className="text-[10px] font-mono text-white/40">v{result.configurationVersion}</span>
+            <span className="text-[10px] font-mono text-white/40">
+              v{result.configurationVersion} {result.requestId ? `• ${result.requestId.slice(0, 12)}` : ''}
+            </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div className="p-3 rounded-xl border border-white/5 bg-white/[0.01] space-y-1">
-              <span className="text-[10px] font-bold text-white/40 uppercase block">Resolved Location</span>
+              <span className="text-[10px] font-bold text-white/40 uppercase block">Resolved Address & Components</span>
               <p className="text-white/90 font-semibold">
                 {result.resolvedAddress?.formattedAddress ||
                   [result.locality, result.town, result.district, result.state, result.pincode].filter(Boolean).join(', ') ||
                   'N/A'}
               </p>
-              <p className="text-[11px] text-white/60">
-                District: <strong>{result.district || 'N/A'}</strong> • Town: <strong>{result.town || 'N/A'}</strong> • Locality:{' '}
-                <strong>{result.locality || 'N/A'}</strong> • PIN: <strong>{result.pincode || 'N/A'}</strong>
+              <p className="text-[11px] text-white/60 leading-relaxed">
+                Road: <strong>{result.resolvedAddress?.road || 'N/A'}</strong> • Neighbourhood:{' '}
+                <strong>{result.resolvedAddress?.neighbourhood || 'N/A'}</strong> • Sublocality:{' '}
+                <strong>{result.resolvedAddress?.sublocality || 'N/A'}</strong>
+                <br />
+                State: <strong>{result.state || 'N/A'}</strong> • District: <strong>{result.district || 'N/A'}</strong> • Town:{' '}
+                <strong>{result.town || 'N/A'}</strong> • Locality: <strong>{result.locality || 'N/A'}</strong> • PIN:{' '}
+                <strong>{result.pincode || 'N/A'}</strong>
               </p>
               {result.coordinates && (
                 <p className="text-[10px] font-mono text-white/50">
                   Coords: {result.coordinates.lat}, {result.coordinates.lng}
+                  {result.gpsAccuracyMeters ? ` • Acc: ${result.gpsAccuracyMeters}m` : ''}
+                  {result.locationSource ? ` • Source: ${result.locationSource}` : ''}
                 </p>
               )}
             </div>
@@ -288,6 +320,57 @@ export function CoverageDiagnosticsTool({ defaultState = '', defaultDistrict = '
           )}
         </div>
       )}
+
+      {/* Recent Location Diagnostics Telemetry */}
+      <div className="p-4 rounded-2xl border border-white/10 bg-white/[0.02] space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-cyan-400" />
+            <span className="text-xs font-bold text-white">Recent Location & Serviceability Telemetry</span>
+          </div>
+          <Button type="button" size="sm" variant="outline" isLoading={isLoadingLogs} onClick={handleLoadLogs} className="text-[10px] h-7">
+            <RefreshCw className="h-3 w-3 mr-1" /> {recentLogs ? 'Refresh' : 'Load Recent Checks'}
+          </Button>
+        </div>
+        {recentLogs && recentLogs.length === 0 && (
+          <p className="text-[11px] text-white/40">No recent location check telemetry recorded on this backend instance yet.</p>
+        )}
+        {recentLogs && recentLogs.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[10px] text-white/75">
+              <thead>
+                <tr className="border-b border-white/10 text-white/40 uppercase">
+                  <th className="py-1.5 pr-2">Time</th>
+                  <th className="py-1.5 pr-2">App</th>
+                  <th className="py-1.5 pr-2">Method</th>
+                  <th className="py-1.5 pr-2">Coords / Acc</th>
+                  <th className="py-1.5 pr-2">Result</th>
+                  <th className="py-1.5">Area / Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {recentLogs.map((log: any) => (
+                  <tr key={log.requestId}>
+                    <td className="py-1.5 pr-2 font-mono text-white/50">{new Date(log.timestamp).toLocaleTimeString()}</td>
+                    <td className="py-1.5 pr-2 font-semibold">{log.appSource}</td>
+                    <td className="py-1.5 pr-2 font-mono">{log.acquisitionMethod}</td>
+                    <td className="py-1.5 pr-2 font-mono">
+                      {log.latitude !== null ? `${log.latitude.toFixed(4)}, ${log.longitude.toFixed(4)}` : 'Text'}
+                      {log.accuracyMeters ? ` (±${log.accuracyMeters}m)` : ''}
+                    </td>
+                    <td className="py-1.5 pr-2">
+                      <Badge variant={statusBadgeVariant(log.serviceabilityStatus)} className="text-[8px]">
+                        {log.serviceabilityStatus}
+                      </Badge>
+                    </td>
+                    <td className="py-1.5">{log.matchedServiceAreaName || log.failureReason || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -154,9 +154,15 @@ export const cityApi = {
     placeId?: string;
     lat?: number;
     lng?: number;
+    accuracyMeters?: number;
+    locationSource?: string;
     userRole?: string;
   }) => {
     const response = await axiosInstance.post('/api/admin/cities/diagnostics', params);
+    return response.data;
+  },
+  getLocationDiagnostics: async (params?: { limit?: number; appSource?: string; status?: string }) => {
+    const response = await axiosInstance.get('/api/admin/cities/location-diagnostics', { params });
     return response.data;
   },
 
@@ -190,6 +196,8 @@ export const cityApi = {
     postalCode?: string;
     lat?: number;
     lng?: number;
+    accuracyMeters?: number;
+    locationSource?: string;
   }) => {
     const response = await axiosInstance.get('/api/serviceability/check', { params });
     return response.data;

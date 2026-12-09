@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { apiClient } from "@/lib/apiClient";
+import { acquireBestGeolocationFix, type LocationConfidenceLevel } from "@/lib/googleMaps";
 
 export interface ResolvedLocation {
   state?: string;
@@ -17,6 +18,10 @@ export interface ResolvedLocation {
   placeId?: string;
   latitude?: number;
   longitude?: number;
+  accuracyMeters?: number | null;
+  confidence?: LocationConfidenceLevel;
+  locationSource?: string;
+  updatedAt?: string;
   configurationVersion?: number;
   isEligible?: boolean;
   status?: string;
@@ -44,6 +49,7 @@ interface LocationContextType {
   catalogue: LocationCatalogue | null;
   loading: boolean;
   isDetecting: boolean;
+  locationError: string | null;
   isSelectorOpen: boolean;
   isRequestModalOpen: boolean;
   detectGpsLocation: () => Promise<void>;
@@ -64,6 +70,7 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
   const [catalogue, setCatalogue] = useState<LocationCatalogue | null>(null);
   const [loading, setLoading] = useState(true);
   const [isDetecting, setIsDetecting] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [isSelectorOpen, setIsSelectorOpen] = useState(false);
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
 
@@ -79,75 +86,78 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Detect GPS Location
+  // Detect GPS Location with multi-sample accuracy evaluation
   const detectGpsLocation = useCallback(async () => {
     if (typeof window === "undefined" || !("geolocation" in navigator)) {
+      setLocationError("Geolocation is unavailable on this browser. Please choose your area manually.");
       setIsSelectorOpen(true);
       return;
     }
 
     setIsDetecting(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const ageMs =
-            typeof pos.timestamp === "number" ? Date.now() - pos.timestamp : 0;
-          if (ageMs > 60_000) {
-            console.warn("[LocationProvider] Rejected stale GPS reading", ageMs);
-            return;
-          }
-          const lat = pos.coords.latitude;
-          const lng = pos.coords.longitude;
-          if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
-            return;
-          }
-          const res = await apiClient.get(
-            `/api/delivery/serviceability/resolve-gps?lat=${lat}&lng=${lng}&source=DELIVERY_WEB`
-          );
+    setLocationError(null);
+    const gps = await acquireBestGeolocationFix({ timeoutMs: 12000, settleWindowMs: 3500, targetAccuracyMeters: 25 });
+    if (!gps.ok) {
+      setLocationError(gps.message);
+      setIsDetecting(false);
+      return;
+    }
 
-          if (res.data) {
-            const loc: ResolvedLocation = {
-              state: res.data.resolvedLocation?.state,
-              district: res.data.resolvedLocation?.district,
-              districtId: res.data.resolvedLocation?.districtId,
-              town: res.data.resolvedLocation?.town,
-              townId: res.data.resolvedLocation?.townId,
-              serviceArea: res.data.resolvedLocation?.serviceArea,
-              serviceAreaId: res.data.resolvedLocation?.serviceAreaId,
-              locality: res.data.locality || res.data.resolvedLocation?.locality,
-              postalCode: res.data.resolvedLocation?.postalCode,
-              formattedAddress: res.data.resolvedLocation?.formattedAddress,
-              latitude: lat,
-              longitude: lng,
-              configurationVersion: res.data.configurationVersion,
-              isEligible: res.data.isDeliveryEligible,
-              status: res.data.status,
-              message: res.data.message,
-              comingSoonMessage: res.data.comingSoonMessage,
-            };
+    const { latitude: lat, longitude: lng, accuracyMeters, confidence, timestamp } = gps;
+    const updatedAt = new Date(timestamp).toISOString();
 
-            setUserLocation(loc);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(loc));
-          }
-        } catch (err: any) {
-          console.warn("[LocationProvider] GPS resolve error", err?.message);
-        } finally {
-          setIsDetecting(false);
-        }
-      },
-      (err) => {
-        console.warn("[LocationProvider] Geolocation permission denied or failed", err.message);
-        setIsDetecting(false);
-      },
-      { timeout: 12000, enableHighAccuracy: true, maximumAge: 0 }
-    );
+    try {
+      const res = await apiClient.get(
+        `/api/delivery/serviceability/resolve-gps?lat=${lat}&lng=${lng}&accuracyMeters=${accuracyMeters ?? ""}&locationSource=DEVICE_GPS&source=DELIVERY_WEB`
+      );
+
+      if (res.data) {
+        const loc: ResolvedLocation = {
+          state: res.data.resolvedLocation?.state,
+          district: res.data.resolvedLocation?.district,
+          districtId: res.data.resolvedLocation?.districtId,
+          town: res.data.resolvedLocation?.town,
+          townId: res.data.resolvedLocation?.townId,
+          serviceArea: res.data.resolvedLocation?.serviceArea,
+          serviceAreaId: res.data.resolvedLocation?.serviceAreaId,
+          locality: res.data.locality || res.data.resolvedLocation?.locality,
+          postalCode: res.data.resolvedLocation?.postalCode,
+          formattedAddress: res.data.resolvedLocation?.formattedAddress,
+          latitude: lat,
+          longitude: lng,
+          accuracyMeters,
+          confidence,
+          locationSource: "DEVICE_GPS",
+          updatedAt,
+          configurationVersion: res.data.configurationVersion,
+          isEligible: res.data.isDeliveryEligible,
+          status: res.data.status,
+          message: res.data.message,
+          comingSoonMessage: res.data.comingSoonMessage,
+        };
+
+        setUserLocation(loc);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(loc));
+      }
+    } catch (err: any) {
+      console.warn("[LocationProvider] GPS resolve error", err?.message);
+      setLocationError("GPS fix succeeded, but serviceability verification temporarily failed. Please retry.");
+    } finally {
+      setIsDetecting(false);
+    }
   }, []);
 
   // Manual Selection
   const selectLocation = useCallback((loc: ResolvedLocation) => {
-    setUserLocation(loc);
+    const withProvenance: ResolvedLocation = {
+      ...loc,
+      locationSource: loc.locationSource || (loc.placeId ? "GOOGLE_PLACES" : loc.latitude !== undefined ? "MAP_PIN_SELECTED" : "MANUALLY_ENTERED"),
+      updatedAt: loc.updatedAt || new Date().toISOString(),
+    };
+    setUserLocation(withProvenance);
+    setLocationError(null);
     if (typeof window !== "undefined") {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(loc));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(withProvenance));
     }
     setIsSelectorOpen(false);
   }, []);
@@ -232,6 +242,7 @@ export function LocationProvider({ children }: { children: React.ReactNode }) {
         catalogue,
         loading,
         isDetecting,
+        locationError,
         isSelectorOpen,
         isRequestModalOpen,
         detectGpsLocation,

@@ -43,6 +43,8 @@ export interface LocationExtraMeta {
   postalCode?: string;
   latitude?: number;
   longitude?: number;
+  accuracyMeters?: number | null;
+  locationSource?: string;
   formattedAddress?: string;
   placeId?: string;
   configurationVersion?: number;
@@ -294,19 +296,68 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return;
       }
 
-      const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.High,
+      if (force) {
+        await AsyncStorage.removeItem(PERMISSION_DENIED_KEY).catch(() => {});
+        setLocationPermissionDenied(false);
+      }
+
+      // Initial reading + optional short refinement if initial accuracy is coarse (>25m)
+      let bestPos = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.BestForNavigation,
       });
 
-      if (position.timestamp && Date.now() - position.timestamp > 60_000) {
+      const nowMs = Date.now();
+      if (bestPos.timestamp && nowMs - bestPos.timestamp > 60_000) {
+        bestPos = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.High,
+        });
+      }
+
+      if (bestPos.timestamp && Date.now() - bestPos.timestamp > 60_000) {
         console.warn('Rejected stale GPS reading in LocationContext');
+        setAvailabilityStatus('LOCATION_VERIFICATION_REQUIRED');
         setAddressSelectorOpen(true);
         return;
       }
 
+      const initialAcc =
+        typeof bestPos.coords.accuracy === 'number' && Number.isFinite(bestPos.coords.accuracy)
+          ? bestPos.coords.accuracy
+          : null;
+      if (initialAcc === null || initialAcc > 25) {
+        try {
+          const secondPos = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.BestForNavigation,
+          });
+          const secondAcc =
+            typeof secondPos.coords.accuracy === 'number' && Number.isFinite(secondPos.coords.accuracy)
+              ? secondPos.coords.accuracy
+              : null;
+          if (
+            (!secondPos.timestamp || Date.now() - secondPos.timestamp <= 60_000) &&
+            (secondAcc !== null && (initialAcc === null || secondAcc < initialAcc))
+          ) {
+            bestPos = secondPos;
+          }
+        } catch {
+          // Keep first valid fix
+        }
+      }
+
+      const measuredAcc =
+        typeof bestPos.coords.accuracy === 'number' && Number.isFinite(bestPos.coords.accuracy)
+          ? Math.round(bestPos.coords.accuracy)
+          : null;
+      const timestampIso = bestPos.timestamp ? new Date(bestPos.timestamp).toISOString() : new Date().toISOString();
+
       const res = await locationService.resolveCoordinates(
-        position.coords.latitude,
-        position.coords.longitude
+        bestPos.coords.latitude,
+        bestPos.coords.longitude,
+        {
+          accuracyMeters: measuredAcc,
+          locationSource: 'DEVICE_GPS',
+          timestamp: timestampIso,
+        }
       );
 
       const resolved = res?.resolvedLocation || res?.place;
@@ -319,10 +370,12 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const resolvedMeta: LocationExtraMeta = {
           city: resolved.city,
           town: res.serviceability?.town || resolved.town,
-          locality: res.serviceability?.locality || resolved.locality || resolved.serviceArea || resolved.area,
+          locality: res.serviceability?.locality || resolved.locality || resolved.sublocality || resolved.serviceArea || resolved.area,
           postalCode: res.serviceability?.postalCode || resolved.postalCode || resolved.pincode,
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
+          latitude: bestPos.coords.latitude,
+          longitude: bestPos.coords.longitude,
+          accuracyMeters: measuredAcc,
+          locationSource: 'DEVICE_GPS',
           formattedAddress: resolved.formattedAddress,
           placeId: resolved.placeId,
           configurationVersion: res.serviceability?.configurationVersion,

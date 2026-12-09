@@ -132,6 +132,9 @@ export class DeliveryLocationService {
     postalCode?: string;
     latitude?: number;
     longitude?: number;
+    accuracyMeters?: number;
+    locationSource?: string;
+    source?: string;
   }): Promise<DeliveryEligibilityResult> {
     const coverage = await DeliverySettingsService.getOperationalDeliveryCoverage();
     const operationalCoverageSummary = {
@@ -151,8 +154,10 @@ export class DeliveryLocationService {
       postalCode: params.postalCode,
       latitude: params.latitude,
       longitude: params.longitude,
+      accuracyMeters: params.accuracyMeters,
+      locationSource: params.locationSource,
       userRole: "DELIVERY",
-      source: "DELIVERY_SERVICE",
+      source: params.source || "DELIVERY_SERVICE",
     });
 
     let mappedStatus: DeliveryEligibilityResult["status"] = "AVAILABLE";

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { acquireBestGeolocationFix, type LocationConfidenceLevel } from '../googleMaps';
 
 export type AvailabilityStatus =
   | 'AVAILABLE'
@@ -85,6 +86,9 @@ export function normalizeAvailabilityStatus(status: unknown, serviceable: boolea
 export interface DetectedCoordinates {
   latitude: number;
   longitude: number;
+  accuracyMeters?: number | null;
+  confidence?: LocationConfidenceLevel;
+  timestamp?: number;
 }
 
 export interface ResolvedLocation {
@@ -133,10 +137,18 @@ interface LocationState {
   selectedDistrict: string;
   selectedTown: string;
   selectedLocality: string;
+  selectedNeighbourhood?: string;
+  selectedSublocality?: string;
   selectedPostalCode: string;
   selectedLatitude?: number;
   selectedLongitude?: number;
   formattedAddress?: string;
+  accuracyMeters: number | null;
+  locationConfidence: LocationConfidenceLevel | null;
+  locationSource: string | null;
+  locationUpdatedAt: string | null;
+  locationError: string | null;
+  locationErrorCode: string | null;
   isManualSelection: boolean;
   isLocationHydrated: boolean;
 
@@ -170,9 +182,13 @@ interface LocationState {
       town?: string;
       serviceArea?: string;
       locality?: string;
+      neighbourhood?: string;
+      sublocality?: string;
       postalCode?: string;
       latitude?: number;
       longitude?: number;
+      accuracyMeters?: number | null;
+      locationSource?: string;
       formattedAddress?: string;
       placeId?: string;
       source?: string;
@@ -180,7 +196,7 @@ interface LocationState {
   ) => Promise<boolean>;
   checkLocationServiceability: (state?: string, district?: string, districtId?: string) => Promise<boolean>;
   revalidateIfConfigStale: (force?: boolean) => Promise<void>;
-  detectLocation: (force?: boolean) => Promise<void>;
+  detectLocation: (force?: boolean) => Promise<boolean>;
   initLocationFromStorage: () => Promise<void>;
 }
 
@@ -216,10 +232,18 @@ export const useLocationStore = create<LocationState>((set, get) => ({
   selectedDistrict: '',
   selectedTown: '',
   selectedLocality: '',
+  selectedNeighbourhood: undefined,
+  selectedSublocality: undefined,
   selectedPostalCode: '',
   selectedLatitude: undefined,
   selectedLongitude: undefined,
   formattedAddress: undefined,
+  accuracyMeters: null,
+  locationConfidence: null,
+  locationSource: null,
+  locationUpdatedAt: null,
+  locationError: null,
+  locationErrorCode: null,
   isManualSelection: false,
   isLocationHydrated: false,
   
@@ -248,8 +272,9 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     const town = cur.selectedTown;
     const locality = cur.selectedLocality;
     const postalCode = cur.selectedPostalCode;
-    const lat = cur.selectedLatitude ?? cur.detectedCoordinates?.latitude;
-    const lng = cur.selectedLongitude ?? cur.detectedCoordinates?.longitude;
+    // Never fall back to stale detectedCoordinates when user made a manual district/address selection
+    const lat = cur.selectedLatitude;
+    const lng = cur.selectedLongitude;
     const hasCoords = lat !== undefined && lng !== undefined && Number.isFinite(lat) && Number.isFinite(lng);
 
     if (!state && !district && !districtId && !town && !locality && !postalCode && !hasCoords) {
@@ -257,7 +282,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       return false;
     }
 
-    set({ isCheckingServiceability: true });
+    set({ isCheckingServiceability: true, locationError: null });
     try {
       const queryParams = new URLSearchParams();
       if (state) queryParams.set('state', state);
@@ -267,12 +292,20 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       if (serviceAreaId && !hasCoords) queryParams.set('serviceAreaId', serviceAreaId);
       if (town) queryParams.set('town', town);
       if (locality) queryParams.set('locality', locality);
+      if (cur.selectedNeighbourhood) queryParams.set('neighbourhood', cur.selectedNeighbourhood);
+      if (cur.selectedSublocality) queryParams.set('sublocality', cur.selectedSublocality);
       if (postalCode) queryParams.set('postalCode', postalCode);
       if (cur.selectedPlaceId) queryParams.set('placeId', cur.selectedPlaceId);
       if (cur.formattedAddress) queryParams.set('formattedAddress', cur.formattedAddress);
       if (hasCoords) {
         queryParams.set('lat', String(lat));
         queryParams.set('lng', String(lng));
+      }
+      if (cur.accuracyMeters !== null && cur.accuracyMeters !== undefined) {
+        queryParams.set('accuracyMeters', String(cur.accuracyMeters));
+      }
+      if (cur.locationSource) {
+        queryParams.set('locationSource', cur.locationSource);
       }
       queryParams.set('role', 'CUSTOMER');
       queryParams.set('userRole', 'CUSTOMER');
@@ -320,9 +353,15 @@ export const useLocationStore = create<LocationState>((set, get) => ({
               district: updatedDistrict,
               town: updatedTown,
               locality: updatedLocality,
+              neighbourhood: cur.selectedNeighbourhood,
+              sublocality: cur.selectedSublocality,
               postalCode: updatedPostalCode,
               latitude: lat,
               longitude: lng,
+              accuracyMeters: cur.accuracyMeters,
+              locationConfidence: cur.locationConfidence,
+              locationSource: cur.locationSource,
+              locationUpdatedAt: cur.locationUpdatedAt,
               formattedAddress: updatedFormattedAddress,
               isManual: cur.isManualSelection,
               configurationVersion: updatedConfigVersion,
@@ -333,11 +372,23 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         }
         return serviceable;
       }
+      set({
+        isCheckingServiceability: false,
+        isServiceable: false,
+        availabilityStatus: 'LOCATION_VERIFICATION_REQUIRED',
+        locationError: 'Service availability check could not be completed. Please retry.',
+      });
+      return false;
     } catch (err) {
       console.warn('Error checking location serviceability:', err);
+      set({
+        isCheckingServiceability: false,
+        isServiceable: false,
+        availabilityStatus: 'LOCATION_VERIFICATION_REQUIRED',
+        locationError: 'Unable to reach location service. Please check your connection and retry.',
+      });
+      return false;
     }
-    set({ isCheckingServiceability: false });
-    return get().isServiceable;
   },
 
   revalidateIfConfigStale: async (force = false) => {
@@ -381,6 +432,14 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     const sanitizedLat = extra?.latitude;
     const sanitizedLng = extra?.longitude;
     const hasCoords = sanitizedLat !== undefined && sanitizedLng !== undefined && Number.isFinite(sanitizedLat) && Number.isFinite(sanitizedLng);
+    const derivedLocSource =
+      extra?.locationSource ||
+      (extra?.placeId ? 'GOOGLE_PLACES' : hasCoords && !isManual ? 'DEVICE_GPS' : hasCoords ? 'MAP_PIN_SELECTED' : 'MANUALLY_ENTERED');
+    const derivedConfidence: LocationConfidenceLevel =
+      derivedLocSource === 'MAP_PIN_SELECTED' || derivedLocSource === 'GOOGLE_PLACES' || derivedLocSource === 'MANUALLY_ENTERED'
+        ? 'MANUAL'
+        : 'APPROXIMATE';
+    const updatedTimestamp = new Date().toISOString();
 
     if (!sanitizedState && !sanitizedDistrict && !sanitizedLocality && !districtId && !sanitizedPostalCode && !hasCoords) {
       set({
@@ -389,9 +448,16 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         selectedDistrict: '',
         selectedTown: '',
         selectedLocality: '',
+        selectedNeighbourhood: undefined,
+        selectedSublocality: undefined,
         selectedPostalCode: '',
         selectedLatitude: undefined,
         selectedLongitude: undefined,
+        accuracyMeters: null,
+        locationConfidence: null,
+        locationSource: null,
+        locationUpdatedAt: null,
+        locationError: null,
         isServiceable: false,
         availabilityStatus: 'LOCATION_REQUIRED',
         isLocationHydrated: true,
@@ -410,9 +476,17 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       selectedDistrict: sanitizedDistrict,
       selectedTown: sanitizedTown,
       selectedLocality: sanitizedLocality,
+      selectedNeighbourhood: extra?.neighbourhood,
+      selectedSublocality: extra?.sublocality,
       selectedPostalCode: sanitizedPostalCode,
       selectedLatitude: sanitizedLat,
       selectedLongitude: sanitizedLng,
+      accuracyMeters: extra?.accuracyMeters ?? null,
+      locationConfidence: derivedConfidence,
+      locationSource: derivedLocSource,
+      locationUpdatedAt: updatedTimestamp,
+      locationError: null,
+      locationErrorCode: null,
       formattedAddress: extra?.formattedAddress,
       confirmedLocation: sanitizedState && sanitizedDistrict ? { state: sanitizedState, district: sanitizedDistrict } : null,
       isManualSelection: isManual,
@@ -422,6 +496,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
 
     let serviceable = false;
     let details: ServiceabilityDetails | null = null;
+    let checkSucceeded = false;
 
     try {
       const queryParams = new URLSearchParams();
@@ -430,6 +505,8 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       if (extra?.city) queryParams.set('city', extra.city);
       if (sanitizedTown) queryParams.set('town', sanitizedTown);
       if (sanitizedLocality) queryParams.set('locality', sanitizedLocality);
+      if (extra?.neighbourhood) queryParams.set('neighbourhood', extra.neighbourhood);
+      if (extra?.sublocality) queryParams.set('sublocality', extra.sublocality);
       if (sanitizedPostalCode) queryParams.set('postalCode', sanitizedPostalCode);
       if (extra?.placeId) queryParams.set('placeId', extra.placeId);
       if (extra?.formattedAddress) queryParams.set('formattedAddress', extra.formattedAddress);
@@ -437,6 +514,10 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         queryParams.set('lat', String(sanitizedLat));
         queryParams.set('lng', String(sanitizedLng));
       }
+      if (extra?.accuracyMeters !== null && extra?.accuracyMeters !== undefined) {
+        queryParams.set('accuracyMeters', String(extra.accuracyMeters));
+      }
+      queryParams.set('locationSource', derivedLocSource);
       if (districtId && !hasCoords) queryParams.set('districtId', districtId);
       if (townId && !hasCoords) queryParams.set('townId', townId);
       if (serviceAreaId && !hasCoords) queryParams.set('serviceAreaId', serviceAreaId);
@@ -448,6 +529,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       if (res.ok) {
         details = await res.json();
         serviceable = Boolean(details?.serviceable ?? details?.isServiceable);
+        checkSucceeded = true;
       }
     } catch (err) {
       console.warn('Failed to verify serviceability during setLocation:', err);
@@ -462,7 +544,10 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     const finalLocality = details?.locality || details?.matchedServiceArea?.locality || details?.serviceArea || sanitizedLocality;
     const finalPostalCode = details?.postalCode || details?.pincode || sanitizedPostalCode;
     const finalFormattedAddress = details?.resolvedAddress?.formattedAddress || extra?.formattedAddress;
-    const availabilityStatus = normalizeAvailabilityStatus(details?.status, serviceable);
+    // Never misclassify a backend/network error as Coming Soon (UNCONFIGURED)
+    const availabilityStatus: AvailabilityStatus = checkSucceeded
+      ? normalizeAvailabilityStatus(details?.status, serviceable)
+      : 'LOCATION_VERIFICATION_REQUIRED';
 
     set({
       isServiceable: serviceable,
@@ -478,6 +563,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       selectedDistrictId: finalDistrictId || null,
       selectedTownId: finalTownId || null,
       selectedServiceAreaId: finalServiceAreaId || null,
+      locationError: checkSucceeded ? null : 'Service availability check failed. Please retry.',
       isCheckingServiceability: false,
     });
 
@@ -493,9 +579,15 @@ export const useLocationStore = create<LocationState>((set, get) => ({
           district: finalDistrict,
           town: finalTown,
           locality: finalLocality,
+          neighbourhood: extra?.neighbourhood,
+          sublocality: extra?.sublocality,
           postalCode: finalPostalCode,
           latitude: sanitizedLat,
           longitude: sanitizedLng,
+          accuracyMeters: extra?.accuracyMeters ?? null,
+          locationConfidence: derivedConfidence,
+          locationSource: derivedLocSource,
+          locationUpdatedAt: updatedTimestamp,
           formattedAddress: finalFormattedAddress,
           isManual,
           configurationVersion: details?.configurationVersion ?? get().configurationVersion,
@@ -508,152 +600,204 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     return serviceable;
   },
 
-  detectLocation: async (force = false) => {
+  detectLocation: async (force = false): Promise<boolean> => {
     if (typeof window === 'undefined' || !navigator.geolocation) {
-      if (get().selectedState && get().selectedDistrict) {
-        await get().checkLocationServiceability();
-      } else {
-        set({ addressSelectorOpen: true });
+      if (!force && get().selectedState && get().selectedDistrict) {
+        return await get().checkLocationServiceability();
       }
-      return;
+      set({
+        locationError: 'Browser geolocation is not supported on this device. Please search or select your address.',
+        locationErrorCode: 'UNSUPPORTED',
+        isDetectingLocation: false,
+        isLocationHydrated: true,
+        addressSelectorOpen: true,
+      });
+      return false;
     }
 
     const currentIsManual = get().isManualSelection;
     if (currentIsManual && !force && get().selectedDistrict) {
       // Respect user's explicit selection
-      await get().checkLocationServiceability();
-      return;
+      return await get().checkLocationServiceability();
     }
 
-    set({ isDetectingLocation: true });
+    if (force) {
+      try {
+        localStorage.removeItem(DENIED_KEY);
+      } catch {}
+    }
 
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
+    set({ isDetectingLocation: true, locationError: null, locationErrorCode: null });
+
+    const gps = await acquireBestGeolocationFix({
+      timeoutMs: 12000,
+      settleWindowMs: 3500,
+      targetAccuracyMeters: 25,
+    });
+
+    if (!gps.ok) {
+      if (gps.code === 'PERMISSION_DENIED') {
         try {
-          if (pos.timestamp && Date.now() - pos.timestamp > 60000) {
-            throw new Error('Stale GPS reading rejected');
-          }
-          const { latitude, longitude } = pos.coords;
-          const coords: DetectedCoordinates = { latitude, longitude };
-          
-          const res = await fetch('/api/locations/resolve', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              latitude,
-              longitude,
-              userRole: 'CUSTOMER',
-              role: 'CUSTOMER',
-              source: 'CUSTOMER_WEB',
-            }),
+          localStorage.setItem(DENIED_KEY, 'true');
+        } catch {}
+      }
+      const hasExisting = Boolean(get().selectedDistrict || get().selectedPostalCode || get().selectedLatitude !== undefined);
+      set({
+        locationPermissionDenied: gps.code === 'PERMISSION_DENIED',
+        locationError: gps.message,
+        locationErrorCode: gps.code,
+        isDetectingLocation: false,
+        isLocationHydrated: true,
+        availabilityStatus: hasExisting ? get().availabilityStatus : 'LOCATION_REQUIRED',
+        addressSelectorOpen: hasExisting ? get().addressSelectorOpen : true,
+      });
+      return false;
+    }
+
+    const { latitude, longitude, accuracyMeters, confidence, timestamp } = gps;
+    const coords: DetectedCoordinates = {
+      latitude,
+      longitude,
+      accuracyMeters,
+      confidence,
+      timestamp,
+    };
+    const timestampIso = new Date(timestamp).toISOString();
+
+    try {
+      const res = await fetch('/api/locations/resolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          latitude,
+          longitude,
+          accuracyMeters,
+          locationSource: 'DEVICE_GPS',
+          timestamp: timestampIso,
+          userRole: 'CUSTOMER',
+          role: 'CUSTOMER',
+          source: 'CUSTOMER_WEB',
+        }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        const resolved = data.resolvedLocation || data.place;
+        const serviceability = data.serviceability;
+
+        if (resolved || serviceability?.district || serviceability?.matchedServiceArea) {
+          const district = resolved?.district || serviceability?.district || resolved?.city || '';
+          const state = resolved?.state || serviceability?.state || '';
+          const town = resolved?.town || serviceability?.town || '';
+          const locality =
+            serviceability?.locality ||
+            serviceability?.matchedServiceArea?.name ||
+            resolved?.locality ||
+            resolved?.sublocality ||
+            resolved?.area ||
+            resolved?.serviceArea ||
+            '';
+          const postalCode = resolved?.postalCode || resolved?.pincode || serviceability?.postalCode || '';
+          const isServiceable = serviceability ? Boolean(serviceability.serviceable ?? serviceability.isServiceable) : false;
+          const availabilityStatus = normalizeAvailabilityStatus(serviceability?.status, isServiceable);
+
+          try {
+            localStorage.removeItem(DENIED_KEY);
+          } catch {}
+
+          set({
+            detectedCoordinates: coords,
+            selectedLatitude: latitude,
+            selectedLongitude: longitude,
+            accuracyMeters,
+            locationConfidence: confidence,
+            locationSource: 'DEVICE_GPS',
+            locationUpdatedAt: timestampIso,
+            locationError: null,
+            locationErrorCode: null,
+            actualLocation: {
+              districtId: serviceability?.districtId || resolved?.districtId,
+              townId: serviceability?.townId || resolved?.townId,
+              serviceAreaId: serviceability?.serviceAreaId || resolved?.serviceAreaId,
+              state,
+              district,
+              city: resolved?.city || district,
+              town,
+              serviceArea: serviceability?.serviceArea || resolved?.serviceArea || locality,
+              postalCode,
+              formattedAddress: resolved?.formattedAddress,
+            },
+            confirmedLocation: state && district ? { state, district } : null,
+            selectedDistrictId: serviceability?.districtId || resolved?.districtId || null,
+            selectedTownId: serviceability?.townId || resolved?.townId || null,
+            selectedServiceAreaId: serviceability?.serviceAreaId || resolved?.serviceAreaId || null,
+            selectedPlaceId: resolved?.placeId,
+            selectedState: state,
+            selectedDistrict: district,
+            selectedTown: town,
+            selectedLocality: locality,
+            selectedNeighbourhood: resolved?.neighbourhood || resolved?.area,
+            selectedSublocality: resolved?.sublocality,
+            selectedPostalCode: postalCode,
+            formattedAddress: resolved?.formattedAddress,
+            isServiceable,
+            availabilityStatus,
+            configurationVersion: serviceability?.configurationVersion ?? get().configurationVersion,
+            serviceabilityDetails: serviceability || null,
+            isDetectingLocation: false,
+            isManualSelection: false,
+            isLocationHydrated: true,
+            locationPermissionDenied: false,
           });
 
-          if (res.ok) {
-            const data = await res.json();
-            const resolved = data.resolvedLocation || data.place;
-            const serviceability = data.serviceability;
-
-            if (resolved && (resolved.district || resolved.city || resolved.locality || resolved.postalCode)) {
-              const district = resolved.district || serviceability?.district || resolved.city || '';
-              const state = resolved.state || serviceability?.state || '';
-              const town = resolved.town || serviceability?.town || '';
-              const locality = resolved.locality || resolved.area || serviceability?.locality || resolved.serviceArea || '';
-              const postalCode = resolved.postalCode || resolved.pincode || serviceability?.postalCode || '';
-              const isServiceable = serviceability ? Boolean(serviceability.serviceable ?? serviceability.isServiceable) : false;
-              const availabilityStatus = normalizeAvailabilityStatus(serviceability?.status, isServiceable);
-
-              set({
-                detectedCoordinates: coords,
-                selectedLatitude: latitude,
-                selectedLongitude: longitude,
-                actualLocation: {
-                  districtId: serviceability?.districtId || resolved.districtId,
-                  townId: serviceability?.townId || resolved.townId,
-                  serviceAreaId: serviceability?.serviceAreaId || resolved.serviceAreaId,
-                  state,
-                  district,
-                  city: resolved.city || district,
-                  town,
-                  serviceArea: serviceability?.serviceArea || resolved.serviceArea || locality,
-                  postalCode,
-                  formattedAddress: resolved.formattedAddress,
-                },
-                confirmedLocation: state && district ? { state, district } : null,
-                selectedDistrictId: serviceability?.districtId || resolved.districtId || null,
-                selectedTownId: serviceability?.townId || resolved.townId || null,
-                selectedServiceAreaId: serviceability?.serviceAreaId || resolved.serviceAreaId || null,
-                selectedPlaceId: resolved.placeId,
-                selectedState: state,
-                selectedDistrict: district,
-                selectedTown: town,
-                selectedLocality: locality,
-                selectedPostalCode: postalCode,
-                formattedAddress: resolved.formattedAddress,
-                isServiceable,
-                availabilityStatus,
-                configurationVersion: serviceability?.configurationVersion ?? get().configurationVersion,
-                serviceabilityDetails: serviceability || null,
-                isDetectingLocation: false,
-                isManualSelection: false,
-                isLocationHydrated: true,
-                locationPermissionDenied: false,
-              });
-
-              localStorage.setItem(STORAGE_KEY, JSON.stringify({
-                districtId: serviceability?.districtId || resolved.districtId || null,
-                townId: serviceability?.townId || resolved.townId || null,
-                serviceAreaId: serviceability?.serviceAreaId || resolved.serviceAreaId || null,
-                placeId: resolved.placeId,
-                state,
-                district,
-                town,
-                locality,
-                postalCode,
-                latitude,
-                longitude,
-                formattedAddress: resolved.formattedAddress,
-                isManual: false,
-                configurationVersion: serviceability?.configurationVersion ?? null,
-              }));
-              return;
-            }
-          }
-        } catch (err) {
-          console.warn('Coordinates resolution failed:', err);
-        }
-
-        const hasExisting = Boolean(get().selectedDistrict || get().selectedPostalCode || get().selectedLatitude !== undefined);
-        // If resolution failed without a resolved district, ask for verification rather than showing Coming Soon
-        set({
-          isDetectingLocation: false,
-          isLocationHydrated: true,
-          isServiceable: hasExisting ? get().isServiceable : false,
-          availabilityStatus: hasExisting ? get().availabilityStatus : 'LOCATION_VERIFICATION_REQUIRED',
-        });
-        if (!hasExisting) {
-          set({ addressSelectorOpen: true });
-        }
-      },
-      (error) => {
-        console.warn('Geolocation denied or timed out:', error.message);
-        if (typeof window !== 'undefined') {
           try {
-            localStorage.setItem(DENIED_KEY, 'true');
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+              districtId: serviceability?.districtId || resolved?.districtId || null,
+              townId: serviceability?.townId || resolved?.townId || null,
+              serviceAreaId: serviceability?.serviceAreaId || resolved?.serviceAreaId || null,
+              placeId: resolved?.placeId,
+              state,
+              district,
+              town,
+              locality,
+              neighbourhood: resolved?.neighbourhood || resolved?.area,
+              sublocality: resolved?.sublocality,
+              postalCode,
+              latitude,
+              longitude,
+              accuracyMeters,
+              locationConfidence: confidence,
+              locationSource: 'DEVICE_GPS',
+              locationUpdatedAt: timestampIso,
+              formattedAddress: resolved?.formattedAddress,
+              isManual: false,
+              configurationVersion: serviceability?.configurationVersion ?? null,
+            }));
           } catch {}
+          return true;
         }
-        const hasExisting = Boolean(get().selectedDistrict || get().selectedPostalCode || get().selectedLatitude !== undefined);
-        set({
-          locationPermissionDenied: true,
-          isDetectingLocation: false,
-          isLocationHydrated: true,
-          availabilityStatus: hasExisting ? get().availabilityStatus : 'LOCATION_REQUIRED',
-        });
-        if (!hasExisting) {
-          set({ addressSelectorOpen: true });
-        }
-      },
-      { timeout: 10000, enableHighAccuracy: true, maximumAge: 0 }
-    );
+      }
+    } catch (err) {
+      console.warn('Coordinates resolution failed:', err);
+    }
+
+    // Coordinates were acquired cleanly, but Google Maps / backend resolution failed
+    set({
+      detectedCoordinates: coords,
+      selectedLatitude: latitude,
+      selectedLongitude: longitude,
+      accuracyMeters,
+      locationConfidence: confidence,
+      locationSource: 'DEVICE_GPS',
+      locationUpdatedAt: timestampIso,
+      isDetectingLocation: false,
+      isLocationHydrated: true,
+      isServiceable: false,
+      availabilityStatus: 'LOCATION_VERIFICATION_REQUIRED',
+      locationError: 'GPS coordinates were detected, but address resolution temporarily failed. Please retry or select your area manually.',
+      addressSelectorOpen: true,
+    });
+    return false;
   },
 
   initLocationFromStorage: async () => {
@@ -676,9 +820,15 @@ export const useLocationStore = create<LocationState>((set, get) => ({
             selectedDistrict: parsed.district || '',
             selectedTown: parsed.town || '',
             selectedLocality: parsed.locality || '',
+            selectedNeighbourhood: parsed.neighbourhood,
+            selectedSublocality: parsed.sublocality,
             selectedPostalCode: parsed.postalCode || '',
             selectedLatitude: parsed.latitude,
             selectedLongitude: parsed.longitude,
+            accuracyMeters: parsed.accuracyMeters ?? null,
+            locationConfidence: parsed.locationConfidence ?? null,
+            locationSource: parsed.locationSource ?? (parsed.isManual ? 'MANUALLY_ENTERED' : 'DEVICE_GPS'),
+            locationUpdatedAt: parsed.locationUpdatedAt ?? null,
             formattedAddress: parsed.formattedAddress,
             isManualSelection: Boolean(parsed.isManual),
             configurationVersion: parsed.configurationVersion ?? null,
@@ -700,6 +850,8 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         set({
           locationPermissionDenied: true,
           availabilityStatus: 'LOCATION_REQUIRED',
+          locationError: 'Location permission was previously blocked. Tap "Use Current Location" to retry or search your area manually.',
+          locationErrorCode: 'PERMISSION_DENIED',
           isLocationHydrated: true,
           addressSelectorOpen: true,
         });

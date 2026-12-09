@@ -7,6 +7,8 @@ import { LocationConfigService } from "../../../services/location/locationConfig
 import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
 import { doAreasGeographicallyOverlap, normalizeGeometryFromInput } from "../../../services/location/spatial.service.js";
 import { LocationRequestService, normalizeTextKey } from "../../../services/location/locationRequest.service.js";
+import { LocationDiagnosticsService } from "../../../services/location/locationDiagnostics.service.js";
+import { getBackendVersion } from "../../../config/healthCheck.js";
 
 // Sanitize geographic coverage boundary JSON stored in ServiceArea.boundaries
 function normalizeCoverageBoundaries(raw: any) {
@@ -1777,6 +1779,9 @@ export const diagnoseCoverage = async (req: Request, res: Response) => {
         const lng = src.lng ?? src.longitude;
         const effectiveLat = lat !== undefined && lat !== "" ? Number(lat) : undefined;
         const effectiveLng = lng !== undefined && lng !== "" ? Number(lng) : undefined;
+        const effectiveAccuracy = src.accuracyMeters !== undefined && src.accuracyMeters !== "" && !isNaN(Number(src.accuracyMeters))
+            ? Math.round(Number(src.accuracyMeters))
+            : undefined;
 
         const result = await ServiceabilityService.checkServiceability({
             state: src.state ? String(src.state).trim() : undefined,
@@ -1789,12 +1794,32 @@ export const diagnoseCoverage = async (req: Request, res: Response) => {
             placeId: src.placeId ? String(src.placeId).trim() : undefined,
             latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
             longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
+            accuracyMeters: effectiveAccuracy,
+            locationSource: src.locationSource ? String(src.locationSource).trim() : "MAP_PIN_SELECTED",
             userRole: (src.userRole || src.role || "CUSTOMER").toString().toUpperCase() as any,
+            source: "ADMIN_DIAGNOSTICS",
             recordUnknown: false,
         });
 
         res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json(result);
+    } catch (error: any) {
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+export const getLocationDiagnosticLogs = async (req: Request, res: Response) => {
+    try {
+        const limit = req.query.limit ? Math.min(200, Math.max(1, Number(req.query.limit))) : 50;
+        const appSource = typeof req.query.appSource === "string" ? req.query.appSource.trim() : undefined;
+        const status = typeof req.query.status === "string" ? req.query.status.trim() : undefined;
+        const items = await LocationDiagnosticsService.getRecent({ limit, appSource, status });
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.status(200).json({
+            backendVersion: getBackendVersion(),
+            count: items.length,
+            items,
+        });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }

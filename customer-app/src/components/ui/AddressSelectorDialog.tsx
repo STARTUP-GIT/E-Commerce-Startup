@@ -21,6 +21,12 @@ export function AddressSelectorDialog() {
     selectedAddressId,
     selectedState,
     selectedDistrict,
+    selectedLocality,
+    accuracyMeters,
+    locationConfidence,
+    locationSource,
+    locationError,
+    availabilityStatus,
     setLocation,
     setComingSoon,
     detectLocation,
@@ -183,13 +189,16 @@ export function AddressSelectorDialog() {
   };
 
   const handleDetectLocation = async () => {
-    await detectLocation(true);
+    const ok = await detectLocation(true);
     queryClient.invalidateQueries({ queryKey: ['shops'] });
     queryClient.invalidateQueries({ queryKey: ['products'] });
     queryClient.invalidateQueries({ queryKey: ['nearby-shops'] });
     queryClient.invalidateQueries({ queryKey: ['recommendations'] });
     queryClient.invalidateQueries({ queryKey: ['delivery-availability'] });
-    handleClose();
+    const nextState = useLocationStore.getState();
+    if (ok && nextState.availabilityStatus !== 'LOCATION_VERIFICATION_REQUIRED' && nextState.availabilityStatus !== 'LOCATION_REQUIRED') {
+      handleClose();
+    }
   };
 
   const handleStateChange = (stateName: string) => {
@@ -283,27 +292,47 @@ export function AddressSelectorDialog() {
 
                   <div className="flex-1 overflow-y-auto space-y-5 pr-1 py-1">
                         {/* Current GPS Detection Option */}
-                        <button
-                          type="button"
-                          onClick={handleDetectLocation}
-                          disabled={isDetectingLocation}
-                          className="w-full flex items-center justify-between p-3.5 rounded-2xl border border-purple-500/30 bg-purple-500/10 hover:bg-purple-500/15 text-white transition-all cursor-pointer group"
-                        >
-                          <div className="flex items-center gap-3">
-                            <div className="h-8 w-8 rounded-xl bg-purple-500/20 flex items-center justify-center text-purple-300 group-hover:scale-105 transition-transform">
-                              {isDetectingLocation ? (
-                                <Loader2 className="h-4 w-4 animate-spin text-purple-400" />
-                              ) : (
-                                <Navigation className="h-4 w-4 text-purple-400" />
-                              )}
+                        <div className="space-y-2">
+                          <button
+                            type="button"
+                            onClick={handleDetectLocation}
+                            disabled={isDetectingLocation}
+                            className="w-full flex items-center justify-between p-3.5 rounded-2xl border border-purple-500/30 bg-purple-500/10 hover:bg-purple-500/15 text-white transition-all cursor-pointer group"
+                          >
+                            <div className="flex items-center gap-3">
+                              <div className="h-8 w-8 rounded-xl bg-purple-500/20 flex items-center justify-center text-purple-300 group-hover:scale-105 transition-transform">
+                                {isDetectingLocation ? (
+                                  <Loader2 className="h-4 w-4 animate-spin text-purple-400" />
+                                ) : (
+                                  <Navigation className="h-4 w-4 text-purple-400" />
+                                )}
+                              </div>
+                              <div className="text-left">
+                                <span className="block text-xs font-bold text-white">
+                                  {isDetectingLocation ? 'Refining High-Accuracy GPS...' : locationError ? 'Retry Current Location (GPS)' : 'Use Current Location'}
+                                </span>
+                                <span className="block text-[10px] text-white/50">
+                                  {accuracyMeters !== null && locationSource === 'DEVICE_GPS'
+                                    ? `Last GPS accuracy: ±${accuracyMeters}m (${locationConfidence || 'GOOD'})`
+                                    : 'Detect automatically via device GPS'}
+                                </span>
+                              </div>
                             </div>
-                            <div className="text-left">
-                              <span className="block text-xs font-bold text-white">Use Current Location</span>
-                              <span className="block text-[10px] text-white/50">Detect automatically via device GPS</span>
+                            <ChevronRight className="h-4 w-4 text-white/40 group-hover:text-white transition-colors" />
+                          </button>
+                          {locationError && (
+                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 flex items-center justify-between gap-2">
+                              <span>{locationError}</span>
+                              <button
+                                type="button"
+                                onClick={handleDetectLocation}
+                                className="shrink-0 font-bold underline hover:text-white cursor-pointer"
+                              >
+                                Retry
+                              </button>
                             </div>
-                          </div>
-                          <ChevronRight className="h-4 w-4 text-white/40 group-hover:text-white transition-colors" />
-                        </button>
+                          )}
+                        </div>
 
                         {/* Places Search Input */}
                         <div className="space-y-2 relative">
@@ -445,11 +474,14 @@ export function AddressSelectorDialog() {
                   )}
 
                   {/* Current Active Location Display */}
-                  <div className="mt-2 pt-3 border-t border-white/5 flex items-center justify-between text-xs">
-                    <span className="text-white/40">Current Active:</span>
-                    <span className="font-bold text-white flex items-center gap-1">
-                      <MapPin className="h-3.5 w-3.5 text-white/60" />
-                      {selectedDistrict}, {selectedState}
+                  <div className="mt-2 pt-3 border-t border-white/5 flex items-center justify-between text-xs gap-2">
+                    <span className="text-white/40">
+                      Current Active{locationSource ? ` (${locationSource.replace(/_/g, ' ').toLowerCase()})` : ''}:
+                    </span>
+                    <span className="font-bold text-white flex items-center gap-1 text-right">
+                      <MapPin className="h-3.5 w-3.5 text-white/60 shrink-0" />
+                      {[selectedLocality, selectedDistrict, selectedState].filter(Boolean).join(', ') || 'Not selected'}
+                      {availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED' ? ' • Verify pin' : ''}
                     </span>
                   </div>
                 </motion.div>

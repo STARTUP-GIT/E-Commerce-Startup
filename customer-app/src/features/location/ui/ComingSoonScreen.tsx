@@ -62,7 +62,8 @@ export function ComingSoonScreen() {
 
   const availableCities = availableData?.cities || [];
   const currentCityDisplay = [selectedLocality || selectedTown, selectedDistrict].filter(Boolean).join(', ') || 'Your Location';
-  const currentStateDisplay = selectedState || 'Karnataka';
+  const currentStateDisplay = selectedState || '';
+  const fullLocationLabel = [currentCityDisplay, currentStateDisplay].filter(Boolean).join(', ');
 
   const handleCitySelect = async (city: AvailableCity) => {
     await setLocation(null, city.state, city.canonicalName || city.name, true, city.id);
@@ -87,7 +88,7 @@ export function ComingSoonScreen() {
           <span className="text-xs text-muted-foreground">Current Location:</span>
           <span className="text-xs font-semibold text-foreground flex items-center gap-1">
             <MapPin className="h-3.5 w-3.5 text-primary" />
-            {currentCityDisplay}, {currentStateDisplay}
+            {fullLocationLabel}
           </span>
           <button
             type="button"

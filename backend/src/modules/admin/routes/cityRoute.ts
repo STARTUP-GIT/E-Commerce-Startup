@@ -25,7 +25,8 @@ import {
     updateLocality,
     deleteLocality,
     getServiceAreaDirectory,
-    diagnoseCoverage
+    diagnoseCoverage,
+    getLocationDiagnosticLogs
 } from "../controllers/districtDetailController.js";
 import { adminAuth } from "../../../middleware/adminAuth.js";
 import { requirePermission } from "../../../middleware/requirePermission.js";
@@ -37,6 +38,7 @@ router.use(adminAuth);
 // Coverage Diagnostics & Service Area Directory (static paths before /:id)
 router.get("/diagnostics", requirePermission("catalog.view"), diagnoseCoverage);
 router.post("/diagnostics", requirePermission("catalog.view"), diagnoseCoverage);
+router.get("/location-diagnostics", requirePermission("catalog.view"), getLocationDiagnosticLogs);
 router.get("/service-areas/directory", requirePermission("catalog.view"), getServiceAreaDirectory);
 
 // Basic District CRUD

@@ -610,3 +610,167 @@ export async function fetchPlaceDetailsBrowserNew(
     return null;
   }
 }
+
+export type GeolocationErrorCode =
+  | 'PERMISSION_DENIED'
+  | 'POSITION_UNAVAILABLE'
+  | 'TIMEOUT'
+  | 'STALE'
+  | 'UNSUPPORTED';
+
+export type LocationConfidenceLevel = 'HIGH' | 'GOOD' | 'APPROXIMATE' | 'LOW' | 'MANUAL';
+
+export interface GeolocationAcquisitionResult {
+  ok: true;
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+  confidence: LocationConfidenceLevel;
+  timestamp: number;
+  sampleCount: number;
+  maxSpreadMeters: number;
+}
+
+export interface GeolocationAcquisitionFailure {
+  ok: false;
+  code: GeolocationErrorCode;
+  message: string;
+}
+
+function haversineMetersSeller(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function classifyGpsConfidence(accuracyMeters: number | null | undefined): LocationConfidenceLevel {
+  if (typeof accuracyMeters !== 'number' || !Number.isFinite(accuracyMeters)) return 'APPROXIMATE';
+  if (accuracyMeters <= 10) return 'HIGH';
+  if (accuracyMeters <= 30) return 'GOOD';
+  if (accuracyMeters <= 150) return 'APPROXIMATE';
+  return 'LOW';
+}
+
+export async function acquireBestGeolocationFix(options?: {
+  timeoutMs?: number;
+  settleWindowMs?: number;
+  targetAccuracyMeters?: number;
+}): Promise<GeolocationAcquisitionResult | GeolocationAcquisitionFailure> {
+  if (typeof window === 'undefined' || !navigator.geolocation) {
+    return { ok: false, code: 'UNSUPPORTED', message: 'Browser geolocation is not supported on this device.' };
+  }
+  const timeoutMs = options?.timeoutMs ?? 12000;
+  const settleWindowMs = options?.settleWindowMs ?? 3500;
+  const targetAccuracyMeters = options?.targetAccuracyMeters ?? 25;
+
+  return new Promise((resolve) => {
+    const samples: Array<{ lat: number; lng: number; acc: number | null; ts: number }> = [];
+    let resolved = false;
+    let watchId: number | null = null;
+    let overallTimer: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (watchId !== null && typeof navigator.geolocation.clearWatch === 'function') {
+        try { navigator.geolocation.clearWatch(watchId); } catch {}
+        watchId = null;
+      }
+      if (overallTimer) clearTimeout(overallTimer);
+      if (settleTimer) clearTimeout(settleTimer);
+    };
+
+    const finishWithBestSample = () => {
+      if (resolved) return;
+      if (samples.length === 0) {
+        resolved = true;
+        cleanup();
+        resolve({ ok: false, code: 'TIMEOUT', message: 'Location detection timed out.' });
+        return;
+      }
+      const ranked = [...samples].sort((a, b) => {
+        const accA = a.acc ?? Number.MAX_SAFE_INTEGER;
+        const accB = b.acc ?? Number.MAX_SAFE_INTEGER;
+        if (Math.abs(accA - accB) > 5) return accA - accB;
+        return b.ts - a.ts;
+      });
+      const best = ranked[0];
+      let maxSpreadMeters = 0;
+      for (const s of samples) {
+        const d = haversineMetersSeller(best.lat, best.lng, s.lat, s.lng);
+        if (d > maxSpreadMeters) maxSpreadMeters = Math.round(d);
+      }
+      resolved = true;
+      cleanup();
+      resolve({
+        ok: true,
+        latitude: best.lat,
+        longitude: best.lng,
+        accuracyMeters: best.acc !== null ? Math.round(best.acc) : null,
+        confidence: classifyGpsConfidence(best.acc),
+        timestamp: best.ts,
+        sampleCount: samples.length,
+        maxSpreadMeters,
+      });
+    };
+
+    const handlePosition = (pos: GeolocationPosition) => {
+      if (resolved) return;
+      const now = Date.now();
+      const fixTs = pos.timestamp || now;
+      if (now - fixTs > 60_000) return;
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)) return;
+      const acc = typeof pos.coords.accuracy === 'number' && Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : null;
+      samples.push({ lat, lng, acc, ts: fixTs });
+      if (acc !== null && acc <= targetAccuracyMeters) {
+        finishWithBestSample();
+        return;
+      }
+      if (!settleTimer && typeof navigator.geolocation.watchPosition === 'function') {
+        settleTimer = setTimeout(finishWithBestSample, settleWindowMs);
+      } else if (samples.length >= 3) {
+        const recent = samples.slice(-2);
+        if (haversineMetersSeller(recent[0].lat, recent[0].lng, recent[1].lat, recent[1].lng) <= 30) {
+          finishWithBestSample();
+        }
+      }
+    };
+
+    const handleError = (error: GeolocationPositionError) => {
+      if (resolved) return;
+      if (samples.length > 0) { finishWithBestSample(); return; }
+      resolved = true;
+      cleanup();
+      if (error.code === 1) {
+        resolve({ ok: false, code: 'PERMISSION_DENIED', message: 'Location permission denied. Allow GPS access or select your shop location manually.' });
+      } else if (error.code === 2) {
+        resolve({ ok: false, code: 'POSITION_UNAVAILABLE', message: 'GPS signal unavailable. Please move outdoors or pin your shop on the map.' });
+      } else {
+        resolve({ ok: false, code: 'TIMEOUT', message: 'GPS timed out. Please retry or select your shop location manually.' });
+      }
+    };
+
+    overallTimer = setTimeout(() => {
+      if (!resolved) {
+        if (samples.length > 0) finishWithBestSample();
+        else {
+          resolved = true;
+          cleanup();
+          resolve({ ok: false, code: 'TIMEOUT', message: 'GPS detection timed out.' });
+        }
+      }
+    }, timeoutMs);
+
+    if (typeof navigator.geolocation.watchPosition === 'function') {
+      watchId = navigator.geolocation.watchPosition(handlePosition, handleError, { enableHighAccuracy: true, maximumAge: 0, timeout: timeoutMs });
+    } else {
+      navigator.geolocation.getCurrentPosition(handlePosition, handleError, { enableHighAccuracy: true, maximumAge: 0, timeout: timeoutMs });
+    }
+  });
+}

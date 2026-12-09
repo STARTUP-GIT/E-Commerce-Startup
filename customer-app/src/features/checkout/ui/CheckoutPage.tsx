@@ -119,7 +119,7 @@ export function CheckoutPage() {
   });
 
   const isPortalCovered = activeAddress
-    ? (ssotServiceability ? Boolean(ssotServiceability.serviceable ?? ssotServiceability.isServiceable) : true)
+    ? (ssotServiceability ? Boolean(ssotServiceability.serviceable ?? ssotServiceability.isServiceable) : false)
     : false;
 
   // Compute available delivery methods based on admin enablement and address eligibility

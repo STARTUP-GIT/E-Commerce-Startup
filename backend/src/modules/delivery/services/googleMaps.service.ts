@@ -255,8 +255,13 @@ export function parseGoogleAddressComponents(
   };
 
   // City strictly from locality; District strictly from administrative_area_level_2 / level_3 (never copy city into district)
+  // Note: In India, Google often returns revenue divisions (e.g. "Mysore Division") in administrative_area_level_2.
+  // When administrative_area_level_2 is a Division and administrative_area_level_3 has a more specific district/taluk, prefer adminArea3 unless it's strictly a taluk-only sub-unit.
   const city = locality || "";
-  const district = adminArea2 || adminArea3 || "";
+  const isDivision2 = /\bdivision\b/i.test(adminArea2);
+  const district = isDivision2 && adminArea3 && !/\btaluk\b/i.test(adminArea3)
+    ? adminArea3
+    : adminArea2 || adminArea3 || "";
 
   const candidateAreas: string[] = [];
   for (const cand of [neighborhood, sublocality2, sublocality1, sublocality3]) {
@@ -265,7 +270,7 @@ export function parseGoogleAddressComponents(
     }
   }
 
-  // Area: prefer specific layout (neighborhood or sublocality_level_2) over broad sublocality_level_1
+  // Area / Neighbourhood: prefer specific neighbourhood or sublocality_level_2 over broad sublocality_level_1
   const area =
     (neighborhood && neighborhood !== city && neighborhood !== district ? neighborhood : "") ||
     (sublocality2 && sublocality2 !== city && sublocality2 !== district ? sublocality2 : "") ||
@@ -273,14 +278,14 @@ export function parseGoogleAddressComponents(
     candidateAreas[0] ||
     "";
 
-  // Sub-locality: preserve distinct sublocality hierarchy (sublocality_level_2 / sublocality_level_1 / sublocality_level_3)
+  // Sub-locality: strictly from sublocality levels (never invent from city or copy area blindly)
   const sublocality =
-    (sublocality2 && sublocality2 !== area ? sublocality2 : "") ||
-    (sublocality1 && sublocality1 !== area ? sublocality1 : "") ||
-    (sublocality3 && sublocality3 !== area ? sublocality3 : "") ||
-    sublocality2 ||
-    sublocality1 ||
-    sublocality3 ||
+    (sublocality2 && sublocality2 !== area && sublocality2 !== city ? sublocality2 : "") ||
+    (sublocality1 && sublocality1 !== area && sublocality1 !== city ? sublocality1 : "") ||
+    (sublocality3 && sublocality3 !== area && sublocality3 !== city ? sublocality3 : "") ||
+    (sublocality1 && sublocality1 !== city ? sublocality1 : "") ||
+    (sublocality2 && sublocality2 !== city ? sublocality2 : "") ||
+    (sublocality3 && sublocality3 !== city ? sublocality3 : "") ||
     "";
 
   let cross = intersection || "";
@@ -325,7 +330,7 @@ export function parseGoogleAddressComponents(
     cross: cross || undefined,
     area: area || undefined,
     sublocality: sublocality || undefined,
-    locality: locality || sublocality1 || area || undefined,
+    locality: locality || undefined,
     landmark: landmark || undefined,
     sublocality1: sublocality1 || undefined,
     sublocality2: sublocality2 || undefined,

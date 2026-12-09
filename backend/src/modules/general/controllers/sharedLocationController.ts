@@ -2,6 +2,9 @@ import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
 import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
 import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
+import { LocationResolutionService, computeLocationConfidence } from "../../../services/location/locationResolution.service.js";
+import { LocationDiagnosticsService } from "../../../services/location/locationDiagnostics.service.js";
+import { getBackendVersion } from "../../../config/healthCheck.js";
 
 /**
  * POST /api/locations/resolve
@@ -28,6 +31,11 @@ export const resolveLocation = async (req: Request, res: Response) => {
             address,
             placeId,
             postalCode: inputPostalCode,
+            accuracyMeters: rawAccuracyMeters,
+            locationSource: rawLocationSource,
+            timestamp: rawTimestamp,
+            neighbourhood: inputNeighbourhood,
+            sublocality: inputSublocality,
             userRole,
             role,
             source,
@@ -35,6 +43,11 @@ export const resolveLocation = async (req: Request, res: Response) => {
         } = req.body ?? {};
 
         const effectiveRole = (userRole || role || "CUSTOMER").toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
+        const parsedAccuracyMeters =
+            rawAccuracyMeters !== undefined && rawAccuracyMeters !== null && !isNaN(Number(rawAccuracyMeters))
+                ? Math.round(Number(rawAccuracyMeters))
+                : null;
+        const effectiveSource = typeof rawLocationSource === "string" && rawLocationSource.trim() ? rawLocationSource.trim() : undefined;
 
         let resolvedState = state?.trim();
         let resolvedDistrict = district?.trim();
@@ -51,9 +64,10 @@ export const resolveLocation = async (req: Request, res: Response) => {
         let resolvedBuildingName: string | undefined = undefined;
         let resolvedStreet: string | undefined = undefined;
         let resolvedCross: string | undefined = undefined;
+        let resolvedNeighbourhood: string | undefined = inputNeighbourhood?.trim();
         let resolvedArea: string | undefined = undefined;
         let resolvedLocality: string | undefined = undefined;
-        let resolvedSublocality: string | undefined = undefined;
+        let resolvedSublocality: string | undefined = inputSublocality?.trim();
         let resolvedLandmark: string | undefined = undefined;
         let resolvedNearestRoadName: string | undefined = undefined;
         let resolvedSnappedRoadPoint: { lat: number; lng: number } | undefined = undefined;
@@ -64,22 +78,33 @@ export const resolveLocation = async (req: Request, res: Response) => {
         let resolvedSelectedReason: string | undefined = undefined;
         let resolvedEvaluatedCandidatesCount: number | undefined = undefined;
         let resolvedCandidateScores: any[] | undefined = undefined;
+        let resolvedConfidence = computeLocationConfidence(parsedAccuracyMeters, effectiveSource);
+        let resolvedRequestId: string | undefined = undefined;
+        let resolvedProvenanceSource: string | undefined = effectiveSource;
+        let resolvedTimestamp: string = typeof rawTimestamp === "string" && rawTimestamp ? rawTimestamp : new Date().toISOString();
         let geocodeStatus: string | undefined = undefined;
         let geocodeError: string | undefined = undefined;
 
         if (latitude !== undefined && longitude !== undefined && !isNaN(Number(latitude)) && !isNaN(Number(longitude))) {
-            const geocodeResult = await ServiceabilityService.resolveCoordinates(
-                Number(latitude),
-                Number(longitude)
-            );
+            const geocodeResult = await LocationResolutionService.resolveCoordinates({
+                latitude: Number(latitude),
+                longitude: Number(longitude),
+                accuracyMeters: parsedAccuracyMeters,
+                source: effectiveSource,
+                timestamp: rawTimestamp,
+            });
             geocodeStatus = geocodeResult.geocodeStatus;
             geocodeError = geocodeResult.geocodeError;
+            resolvedConfidence = geocodeResult.confidence;
+            resolvedRequestId = geocodeResult.requestId;
+            resolvedProvenanceSource = geocodeResult.locationSource;
+            resolvedTimestamp = geocodeResult.timestamp;
             if (geocodeResult.geocodeStatus === "OK") {
                 // Selected coordinates are authoritative when Google reverse geocoding succeeded
                 resolvedState = geocodeResult.state || resolvedState || undefined;
                 resolvedDistrict = geocodeResult.district || resolvedDistrict || undefined;
                 resolvedCity = geocodeResult.city || resolvedCity || undefined;
-                resolvedServiceArea = geocodeResult.serviceArea || geocodeResult.area || resolvedServiceArea || undefined;
+                resolvedServiceArea = geocodeResult.serviceArea || geocodeResult.area || geocodeResult.sublocality || resolvedServiceArea || undefined;
                 postalCode = geocodeResult.postalCode || postalCode;
             }
             formattedAddress = geocodeResult.formattedAddress;
@@ -91,9 +116,10 @@ export const resolveLocation = async (req: Request, res: Response) => {
             resolvedBuildingName = geocodeResult.buildingName;
             resolvedStreet = geocodeResult.street;
             resolvedCross = geocodeResult.cross;
+            resolvedNeighbourhood = geocodeResult.neighbourhood || geocodeResult.area || resolvedNeighbourhood;
             resolvedArea = geocodeResult.area;
             resolvedLocality = geocodeResult.locality;
-            resolvedSublocality = geocodeResult.sublocality;
+            resolvedSublocality = geocodeResult.sublocality || resolvedSublocality;
             resolvedLandmark = geocodeResult.landmark;
             resolvedNearestRoadName = geocodeResult.nearestRoadName;
             resolvedSnappedRoadPoint = geocodeResult.snappedRoadPoint;
@@ -117,13 +143,18 @@ export const resolveLocation = async (req: Request, res: Response) => {
             city: resolvedCity,
             town: resolvedTown,
             serviceArea: resolvedServiceArea || locality,
-            locality: resolvedArea || resolvedSublocality || resolvedLocality || locality || resolvedServiceArea,
+            neighbourhood: resolvedNeighbourhood || resolvedArea,
+            sublocality: resolvedSublocality,
+            locality: resolvedLocality || locality,
+            candidateAreas: resolvedCandidateAreas,
             road: resolvedStreet || resolvedNearestRoadName || road || street,
             address: formattedAddress || address,
             placeId: resolvedPlaceId || placeId,
             postalCode,
             latitude: latitude !== undefined ? Number(latitude) : undefined,
             longitude: longitude !== undefined ? Number(longitude) : undefined,
+            accuracyMeters: parsedAccuracyMeters,
+            locationSource: resolvedProvenanceSource,
             userRole: effectiveRole,
             source: typeof source === "string" ? source : undefined,
             recordUnknown: recordUnknown !== false,
@@ -138,8 +169,10 @@ export const resolveLocation = async (req: Request, res: Response) => {
             resolvedNearestRoadName
         );
 
+        res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json({
             resolvedLocation: hasResolvedLocation ? {
+                requestId: resolvedRequestId || serviceability.requestId,
                 districtId: serviceability.districtId || districtId,
                 townId: serviceability.townId || townId,
                 serviceAreaId: serviceability.serviceAreaId || serviceAreaId,
@@ -147,6 +180,7 @@ export const resolveLocation = async (req: Request, res: Response) => {
                 buildingName: resolvedBuildingName,
                 street: resolvedStreet,
                 cross: resolvedCross,
+                neighbourhood: resolvedNeighbourhood,
                 area: resolvedArea,
                 locality: resolvedLocality,
                 sublocality: resolvedSublocality,
@@ -164,6 +198,10 @@ export const resolveLocation = async (req: Request, res: Response) => {
                 country: resolvedCountry,
                 latitude: latitude !== undefined ? Number(latitude) : undefined,
                 longitude: longitude !== undefined ? Number(longitude) : undefined,
+                accuracyMeters: parsedAccuracyMeters,
+                confidence: resolvedConfidence,
+                locationSource: resolvedProvenanceSource,
+                timestamp: resolvedTimestamp,
                 formattedAddress,
                 placeId: resolvedPlaceId,
                 precision: resolvedPrecision,
@@ -230,7 +268,7 @@ export const getPlaceDetails = async (req: Request, res: Response) => {
             return res.status(400).json({ message: "placeId query parameter is required" });
         }
 
-        const { place, error } = await ServiceabilityService.getPlaceDetails(placeId, sessionToken);
+        const { place, error } = await LocationResolutionService.getPlaceDetails(placeId, sessionToken);
         if (!place) {
             const statusCode = error === "QUOTA_EXCEEDED" ? 429 : 404;
             return res.status(statusCode).json({
@@ -245,14 +283,18 @@ export const getPlaceDetails = async (req: Request, res: Response) => {
             state: place.state,
             district: place.district || place.city,
             city: place.city,
-            serviceArea: place.area || place.locality,
-            locality: place.area || place.sublocality || place.locality,
+            serviceArea: place.area || place.sublocality,
+            neighbourhood: place.neighborhood || place.area,
+            sublocality: place.sublocality,
+            locality: place.locality,
+            candidateAreas: [place.area, place.sublocality, place.neighborhood].filter(Boolean) as string[],
             road: place.street,
             address: place.formattedAddress,
             placeId: place.placeId,
             postalCode: place.postalCode,
             latitude: place.latitude,
             longitude: place.longitude,
+            locationSource: "GOOGLE_PLACES",
             userRole: (userRole === "SELLER" ? "SELLER" : userRole === "DELIVERY" ? "DELIVERY" : userRole === "ADMIN" ? "ADMIN" : userRole === "GUEST" ? "GUEST" : "CUSTOMER"),
             recordUnknown: userRole !== "ADMIN",
         });
@@ -287,7 +329,10 @@ export const checkServiceability = async (req: Request, res: Response) => {
             town,
             serviceArea,
             locality,
+            neighbourhood,
+            sublocality,
             area,
+            candidateAreas,
             road,
             street,
             postalCode,
@@ -298,6 +343,8 @@ export const checkServiceability = async (req: Request, res: Response) => {
             longitude,
             lat,
             lng,
+            accuracyMeters,
+            locationSource,
             userRole,
             role,
             source,
@@ -307,7 +354,15 @@ export const checkServiceability = async (req: Request, res: Response) => {
         const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
         const effectiveLat = latitude !== undefined ? Number(latitude) : (lat !== undefined ? Number(lat) : undefined);
         const effectiveLng = longitude !== undefined ? Number(longitude) : (lng !== undefined ? Number(lng) : undefined);
+        const effectiveAccuracy = accuracyMeters !== undefined && accuracyMeters !== null && !isNaN(Number(accuracyMeters))
+            ? Math.round(Number(accuracyMeters))
+            : undefined;
         const shouldRecordUnknown = recordUnknown === "false" || recordUnknown === false ? false : true;
+        const parsedCandidates = Array.isArray(candidateAreas)
+            ? candidateAreas.map((c: any) => String(c).trim()).filter(Boolean)
+            : typeof candidateAreas === "string"
+            ? candidateAreas.split(",").map((c) => c.trim()).filter(Boolean)
+            : undefined;
 
         const result = await ServiceabilityService.checkServiceability({
             districtId: districtId ? String(districtId).trim() : undefined,
@@ -321,13 +376,18 @@ export const checkServiceability = async (req: Request, res: Response) => {
             town: town ? String(town).trim() : undefined,
             serviceArea: serviceArea ? String(serviceArea).trim() : undefined,
             locality: locality ? String(locality).trim() : undefined,
+            neighbourhood: neighbourhood ? String(neighbourhood).trim() : undefined,
+            sublocality: sublocality ? String(sublocality).trim() : undefined,
             area: area ? String(area).trim() : undefined,
+            candidateAreas: parsedCandidates,
             road: (road || street) ? String(road || street).trim() : undefined,
             postalCode: (postalCode || pincode) ? String(postalCode || pincode).trim() : undefined,
             address: address ? String(address).trim() : undefined,
             placeId: placeId ? String(placeId).trim() : undefined,
             latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
             longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
+            accuracyMeters: effectiveAccuracy,
+            locationSource: locationSource ? String(locationSource).trim() : undefined,
             userRole: effectiveRole,
             source: source ? String(source).trim() : undefined,
             recordUnknown: shouldRecordUnknown
@@ -360,7 +420,10 @@ export const checkCanonicalServiceability = async (req: Request, res: Response) 
             town,
             serviceArea,
             locality,
+            neighbourhood,
+            sublocality,
             area,
+            candidateAreas,
             road,
             street,
             postalCode,
@@ -371,6 +434,8 @@ export const checkCanonicalServiceability = async (req: Request, res: Response) 
             longitude,
             lat,
             lng,
+            accuracyMeters,
+            locationSource,
             userRole,
             role,
             source,
@@ -380,7 +445,15 @@ export const checkCanonicalServiceability = async (req: Request, res: Response) 
         const effectiveRole = (userRole || role || "CUSTOMER").toString().toUpperCase() as "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN";
         const effectiveLat = latitude !== undefined ? Number(latitude) : (lat !== undefined ? Number(lat) : undefined);
         const effectiveLng = longitude !== undefined ? Number(longitude) : (lng !== undefined ? Number(lng) : undefined);
+        const effectiveAccuracy = accuracyMeters !== undefined && accuracyMeters !== null && !isNaN(Number(accuracyMeters))
+            ? Math.round(Number(accuracyMeters))
+            : undefined;
         const shouldRecordUnknown = recordUnknown === "false" || recordUnknown === false ? false : true;
+        const parsedCandidates = Array.isArray(candidateAreas)
+            ? candidateAreas.map((c: any) => String(c).trim()).filter(Boolean)
+            : typeof candidateAreas === "string"
+            ? candidateAreas.split(",").map((c) => c.trim()).filter(Boolean)
+            : undefined;
 
         const result = await ServiceabilityService.checkServiceability({
             districtId: districtId ? String(districtId).trim() : undefined,
@@ -394,13 +467,18 @@ export const checkCanonicalServiceability = async (req: Request, res: Response) 
             town: town ? String(town).trim() : undefined,
             serviceArea: serviceArea ? String(serviceArea).trim() : undefined,
             locality: locality ? String(locality).trim() : undefined,
+            neighbourhood: neighbourhood ? String(neighbourhood).trim() : undefined,
+            sublocality: sublocality ? String(sublocality).trim() : undefined,
             area: area ? String(area).trim() : undefined,
+            candidateAreas: parsedCandidates,
             road: (road || street) ? String(road || street).trim() : undefined,
             postalCode: (postalCode || pincode) ? String(postalCode || pincode).trim() : undefined,
             address: address ? String(address).trim() : undefined,
             placeId: placeId ? String(placeId).trim() : undefined,
             latitude: effectiveLat !== undefined && !isNaN(effectiveLat) ? effectiveLat : undefined,
             longitude: effectiveLng !== undefined && !isNaN(effectiveLng) ? effectiveLng : undefined,
+            accuracyMeters: effectiveAccuracy,
+            locationSource: locationSource ? String(locationSource).trim() : undefined,
             userRole: effectiveRole,
             source: source ? String(source).trim() : undefined,
             recordUnknown: shouldRecordUnknown
@@ -424,7 +502,29 @@ export const getLocationConfigVersion = async (req: Request, res: Response) => {
     try {
         const version = await LocationConfigService.getVersion();
         res.setHeader("Cache-Control", "no-store, max-age=0");
-        return res.status(200).json({ version, configurationVersion: version, timestamp: new Date().toISOString() });
+        return res.status(200).json({
+            version,
+            configurationVersion: version,
+            backendVersion: getBackendVersion(),
+            timestamp: new Date().toISOString(),
+        });
+    } catch (error: any) {
+        return res.status(500).json({ message: error.message || "Internal Server Error" });
+    }
+};
+
+export const getLocationDiagnostics = async (req: Request, res: Response) => {
+    try {
+        const limit = req.query.limit ? Math.min(200, Math.max(1, Number(req.query.limit))) : 50;
+        const appSource = typeof req.query.appSource === "string" ? req.query.appSource.trim() : undefined;
+        const status = typeof req.query.status === "string" ? req.query.status.trim() : undefined;
+        const items = await LocationDiagnosticsService.getRecent({ limit, appSource, status });
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.status(200).json({
+            backendVersion: getBackendVersion(),
+            count: items.length,
+            items,
+        });
     } catch (error: any) {
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }

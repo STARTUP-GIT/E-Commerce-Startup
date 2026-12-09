@@ -42,6 +42,8 @@ export interface SellerLocationExtra {
   postalCode?: string;
   latitude?: number;
   longitude?: number;
+  accuracyMeters?: number | null;
+  locationSource?: string;
   formattedAddress?: string;
   placeId?: string;
 }
@@ -87,6 +89,9 @@ interface LocationState {
   selectedLatitude?: number;
   selectedLongitude?: number;
   selectedPlaceId?: string;
+  accuracyMeters: number | null;
+  locationSource: string | null;
+  locationError: string | null;
   configurationVersion: number | null;
   formattedAddress?: string;
   isManualSelection: boolean;
@@ -137,6 +142,9 @@ export const useLocationStore = create<LocationState>((set, get) => ({
   selectedLatitude: undefined,
   selectedLongitude: undefined,
   selectedPlaceId: undefined,
+  accuracyMeters: null,
+  locationSource: null,
+  locationError: null,
   configurationVersion: null,
   formattedAddress: undefined,
   isManualSelection: false,
@@ -176,6 +184,13 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       if (lat !== undefined && lng !== undefined) {
         params.set('lat', String(lat));
         params.set('lng', String(lng));
+      }
+      const accVal = extra?.accuracyMeters ?? cur.accuracyMeters;
+      if (accVal !== null && accVal !== undefined) {
+        params.set('accuracyMeters', String(Math.round(accVal)));
+      }
+      if (extra?.locationSource ?? cur.locationSource) {
+        params.set('locationSource', (extra?.locationSource ?? cur.locationSource)!);
       }
       params.set('role', 'SELLER');
       params.set('userRole', 'SELLER');
@@ -230,9 +245,13 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       return serviceable;
     } catch (err) {
       console.warn('Seller serviceability check error:', err);
+      set({
+        isCheckingServiceability: false,
+        availabilityStatus: 'LOCATION_VERIFICATION_REQUIRED',
+        locationError: 'Unable to verify seller serviceability right now. Please retry.',
+      });
+      return false;
     }
-    set({ isCheckingServiceability: false });
-    return get().isServiceable;
   },
 
   revalidateIfConfigStale: async (force = false) => {
@@ -275,6 +294,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
 
     let serviceable = false;
     let details: ServiceabilityDetails | null = null;
+    let checkOk = false;
 
     try {
       if (sanitizedState || sanitizedDistrict || sanitizedLocality || sanitizedPostal || sanitizedLat !== undefined) {
@@ -290,6 +310,11 @@ export const useLocationStore = create<LocationState>((set, get) => ({
           params.set('lat', String(sanitizedLat));
           params.set('lng', String(sanitizedLng));
         }
+        if (extra?.accuracyMeters !== null && extra?.accuracyMeters !== undefined) {
+          params.set('accuracyMeters', String(Math.round(extra.accuracyMeters)));
+        }
+        const locSrc = extra?.locationSource || (extra?.placeId ? 'GOOGLE_PLACES' : sanitizedLat !== undefined ? 'MAP_PIN_SELECTED' : 'MANUALLY_ENTERED');
+        params.set('locationSource', locSrc);
         params.set('role', 'SELLER');
         params.set('userRole', 'SELLER');
         params.set('source', 'SELLER_MOBILE');
@@ -300,12 +325,13 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         );
         details = res.data;
         serviceable = Boolean(details?.serviceable ?? (details as any)?.isServiceable);
+        checkOk = true;
       }
     } catch (err) {
       console.warn('Failed to verify seller serviceability:', err);
     }
 
-    const nextStatus = normalizeStatus(details?.status, serviceable);
+    const nextStatus = checkOk ? normalizeStatus(details?.status, serviceable) : 'LOCATION_VERIFICATION_REQUIRED';
     const finalState = details?.state || sanitizedState;
     const finalDistrict = details?.district || sanitizedDistrict;
     const finalTown = details?.town || extra?.town || '';
@@ -366,7 +392,12 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         return;
       }
 
-      set({ isDetectingLocation: true });
+      if (force) {
+        await AsyncStorage.removeItem(PERMISSION_DENIED_KEY).catch(() => {});
+        set({ locationPermissionDenied: false, locationError: null });
+      }
+
+      set({ isDetectingLocation: true, locationError: null });
 
       const existing = await Location.getForegroundPermissionsAsync();
       let status = existing.status;
@@ -378,25 +409,72 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       }
 
       if (status !== 'granted') {
-        set({ locationPermissionDenied: true, isDetectingLocation: false });
+        set({
+          locationPermissionDenied: true,
+          locationError: 'Location permission was denied. Enable GPS access or select your shop location manually.',
+          isDetectingLocation: false,
+        });
         await AsyncStorage.setItem(PERMISSION_DENIED_KEY, 'true');
         await get().checkLocationServiceability();
         return;
       }
 
-      const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.High,
+      let bestPos = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.BestForNavigation,
       });
 
-      if (position.timestamp && Date.now() - position.timestamp > 60_000) {
-        set({ isDetectingLocation: false });
+      if (bestPos.timestamp && Date.now() - bestPos.timestamp > 60_000) {
+        bestPos = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.High,
+        });
+      }
+
+      if (bestPos.timestamp && Date.now() - bestPos.timestamp > 60_000) {
+        set({
+          isDetectingLocation: false,
+          availabilityStatus: 'LOCATION_VERIFICATION_REQUIRED',
+          locationError: 'GPS reading was outdated. Please retry or select your shop location manually.',
+        });
         await get().checkLocationServiceability();
         return;
       }
 
+      const initialAcc =
+        typeof bestPos.coords.accuracy === 'number' && Number.isFinite(bestPos.coords.accuracy)
+          ? bestPos.coords.accuracy
+          : null;
+      if (initialAcc === null || initialAcc > 25) {
+        try {
+          const secondPos = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.BestForNavigation,
+          });
+          const secondAcc =
+            typeof secondPos.coords.accuracy === 'number' && Number.isFinite(secondPos.coords.accuracy)
+              ? secondPos.coords.accuracy
+              : null;
+          if (
+            (!secondPos.timestamp || Date.now() - secondPos.timestamp <= 60_000) &&
+            (secondAcc !== null && (initialAcc === null || secondAcc < initialAcc))
+          ) {
+            bestPos = secondPos;
+          }
+        } catch {
+          // Keep initial valid fix
+        }
+      }
+
+      const measuredAcc =
+        typeof bestPos.coords.accuracy === 'number' && Number.isFinite(bestPos.coords.accuracy)
+          ? Math.round(bestPos.coords.accuracy)
+          : null;
+      const timestampIso = bestPos.timestamp ? new Date(bestPos.timestamp).toISOString() : new Date().toISOString();
+
       const res = await axiosInstance.post('/api/locations/resolve', {
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
+        latitude: bestPos.coords.latitude,
+        longitude: bestPos.coords.longitude,
+        accuracyMeters: measuredAcc,
+        locationSource: 'DEVICE_GPS',
+        timestamp: timestampIso,
         role: 'SELLER',
         userRole: 'SELLER',
         source: 'SELLER_MOBILE',
@@ -405,24 +483,27 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       const data = res.data;
       const resolved = data?.resolvedLocation || data?.place;
       const serviceability = data?.serviceability;
-      if (data && resolved && (resolved.state || resolved.district || resolved.city || resolved.locality || resolved.postalCode)) {
-        const district = serviceability?.district || resolved.district || resolved.city || '';
-        const state = serviceability?.state || resolved.state || '';
-        const locality = serviceability?.locality || resolved.locality || resolved.area || resolved.serviceArea || '';
-        const postalCode = serviceability?.postalCode || resolved.postalCode || resolved.pincode || '';
+      if (data && (resolved || serviceability?.district || serviceability?.matchedServiceArea)) {
+        const district = serviceability?.district || resolved?.district || resolved?.city || '';
+        const state = serviceability?.state || resolved?.state || '';
+        const locality = serviceability?.locality || resolved?.locality || resolved?.sublocality || resolved?.area || resolved?.serviceArea || '';
+        const postalCode = serviceability?.postalCode || resolved?.postalCode || resolved?.pincode || '';
         const serviceable = serviceability ? Boolean(serviceability.serviceable ?? serviceability.isServiceable) : false;
         const nextStatus = normalizeStatus(serviceability?.status, serviceable);
 
         set({
           selectedState: state,
           selectedDistrict: district,
-          selectedTown: serviceability?.town || resolved.town || '',
+          selectedTown: serviceability?.town || resolved?.town || '',
           selectedLocality: locality,
           selectedPostalCode: postalCode,
-          selectedLatitude: position.coords.latitude,
-          selectedLongitude: position.coords.longitude,
-          selectedPlaceId: resolved.placeId,
-          formattedAddress: resolved.formattedAddress,
+          selectedLatitude: bestPos.coords.latitude,
+          selectedLongitude: bestPos.coords.longitude,
+          accuracyMeters: measuredAcc,
+          locationSource: 'DEVICE_GPS',
+          locationError: null,
+          selectedPlaceId: resolved?.placeId,
+          formattedAddress: resolved?.formattedAddress,
           isServiceable: serviceable,
           availabilityStatus: nextStatus,
           configurationVersion: serviceability?.configurationVersion ?? get().configurationVersion,
@@ -436,13 +517,15 @@ export const useLocationStore = create<LocationState>((set, get) => ({
           JSON.stringify({
             state,
             district,
-            town: serviceability?.town || resolved.town || '',
+            town: serviceability?.town || resolved?.town || '',
             locality,
             postalCode,
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-            placeId: resolved.placeId,
-            formattedAddress: resolved.formattedAddress,
+            latitude: bestPos.coords.latitude,
+            longitude: bestPos.coords.longitude,
+            accuracyMeters: measuredAcc,
+            locationSource: 'DEVICE_GPS',
+            placeId: resolved?.placeId,
+            formattedAddress: resolved?.formattedAddress,
             isManual: false,
             configurationVersion: serviceability?.configurationVersion ?? null,
           })

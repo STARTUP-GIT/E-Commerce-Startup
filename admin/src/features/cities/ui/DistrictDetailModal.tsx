@@ -43,6 +43,11 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
   const [newAreaPins, setNewAreaPins] = useState('');
   const [editingPinsAreaId, setEditingPinsAreaId] = useState<string | null>(null);
   const [editingPinsValue, setEditingPinsValue] = useState('');
+  const [showAddLocality, setShowAddLocality] = useState(false);
+  const [newLocalityName, setNewLocalityName] = useState('');
+  const [newLocalityTownId, setNewLocalityTownId] = useState('');
+  const [newLocalityPins, setNewLocalityPins] = useState('');
+  const [newLocalityAliases, setNewLocalityAliases] = useState('');
 
   // Fetch full details
   const { data, isLoading, refetch } = useQuery({
@@ -214,18 +219,62 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
   });
 
   const createAreaMutation = useMutation({
-    mutationFn: (payload: { name: string; cityTownId?: string; postalCodes?: string }) =>
+    mutationFn: (payload: { name: string; cityTownId?: string; postalCodes?: string; boundaries?: any; reason?: string }) =>
       cityApi.createServiceArea(districtId!, payload),
     onSuccess: () => {
-      showToast('Locality created successfully.', 'success');
+      showToast('Service area created successfully.', 'success');
       setNewAreaName('');
       setNewAreaTownId('');
       setNewAreaPins('');
       setShowAddArea(false);
       queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
       queryClient.invalidateQueries({ queryKey: ['cities'] });
+      queryClient.invalidateQueries({ queryKey: ['district-audit-logs', districtId] });
     },
-    onError: (err: any) => showToast(err.response?.data?.message || err.message || 'Failed to create locality', 'error')
+    onError: (err: any) => showToast(err.response?.data?.message || err.message || 'Failed to create service area', 'error')
+  });
+
+  const { data: localitiesData, isLoading: isLocalitiesLoading } = useQuery({
+    queryKey: ['district-localities', districtId],
+    queryFn: () => cityApi.listLocalities(districtId!),
+    enabled: !!districtId && isOpen && activeTab === 'localities',
+  });
+
+  const createLocalityMutation = useMutation({
+    mutationFn: (payload: { name: string; cityTownId?: string; postalCodes?: string[]; aliases?: string[] }) =>
+      cityApi.createLocality(districtId!, payload),
+    onSuccess: () => {
+      showToast('Locality created successfully.', 'success');
+      setNewLocalityName('');
+      setNewLocalityTownId('');
+      setNewLocalityPins('');
+      setNewLocalityAliases('');
+      setShowAddLocality(false);
+      queryClient.invalidateQueries({ queryKey: ['district-localities', districtId] });
+      queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
+    },
+    onError: (err: any) => showToast(err.response?.data?.message || err.message || 'Failed to create locality', 'error'),
+  });
+
+  const toggleLocalityMutation = useMutation({
+    mutationFn: ({ localityId, isActive }: { localityId: string; isActive: boolean }) =>
+      cityApi.updateLocality(districtId!, localityId, { isActive }),
+    onSuccess: () => {
+      showToast('Locality status updated.', 'success');
+      queryClient.invalidateQueries({ queryKey: ['district-localities', districtId] });
+      queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
+    },
+    onError: (err: any) => showToast(err.response?.data?.message || err.message || 'Failed to update locality', 'error'),
+  });
+
+  const deleteLocalityMutation = useMutation({
+    mutationFn: (localityId: string) => cityApi.deleteLocality(districtId!, localityId),
+    onSuccess: () => {
+      showToast('Locality deleted.', 'success');
+      queryClient.invalidateQueries({ queryKey: ['district-localities', districtId] });
+      queryClient.invalidateQueries({ queryKey: ['district-details', districtId] });
+    },
+    onError: (err: any) => showToast(err.response?.data?.message || err.message || 'Failed to delete locality', 'error'),
   });
 
   const updateAreaPinsMutation = useMutation({
@@ -335,6 +384,7 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
     { id: 'overview', label: 'Overview', icon: MapPin },
     { id: 'general', label: 'General Settings', icon: Settings },
     { id: 'areas', label: `Service Cities & Areas (${district?.serviceAreas?.length || 0})`, icon: MapPin },
+    { id: 'localities', label: `Localities (${district?.localities?.length || 0})`, icon: Building2 },
     { id: 'map', label: 'Coverage Map', icon: Compass },
     { id: 'diagnostics', label: 'Coverage Diagnostics', icon: Search },
     { id: 'customer', label: 'Customer Availability', icon: Users },
@@ -1145,6 +1195,120 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
             </div>
           )}
 
+          {/* TAB: LOCALITIES MANAGEMENT */}
+          {activeTab === 'localities' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-white">Localities & Hierarchy Aliases</h3>
+                  <p className="text-[10px] text-white/40 mt-0.5">
+                    Structured Localities (State → District → Town → Locality → ServiceArea). Enabling a town or district does not enable disabled localities.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="text-[10px] h-8 shrink-0"
+                  onClick={() => setShowAddLocality(!showAddLocality)}
+                >
+                  <Plus className="h-3 w-3 mr-1" /> Add Locality Record
+                </Button>
+              </div>
+
+              {showAddLocality && (
+                <div className="p-3.5 rounded-xl border border-purple-500/20 bg-purple-500/5 grid grid-cols-1 sm:grid-cols-5 gap-2.5 items-end">
+                  <div>
+                    <label className="text-[10px] font-bold text-white/50 uppercase block mb-1">Locality Name</label>
+                    <Input value={newLocalityName} onChange={(e) => setNewLocalityName(e.target.value)} placeholder="e.g. Vijayanagar" className="text-xs" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-white/50 uppercase block mb-1">Parent Town</label>
+                    <select
+                      value={newLocalityTownId}
+                      onChange={(e) => setNewLocalityTownId(e.target.value)}
+                      className="w-full bg-[#14141f] border border-white/15 rounded-xl px-2.5 py-2 text-xs text-white outline-none"
+                    >
+                      <option value="">District Root</option>
+                      {(district.cityTowns || []).map((t: any) => (
+                        <option key={t.id} value={t.id}>{t.displayName || t.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-white/50 uppercase block mb-1">PIN Codes</label>
+                    <Input value={newLocalityPins} onChange={(e) => setNewLocalityPins(e.target.value)} placeholder="570017, 570016" className="text-xs" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-white/50 uppercase block mb-1">Aliases</label>
+                    <Input value={newLocalityAliases} onChange={(e) => setNewLocalityAliases(e.target.value)} placeholder="Vijay Nagar 2nd Stage" className="text-xs" />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    isLoading={createLocalityMutation.isPending}
+                    disabled={!newLocalityName.trim()}
+                    onClick={() =>
+                      createLocalityMutation.mutate({
+                        name: newLocalityName.trim(),
+                        cityTownId: newLocalityTownId || undefined,
+                        postalCodes: newLocalityPins.split(',').map((s) => s.trim()).filter(Boolean),
+                        aliases: newLocalityAliases.split(',').map((s) => s.trim()).filter(Boolean),
+                      })
+                    }
+                  >
+                    Create
+                  </Button>
+                </div>
+              )}
+
+              {isLocalitiesLoading ? (
+                <Skeleton className="h-24" />
+              ) : (localitiesData?.localities || []).length === 0 ? (
+                <div className="text-center py-8 border border-dashed border-white/10 rounded-xl text-xs text-white/40">
+                  No dedicated Locality records configured yet for {district.name}. Use "Add Locality Record" above to link stages/aliases to towns & service areas.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                  {(localitiesData?.localities || []).map((loc: any) => (
+                    <div key={loc.id} className="p-3 rounded-xl border border-white/5 bg-white/[0.015] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-white">{loc.displayName || loc.name}</span>
+                          {loc.cityTown && <Badge variant="outline" className="text-[9px]">{loc.cityTown.displayName || loc.cityTown.name}</Badge>}
+                          <Badge variant={loc.isActive ? 'success' : 'secondary'} className="text-[9px]">{loc.isActive ? 'Enabled' : 'Disabled'}</Badge>
+                        </div>
+                        <p className="text-[10px] text-white/50 mt-0.5">
+                          PINs: {(loc.postalCodes || []).join(', ') || 'None'} • Aliases: {(loc.aliases || []).join(', ') || 'None'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={loc.isActive ? 'outline' : 'default'}
+                          className="text-[10px] h-7"
+                          onClick={() => toggleLocalityMutation.mutate({ localityId: loc.id, isActive: !loc.isActive })}
+                        >
+                          {loc.isActive ? 'Disable' : 'Enable'}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="text-[10px] h-7 text-rose-400 hover:bg-rose-500/10"
+                          onClick={() => deleteLocalityMutation.mutate(loc.id)}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* TAB: GOOGLE MAPS COVERAGE & BOUNDARY EDITOR */}
           {activeTab === 'map' && (
             <DistrictCoverageMap
@@ -1154,12 +1318,16 @@ export function DistrictDetailModal({ districtId, isOpen, onClose }: DistrictDet
               isDistrictActive={Boolean(district.isActive && !district.maintenanceMode)}
               isParentStateActive={Boolean(isParentStateActive)}
               serviceAreas={district.serviceAreas || []}
+              cityTowns={district.cityTowns || []}
               overlappingPostalCodes={data?.coverageAnalysis?.overlappingPostalCodes || []}
               overlappingBoundaries={data?.coverageAnalysis?.overlappingBoundaries || []}
               unconfiguredRequests={data?.unconfiguredRequests || []}
-              isSavingBoundary={saveBoundaryMutation.isPending}
+              isSavingBoundary={saveBoundaryMutation.isPending || createAreaMutation.isPending}
               onSaveBoundary={async (payload) => {
                 await saveBoundaryMutation.mutateAsync(payload);
+              }}
+              onCreateAreaWithBoundary={async (payload) => {
+                return await createAreaMutation.mutateAsync(payload);
               }}
               onToggleAreaStatus={async (areaId, isActive) => {
                 await toggleAreaMutation.mutateAsync({ areaId, isActive });

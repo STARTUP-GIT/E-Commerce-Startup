@@ -2,10 +2,21 @@ import type { Request, Response } from 'express';
 import { prisma } from './prisma.js';
 import { getRedisClient, isRedisReady } from './redis.js';
 
+export function getBackendVersion(): string {
+  return (
+    process.env.APP_VERSION ||
+    process.env.COMMIT_SHA ||
+    process.env.GITHUB_SHA ||
+    process.env.npm_package_version ||
+    '2.0.0-location-rebuild'
+  );
+}
+
 export interface ReadinessResult {
   healthy: boolean;
   status: 'OK' | 'DEGRADED' | 'UNHEALTHY';
   service: string;
+  version: string;
   checks: {
     database: 'ok' | 'error';
     redis: 'ready' | 'degraded' | 'not_initialized';
@@ -56,6 +67,7 @@ export async function checkReadiness(
     healthy: dbOk,
     status,
     service,
+    version: getBackendVersion(),
     checks: {
       database: dbOk ? 'ok' : 'error',
       redis: redisStatus,
@@ -70,6 +82,7 @@ export function createHealthHandler(service = 'api') {
     return res.status(result.healthy ? 200 : 503).json({
       status: result.status,
       service: result.service,
+      version: result.version,
       checks: result.checks,
       timestamp: result.timestamp,
     });

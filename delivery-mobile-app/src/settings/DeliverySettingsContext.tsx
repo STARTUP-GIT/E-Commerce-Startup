@@ -25,6 +25,8 @@ export interface MobileResolvedLocation {
   placeId?: string;
   latitude?: number;
   longitude?: number;
+  accuracyMeters?: number | null;
+  locationSource?: string;
   configurationVersion?: number;
   isEligible?: boolean;
   status?: string;
@@ -229,10 +231,20 @@ export function DeliverySettingsProvider({ children }: React.PropsWithChildren) 
         setIsDetectingLocation(false);
         return;
       }
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.BestForNavigation });
+      if (pos.timestamp && Date.now() - pos.timestamp > 60_000) {
+        console.warn("Rejected stale mobile GPS fix in DeliverySettingsContext");
+        return;
+      }
       const lat = pos.coords.latitude;
       const lng = pos.coords.longitude;
-      const { data } = await apiClient.get(`/api/delivery/serviceability/resolve-gps?lat=${lat}&lng=${lng}&source=DELIVERY_MOBILE`);
+      const acc =
+        typeof pos.coords.accuracy === "number" && Number.isFinite(pos.coords.accuracy)
+          ? Math.round(pos.coords.accuracy)
+          : undefined;
+      const { data } = await apiClient.get(
+        `/api/delivery/serviceability/resolve-gps?lat=${lat}&lng=${lng}${acc !== undefined ? `&accuracyMeters=${acc}` : ""}&locationSource=DEVICE_GPS&source=DELIVERY_MOBILE`
+      );
       if (data) {
         const resolved: MobileResolvedLocation = {
           state: data.resolvedLocation?.state,
@@ -247,6 +259,8 @@ export function DeliverySettingsProvider({ children }: React.PropsWithChildren) 
           formattedAddress: data.resolvedLocation?.formattedAddress,
           latitude: lat,
           longitude: lng,
+          accuracyMeters: acc ?? null,
+          locationSource: "DEVICE_GPS",
           configurationVersion: data.configurationVersion,
           isEligible: data.isDeliveryEligible,
           status: data.status,

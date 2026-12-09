@@ -40,6 +40,7 @@ import adminPaymentMethodRoute from './src/modules/admin/routes/paymentMethodRou
 import adminDeliveryMethodRoute from './src/modules/admin/routes/deliveryMethodRoute.js';
 import adminDeliveryRoute from './src/modules/delivery/routes/adminDeliveryRoute.js';
 import sharedLocationRoute from './src/modules/general/routes/sharedLocationRoute.js';
+import { checkCanonicalServiceability } from './src/modules/general/controllers/sharedLocationController.js';
 import { publicBrandingRouter, adminBrandingRouter } from './src/modules/admin/routes/brandingRoute.js';
 import adminRolesRoute from './src/modules/admin/routes/rolesRoute.js';
 import adminSupportTicketRoute from './src/modules/admin/routes/supportTicketRoute.js';
@@ -122,6 +123,8 @@ app.use('/api/admin/payment-methods', adminLimiter, adminPaymentMethodRoute);
 app.use('/api/admin/delivery-methods', adminLimiter, adminDeliveryMethodRoute);
 app.use('/api/admin', adminLimiter, adminDeliveryRoute);
 app.use('/api/locations', sharedLocationRoute);
+app.get('/api/serviceability/check', checkCanonicalServiceability);
+app.post('/api/serviceability/check', checkCanonicalServiceability);
 
 // Platform SSOT routes (public sync APIs for Customer, Seller, Platform)
 

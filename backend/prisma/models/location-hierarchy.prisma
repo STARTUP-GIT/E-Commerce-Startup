@@ -161,3 +161,27 @@ model LocationCatalogue {
   @@index([postalCode])
   @@map("location_catalogues")
 }
+
+model LocationDiagnosticLog {
+  id                     String   @id @default(cuid())
+  requestId              String   @db.VarChar(80)
+  appSource              String   @db.VarChar(50)
+  acquisitionMethod      String   @db.VarChar(50)
+  latitude               Decimal? @db.Decimal(10, 8)
+  longitude              Decimal? @db.Decimal(11, 8)
+  accuracyMeters         Float?
+  geocodeStatus          String?  @db.VarChar(50)
+  serviceabilityStatus   String   @db.VarChar(50)
+  matchedServiceAreaId   String?  @db.VarChar(64)
+  matchedServiceAreaName String?  @db.VarChar(150)
+  failureReason          String?  @db.VarChar(120)
+  backendVersion         String?  @db.VarChar(64)
+  configurationVersion   Int?
+  createdAt              DateTime @default(now())
+
+  @@index([requestId])
+  @@index([appSource, createdAt])
+  @@index([serviceabilityStatus, createdAt])
+  @@index([createdAt])
+  @@map("location_diagnostic_logs")
+}

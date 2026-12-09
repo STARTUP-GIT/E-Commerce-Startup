@@ -62,6 +62,7 @@ interface DistrictCoverageMapProps {
   isDistrictActive: boolean;
   isParentStateActive: boolean;
   serviceAreas: ServiceAreaItem[];
+  cityTowns?: Array<{ id: string; name: string; displayName?: string }>;
   overlappingPostalCodes?: Array<{ postalCode: string; areas: string[] }>;
   overlappingBoundaries?: Array<{ areaA: string; areaB: string; areaAId: string; areaBId: string }>;
   unconfiguredRequests?: UnconfiguredRequestPin[];
@@ -70,6 +71,13 @@ interface DistrictCoverageMapProps {
     boundaries: any | null;
     reason?: string;
   }) => Promise<void>;
+  onCreateAreaWithBoundary?: (payload: {
+    name: string;
+    cityTownId?: string;
+    postalCodes?: string;
+    boundaries: any | null;
+    reason?: string;
+  }) => Promise<any>;
   onToggleAreaStatus?: (areaId: string, isActive: boolean) => Promise<void>;
   onSelectUnconfiguredPin?: (req: UnconfiguredRequestPin) => void;
   isSavingBoundary?: boolean;
@@ -111,10 +119,12 @@ export function DistrictCoverageMap({
   isDistrictActive,
   isParentStateActive,
   serviceAreas,
+  cityTowns = [],
   overlappingPostalCodes = [],
   overlappingBoundaries = [],
   unconfiguredRequests = [],
   onSaveBoundary,
+  onCreateAreaWithBoundary,
   onToggleAreaStatus,
   onSelectUnconfiguredPin,
   isSavingBoundary = false,
@@ -126,7 +136,10 @@ export function DistrictCoverageMap({
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
 
-  const [selectedAreaId, setSelectedAreaId] = useState<string>(serviceAreas[0]?.id || '');
+  const [selectedAreaId, setSelectedAreaId] = useState<string>(serviceAreas[0]?.id || '__NEW__');
+  const [newZoneName, setNewZoneName] = useState('');
+  const [newZoneTownId, setNewZoneTownId] = useState('');
+  const [newZonePins, setNewZonePins] = useState('');
   const [editMode, setEditMode] = useState<'POLYGON' | 'CIRCLE'>('POLYGON');
   const [draftPolygon, setDraftPolygon] = useState<LatLngPoint[]>([]);
   const [draftCenter, setDraftCenter] = useState<LatLngPoint | null>(null);
@@ -139,9 +152,10 @@ export function DistrictCoverageMap({
   const [probeResult, setProbeResult] = useState<any>(null);
   const [selectedUnconfigured, setSelectedUnconfigured] = useState<UnconfiguredRequestPin | null>(null);
 
+  const isCreatingNew = selectedAreaId === '__NEW__';
   const selectedArea = useMemo(
-    () => serviceAreas.find((a) => a.id === selectedAreaId) || null,
-    [serviceAreas, selectedAreaId]
+    () => (isCreatingNew ? null : serviceAreas.find((a) => a.id === selectedAreaId) || null),
+    [serviceAreas, selectedAreaId, isCreatingNew]
   );
 
   // Sync draft editor whenever selected locality changes
@@ -429,23 +443,25 @@ export function DistrictCoverageMap({
     try {
       let lat = place.latitude;
       let lng = place.longitude;
+      let resolvedPlaceId = place.placeId;
       if ((lat === undefined || lng === undefined) && place.placeId) {
         const details = await cityApi.getPlaceDetails(place.placeId);
-        lat = details?.latitude;
-        lng = details?.longitude;
+        const resolved = details?.place || details;
+        lat = resolved?.latitude;
+        lng = resolved?.longitude;
+        resolvedPlaceId = resolved?.placeId || resolvedPlaceId;
       }
       if (typeof lat === 'number' && typeof lng === 'number' && mapInstanceRef.current) {
         mapInstanceRef.current.setCenter({ lat, lng });
         mapInstanceRef.current.setZoom(14);
         setDraftCenter({ lat, lng });
 
-        // Diagnostic serviceability probe at this coordinate
+        // Diagnostic serviceability probe at pure coordinate / placeId without forcing expected district
         const diag = await cityApi
-          .checkLocationServiceability({
+          .diagnoseCoverage({
             lat,
             lng,
-            district: districtName,
-            state: stateName,
+            placeId: resolvedPlaceId,
           })
           .catch(() => null);
         setProbeResult(diag);
@@ -457,7 +473,6 @@ export function DistrictCoverageMap({
   };
 
   const handleSave = async () => {
-    if (!selectedArea) return;
     const centroid =
       draftCenter ||
       (draftPolygon.length > 0
@@ -481,6 +496,26 @@ export function DistrictCoverageMap({
           }
         : null;
 
+    if (isCreatingNew) {
+      if (!onCreateAreaWithBoundary || !newZoneName.trim()) return;
+      const created = await onCreateAreaWithBoundary({
+        name: newZoneName.trim(),
+        cityTownId: newZoneTownId || undefined,
+        postalCodes: newZonePins.trim() || undefined,
+        boundaries: boundariesPayload,
+        reason: reasonNote.trim() || undefined,
+      });
+      setNewZoneName('');
+      setNewZoneTownId('');
+      setNewZonePins('');
+      setReasonNote('');
+      if (created?.serviceArea?.id) {
+        setSelectedAreaId(created.serviceArea.id);
+      }
+      return;
+    }
+
+    if (!selectedArea) return;
     await onSaveBoundary({
       areaId: selectedArea.id,
       boundaries: boundariesPayload,
@@ -621,7 +656,14 @@ export function DistrictCoverageMap({
               </label>
               <select
                 value={selectedAreaId}
-                onChange={(e) => setSelectedAreaId(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedAreaId(val);
+                  if (val === '__NEW__') {
+                    setDraftPolygon([]);
+                    setDraftCenter(null);
+                  }
+                }}
                 className="w-full bg-[#14141f] border border-white/15 rounded-xl px-3 py-2 text-xs font-semibold text-white outline-none"
               >
                 {serviceAreas.map((a) => (
@@ -629,6 +671,9 @@ export function DistrictCoverageMap({
                     {a.name} {a.parentTownName ? `(${a.parentTownName})` : ''}
                   </option>
                 ))}
+                {onCreateAreaWithBoundary && (
+                  <option value="__NEW__">+ Create New Zone From Map Polygon</option>
+                )}
               </select>
             </div>
             {selectedArea && onToggleAreaStatus && (
@@ -645,6 +690,40 @@ export function DistrictCoverageMap({
               </div>
             )}
           </div>
+
+          {isCreatingNew && (
+            <div className="p-3 rounded-xl border border-purple-500/25 bg-purple-500/5 space-y-2">
+              <label className="text-[10px] font-bold text-purple-200 uppercase block">
+                New Service Area Details
+              </label>
+              <Input
+                value={newZoneName}
+                onChange={(e) => setNewZoneName(e.target.value)}
+                placeholder="Zone name (e.g. Vijayanagar North)"
+                className="text-xs"
+              />
+              {cityTowns.length > 0 && (
+                <select
+                  value={newZoneTownId}
+                  onChange={(e) => setNewZoneTownId(e.target.value)}
+                  className="w-full bg-[#14141f] border border-white/15 rounded-xl px-2.5 py-2 text-xs text-white outline-none"
+                >
+                  <option value="">District Root (No Town)</option>
+                  {cityTowns.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.displayName || t.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <Input
+                value={newZonePins}
+                onChange={(e) => setNewZonePins(e.target.value)}
+                placeholder="PIN codes optional (e.g. 570017)"
+                className="text-xs"
+              />
+            </div>
+          )}
 
           <div>
             <label className="text-[10px] font-bold text-white/40 uppercase tracking-wider block mb-1">
@@ -748,10 +827,11 @@ export function DistrictCoverageMap({
             size="sm"
             className="w-full"
             isLoading={isSavingBoundary}
-            disabled={!selectedArea}
+            disabled={isCreatingNew ? !newZoneName.trim() : !selectedArea}
             onClick={handleSave}
           >
-            <Save className="h-3.5 w-3.5 mr-1.5" /> Save Coverage Boundary
+            <Save className="h-3.5 w-3.5 mr-1.5" />{' '}
+            {isCreatingNew ? 'Create & Save Boundary' : 'Save Coverage Boundary'}
           </Button>
         </div>
       </div>

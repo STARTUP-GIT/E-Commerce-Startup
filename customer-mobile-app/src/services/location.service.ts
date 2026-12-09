@@ -100,11 +100,18 @@ export const locationService = {
     return res.data;
   },
 
-  resolveCoordinates: async (latitude: number, longitude: number): Promise<any> => {
+  resolveCoordinates: async (
+    latitude: number,
+    longitude: number,
+    options?: { accuracyMeters?: number | null; locationSource?: string; timestamp?: string }
+  ): Promise<any> => {
     try {
       const res = await axiosInstance.post(API_ROUTES.locations.resolve, {
         latitude,
         longitude,
+        accuracyMeters: options?.accuracyMeters ?? undefined,
+        locationSource: options?.locationSource || 'DEVICE_GPS',
+        timestamp: options?.timestamp,
         role: 'CUSTOMER',
         userRole: 'CUSTOMER',
         source: 'CUSTOMER_MOBILE',
@@ -166,6 +173,8 @@ export const locationService = {
       postalCode?: string;
       latitude?: number;
       longitude?: number;
+      accuracyMeters?: number | null;
+      locationSource?: string;
       placeId?: string;
       formattedAddress?: string;
     }
@@ -185,6 +194,12 @@ export const locationService = {
       if (extra?.latitude !== undefined && extra?.longitude !== undefined) {
         queryParams.set('lat', String(extra.latitude));
         queryParams.set('lng', String(extra.longitude));
+      }
+      if (extra?.accuracyMeters !== null && extra?.accuracyMeters !== undefined) {
+        queryParams.set('accuracyMeters', String(Math.round(extra.accuracyMeters)));
+      }
+      if (extra?.locationSource) {
+        queryParams.set('locationSource', extra.locationSource);
       }
       queryParams.set('role', 'CUSTOMER');
       queryParams.set('userRole', 'CUSTOMER');

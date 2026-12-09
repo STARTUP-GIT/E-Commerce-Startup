@@ -20,11 +20,42 @@ export interface BoundaryMatchResult {
     matched: boolean;
     matchType: "POLYGON" | "CIRCLE" | "NONE";
     distanceMeters: number | null;
+    distanceToEdgeMeters: number | null;
     areaSqMeters: number | null;
 }
 
 const EARTH_RADIUS_METERS = 6371000;
 const EDGE_EPSILON_DEG = 1e-6; // ~0.11m tolerance for boundary points
+
+function distancePointToSegmentMeters(lat: number, lng: number, a: LatLngPoint, b: LatLngPoint): number {
+    const meanLatRad = (((a.lat + b.lat + lat) / 3) * Math.PI) / 180;
+    const mPerLat = 111320;
+    const mPerLng = 111320 * Math.max(Math.cos(meanLatRad), 0.1);
+
+    const px = (lng - a.lng) * mPerLng;
+    const py = (lat - a.lat) * mPerLat;
+    const bx = (b.lng - a.lng) * mPerLng;
+    const by = (b.lat - a.lat) * mPerLat;
+
+    const lenSq = bx * bx + by * by;
+    if (lenSq < 1e-9) {
+        return Math.round(Math.hypot(px, py));
+    }
+    const t = Math.max(0, Math.min(1, (px * bx + py * by) / lenSq));
+    const projX = t * bx;
+    const projY = t * by;
+    return Math.round(Math.hypot(px - projX, py - projY));
+}
+
+export function distanceToPolygonBoundaryMeters(lat: number, lng: number, polygon: LatLngPoint[]): number | null {
+    if (!Array.isArray(polygon) || polygon.length < 3) return null;
+    let minDist = Infinity;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+        const d = distancePointToSegmentMeters(lat, lng, polygon[j], polygon[i]);
+        if (d < minDist) minDist = d;
+    }
+    return Number.isFinite(minDist) ? minDist : null;
+}
 
 export function isValidCoordinatePair(lat?: unknown, lng?: unknown): boolean {
     if (lat === undefined || lat === null || lng === undefined || lng === null) return false;
@@ -290,25 +321,7 @@ export function normalizeGeometryFromInput(raw: any): NormalizedBoundaryGeometry
 
 export function evaluateAreaBoundaryMatch(lat: number, lng: number, areaOrBoundaries: any): BoundaryMatchResult {
     if (!areaOrBoundaries || typeof areaOrBoundaries !== "object") {
-        return { matched: false, matchType: "NONE", distanceMeters: null, areaSqMeters: null };
-    }
-
-    // Bounding-box precheck when spatial bounds are present
-    const hasBbox =
-        typeof areaOrBoundaries.minLat === "number" &&
-        typeof areaOrBoundaries.maxLat === "number" &&
-        typeof areaOrBoundaries.minLng === "number" &&
-        typeof areaOrBoundaries.maxLng === "number";
-
-    if (hasBbox) {
-        if (
-            lat < areaOrBoundaries.minLat - EDGE_EPSILON_DEG ||
-            lat > areaOrBoundaries.maxLat + EDGE_EPSILON_DEG ||
-            lng < areaOrBoundaries.minLng - EDGE_EPSILON_DEG ||
-            lng > areaOrBoundaries.maxLng + EDGE_EPSILON_DEG
-        ) {
-            return { matched: false, matchType: "NONE", distanceMeters: null, areaSqMeters: null };
-        }
+        return { matched: false, matchType: "NONE", distanceMeters: null, distanceToEdgeMeters: null, areaSqMeters: null };
     }
 
     const sourceObj = areaOrBoundaries.polygonGeoJson
@@ -319,15 +332,46 @@ export function evaluateAreaBoundaryMatch(lat: number, lng: number, areaOrBounda
 
     const polygon = extractBoundaryPolygon(sourceObj);
     if (polygon && polygon.length >= 3) {
+        const edgeDist = distanceToPolygonBoundaryMeters(lat, lng, polygon);
+        const hasBbox =
+            typeof areaOrBoundaries.minLat === "number" &&
+            typeof areaOrBoundaries.maxLat === "number" &&
+            typeof areaOrBoundaries.minLng === "number" &&
+            typeof areaOrBoundaries.maxLng === "number";
+
+        if (hasBbox) {
+            const outsideBbox =
+                lat < areaOrBoundaries.minLat - EDGE_EPSILON_DEG ||
+                lat > areaOrBoundaries.maxLat + EDGE_EPSILON_DEG ||
+                lng < areaOrBoundaries.minLng - EDGE_EPSILON_DEG ||
+                lng > areaOrBoundaries.maxLng + EDGE_EPSILON_DEG;
+            if (outsideBbox) {
+                return {
+                    matched: false,
+                    matchType: "NONE",
+                    distanceMeters: edgeDist,
+                    distanceToEdgeMeters: edgeDist,
+                    areaSqMeters: null,
+                };
+            }
+        }
+
         if (isPointInPolygon(lat, lng, polygon)) {
             return {
                 matched: true,
                 matchType: "POLYGON",
                 distanceMeters: 0,
+                distanceToEdgeMeters: edgeDist,
                 areaSqMeters: computePolygonAreaSqMeters(polygon),
             };
         }
-        return { matched: false, matchType: "NONE", distanceMeters: null, areaSqMeters: null };
+        return {
+            matched: false,
+            matchType: "NONE",
+            distanceMeters: edgeDist,
+            distanceToEdgeMeters: edgeDist,
+            areaSqMeters: null,
+        };
     }
 
     const circle =
@@ -341,18 +385,26 @@ export function evaluateAreaBoundaryMatch(lat: number, lng: number, areaOrBounda
 
     if (circle && circle.radiusMeters !== null) {
         const dist = computeDistanceMeters(lat, lng, circle.center.lat, circle.center.lng);
+        const edgeDist = Math.abs(dist - circle.radiusMeters);
         if (dist <= circle.radiusMeters) {
             return {
                 matched: true,
                 matchType: "CIRCLE",
                 distanceMeters: dist,
+                distanceToEdgeMeters: edgeDist,
                 areaSqMeters: Math.PI * circle.radiusMeters * circle.radiusMeters,
             };
         }
-        return { matched: false, matchType: "NONE", distanceMeters: dist, areaSqMeters: null };
+        return {
+            matched: false,
+            matchType: "NONE",
+            distanceMeters: dist,
+            distanceToEdgeMeters: edgeDist,
+            areaSqMeters: null,
+        };
     }
 
-    return { matched: false, matchType: "NONE", distanceMeters: null, areaSqMeters: null };
+    return { matched: false, matchType: "NONE", distanceMeters: null, distanceToEdgeMeters: null, areaSqMeters: null };
 }
 
 function segmentsIntersect(a1: LatLngPoint, a2: LatLngPoint, b1: LatLngPoint, b2: LatLngPoint): boolean {

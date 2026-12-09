@@ -6,6 +6,7 @@ import {
     checkServiceability,
     checkCanonicalServiceability,
     getLocationConfigVersion,
+    getLocationDiagnostics,
     getAvailableCities,
     submitLocationRequest,
     getStatesList,
@@ -26,6 +27,7 @@ router.get("/check-serviceability", checkServiceability);
 router.get("/serviceability/check", checkCanonicalServiceability);
 router.post("/serviceability/check", checkCanonicalServiceability);
 router.get("/version", publicReadLimiter, getLocationConfigVersion);
+router.get("/diagnostics", publicReadLimiter, getLocationDiagnostics);
 
 // Available cities dynamically loaded from backend (no stale HTTP cache)
 router.get("/available-cities", publicReadLimiter, getAvailableCities);
