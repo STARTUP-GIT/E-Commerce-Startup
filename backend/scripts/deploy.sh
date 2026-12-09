@@ -389,6 +389,7 @@ if [ -d "${VM_REPO_PATH}" ] && [ "$(realpath "${REPO_ROOT}")" != "$(realpath "${
     cp "${SCRIPT_DIR}/migrate.sh" "${VM_REPO_PATH}/backend/scripts/migrate.sh"
   fi
   if [ -d "${BACKEND_DIR}/prisma" ]; then
+    rm -rf "${VM_REPO_PATH}/backend/prisma/migrations"
     cp -r "${BACKEND_DIR}/prisma/"* "${VM_REPO_PATH}/backend/prisma/"
   fi
   if [ -f "${BACKEND_DIR}/prisma.config.ts" ]; then
