@@ -9,8 +9,10 @@ export interface GoogleMapsApiNamespace {
     Map: new (el: HTMLElement, opts: Record<string, unknown>) => GoogleMapInstance;
     Marker: new (opts: Record<string, unknown>) => GoogleMarkerInstance;
     Polyline: new (opts: Record<string, unknown>) => GooglePolylineInstance;
+    Polygon?: new (opts: Record<string, unknown>) => any;
+    Circle?: new (opts: Record<string, unknown>) => any;
     LatLngBounds: new () => GoogleLatLngBounds;
-    SymbolPath: { CIRCLE: unknown; FORWARD_CLOSED_ARROW?: unknown };
+    SymbolPath: { CIRCLE: unknown; FORWARD_CLOSED_ARROW?: unknown; BACKWARD_CLOSED_ARROW?: unknown };
     Animation: { DROP: unknown; BOUNCE: unknown };
     ControlPosition: Record<string, unknown>;
     Point: new (x: number, y: number) => unknown;

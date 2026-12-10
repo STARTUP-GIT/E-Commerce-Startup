@@ -68,14 +68,15 @@ const resolvePermissions = async (subject: PermissionSubject): Promise<string[]>
     const role = await findRole(subject);
 
     if (!role) {
-        const fallback = await prisma.adminRole.findUnique({ where: { name: FALLBACK_ROLE } });
-        if (fallback && fallback.permissions.length > 0) return fallback.permissions;
-        // Roles table unavailable/broken: never lock an existing admin out.
-        return [...ALL_PERMISSIONS];
+        // Fail closed when role cannot be resolved
+        return [];
     }
 
     if (UNRESTRICTED_ROLES.has(role.name)) return [...ALL_PERMISSIONS];
-    if (role.permissions.length === 0) return [...ALL_PERMISSIONS];
+    if (!Array.isArray(role.permissions) || role.permissions.length === 0) {
+        // Fail closed for empty custom roles instead of granting super-admin access
+        return [];
+    }
 
     return role.permissions;
 };

@@ -5,13 +5,14 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useLocationStore } from '@/lib/store/locationStore';
 import { Button } from '@/shared/components/Button';
-import { MapPin, X, ChevronRight, Check, Plus, Globe, Navigation, Loader2 } from 'lucide-react';
+import { MapPin, X, ChevronRight, Check, Plus, Globe, Navigation, Loader2, AlertTriangle } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { profileApi } from '@/features/auth/profile/api/profileApi';
 import { SearchableDropdown } from '@/components/ui/SearchableDropdown';
 import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 import axiosInstance from '@/lib/axios/axiosInstance';
+import { ATLAS_DARK_MAP_STYLES, loadGoogleMapsBrowserApi } from '@/lib/googleMaps';
 
 export function AddressSelectorDialog() {
   const queryClient = useQueryClient();
@@ -22,11 +23,14 @@ export function AddressSelectorDialog() {
     selectedState,
     selectedDistrict,
     selectedLocality,
+    selectedLatitude,
+    selectedLongitude,
     accuracyMeters,
     locationConfidence,
     locationSource,
     locationError,
     availabilityStatus,
+    serviceabilityDetails,
     setLocation,
     setComingSoon,
     detectLocation,
@@ -38,6 +42,13 @@ export function AddressSelectorDialog() {
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeResults, setPlaceResults] = useState<any[]>([]);
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
+  const [showPinMap, setShowPinMap] = useState(false);
+  const [pinDraft, setPinDraft] = useState<{ lat: number; lng: number } | null>(null);
+  const [isConfirmingPin, setIsConfirmingPin] = useState(false);
+  const mapContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const mapObjRef = React.useRef<any>(null);
+  const pinMarkerRef = React.useRef<any>(null);
+  const accuracyCircleRef = React.useRef<any>(null);
 
   // Fetch customer profile for saved addresses
   const { data: session } = useSession();
@@ -64,15 +75,140 @@ export function AddressSelectorDialog() {
   const activeStates = statesData?.states || [];
   const allStates = statesData?.allStates || [];
 
-  // Reset custom selectors when dialog opens
+  // Reset custom selectors when dialog opens, and open pin confirmation map automatically when verification is required
   useEffect(() => {
     if (addressSelectorOpen) {
       setCustomState('');
       setCustomDistrict('');
       setPlaceQuery('');
       setPlaceResults([]);
+      if (availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED' && selectedLatitude != null && selectedLongitude != null) {
+        setShowPinMap(true);
+        setPinDraft({ lat: selectedLatitude, lng: selectedLongitude });
+      } else {
+        setShowPinMap(false);
+      }
     }
-  }, [addressSelectorOpen]);
+  }, [addressSelectorOpen, availabilityStatus, selectedLatitude, selectedLongitude]);
+
+  // Render interactive map + uncertainty circle for manual pin confirmation
+  useEffect(() => {
+    if (!addressSelectorOpen || !showPinMap) return;
+    const centerLat = pinDraft?.lat ?? selectedLatitude ?? 12.2958;
+    const centerLng = pinDraft?.lng ?? selectedLongitude ?? 76.6394;
+    let active = true;
+
+    loadGoogleMapsBrowserApi()
+      .then((g) => {
+        if (!active || !mapContainerRef.current) return;
+        const gMaps = g.maps as any;
+        const map = new gMaps.Map(mapContainerRef.current, {
+          center: { lat: centerLat, lng: centerLng },
+          zoom: 17,
+          styles: ATLAS_DARK_MAP_STYLES,
+          streetViewControl: false,
+          mapTypeControl: false,
+        });
+        mapObjRef.current = map;
+
+        const marker = new gMaps.Marker({
+          position: { lat: centerLat, lng: centerLng },
+          map,
+          draggable: true,
+        });
+        pinMarkerRef.current = marker;
+        marker.addListener('dragend', () => {
+          const pos = marker.getPosition();
+          if (pos) setPinDraft({ lat: pos.lat(), lng: pos.lng() });
+        });
+        map.addListener('click', (evt: any) => {
+          if (!evt?.latLng) return;
+          const next = { lat: evt.latLng.lat(), lng: evt.latLng.lng() };
+          marker.setPosition(next);
+          setPinDraft(next);
+        });
+
+        if (accuracyMeters && accuracyMeters > 0 && gMaps.Circle) {
+          accuracyCircleRef.current = new gMaps.Circle({
+            map,
+            center: { lat: selectedLatitude ?? centerLat, lng: selectedLongitude ?? centerLng },
+            radius: accuracyMeters,
+            strokeColor: '#f59e0b',
+            strokeOpacity: 0.85,
+            strokeWeight: 1.5,
+            fillColor: '#f59e0b',
+            fillOpacity: 0.14,
+            clickable: false,
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (accuracyCircleRef.current) {
+        accuracyCircleRef.current.setMap(null);
+        accuracyCircleRef.current = null;
+      }
+    };
+  }, [addressSelectorOpen, showPinMap, accuracyMeters, selectedLatitude, selectedLongitude]);
+
+  const handleConfirmManualPin = async () => {
+    const target = pinDraft || (selectedLatitude != null && selectedLongitude != null ? { lat: selectedLatitude, lng: selectedLongitude } : null);
+    if (!target) return;
+    setIsConfirmingPin(true);
+    try {
+      const res = await fetch('/api/locations/resolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          latitude: target.lat,
+          longitude: target.lng,
+          originalLatitude: selectedLatitude ?? target.lat,
+          originalLongitude: selectedLongitude ?? target.lng,
+          accuracyMeters,
+          locationSource: 'MAP_PIN_SELECTED',
+          source: 'CUSTOMER_WEB',
+          platform: 'WEB',
+          userRole: 'CUSTOMER',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const loc = data?.resolvedLocation || {};
+      const svc = data?.serviceability || {};
+      const stateVal = loc.state || svc.address?.state || '';
+      const distVal = loc.district || svc.hierarchy?.district?.name || loc.city || '';
+      const serviceable = await setLocation(
+        null,
+        stateVal,
+        distVal,
+        true,
+        svc.hierarchy?.district?.id || loc.districtId || null,
+        svc.hierarchy?.town?.id || loc.townId || null,
+        svc.matchedArea?.id || loc.serviceAreaId || null,
+        {
+          city: loc.city,
+          town: loc.town,
+          locality: svc.matchedArea?.name || loc.locality || loc.area || '',
+          postalCode: loc.postalCode || '',
+          latitude: target.lat,
+          longitude: target.lng,
+          formattedAddress: loc.formattedAddress,
+          locationSource: 'MAP_PIN_SELECTED',
+          source: 'CUSTOMER_WEB',
+        }
+      );
+      invalidateLocationQueries();
+      const status = useLocationStore.getState().availabilityStatus;
+      if (!serviceable && (status === 'DISABLED' || status === 'UNCONFIGURED' || status === 'COMING_SOON')) {
+        setComingSoon(true, stateVal, distVal);
+        return;
+      }
+      handleClose();
+    } finally {
+      setIsConfirmingPin(false);
+    }
+  };
 
   // Places search inside address selector
   useEffect(() => {
@@ -126,6 +262,9 @@ export function AddressSelectorDialog() {
         latitude: addr.latitude !== undefined && addr.latitude !== null ? Number(addr.latitude) : undefined,
         longitude: addr.longitude !== undefined && addr.longitude !== null ? Number(addr.longitude) : undefined,
         formattedAddress: addr.formattedAddress || undefined,
+        placeId: addr.placeId || undefined,
+        accuracyMeters: addr.accuracyMeters !== undefined && addr.accuracyMeters !== null ? Number(addr.accuracyMeters) : null,
+        locationSource: 'SAVED_ADDRESS',
         source: 'CUSTOMER_WEB',
       }
     );
@@ -223,15 +362,21 @@ export function AddressSelectorDialog() {
 
     setCustomDistrict(districtName);
 
-    // Set custom location
-    await setLocation(null, customState, districtName, true);
+    const districtsList = districtsData?.allDistricts || [];
+    const matched = districtsList.find((d: any) => d.name === districtName);
+    const serviceable = await setLocation(null, customState, districtName, true, matched?.id || null);
 
-    // Invalidate queries immediately
     queryClient.invalidateQueries({ queryKey: ['shops'] });
     queryClient.invalidateQueries({ queryKey: ['products'] });
     queryClient.invalidateQueries({ queryKey: ['nearby-shops'] });
     queryClient.invalidateQueries({ queryKey: ['recommendations'] });
     queryClient.invalidateQueries({ queryKey: ['delivery-availability'] });
+
+    const status = useLocationStore.getState().availabilityStatus;
+    if (!serviceable && (status === 'DISABLED' || status === 'UNCONFIGURED' || status === 'COMING_SOON')) {
+      setComingSoon(true, customState, districtName);
+      return;
+    }
 
     handleClose();
   };
@@ -331,6 +476,74 @@ export function AddressSelectorDialog() {
                                 Retry
                               </button>
                             </div>
+                          )}
+
+                          {/* Boundary Uncertainty / Manual Map-Pin Confirmation */}
+                          {(availabilityStatus === 'LOCATION_VERIFICATION_REQUIRED' || showPinMap) && (
+                            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3 space-y-2.5">
+                              <div className="flex items-start gap-2 text-[11px] text-amber-200">
+                                <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                                <div>
+                                  <p className="font-bold text-white">
+                                    Confirm Exact Delivery Pin{accuracyMeters ? ` (±${accuracyMeters}m GPS uncertainty)` : ''}
+                                  </p>
+                                  <p className="text-white/75">
+                                    {serviceabilityDetails?.message || 'Move the pin to your exact building/entrance and confirm.'}
+                                  </p>
+                                </div>
+                              </div>
+                              {!showPinMap ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  onClick={() => {
+                                    setPinDraft(
+                                      selectedLatitude != null && selectedLongitude != null
+                                        ? { lat: selectedLatitude, lng: selectedLongitude }
+                                        : { lat: 12.2958, lng: 76.6394 }
+                                    );
+                                    setShowPinMap(true);
+                                  }}
+                                >
+                                  Adjust Pin on Map
+                                </Button>
+                              ) : (
+                                <>
+                                  <div ref={mapContainerRef} className="h-44 w-full rounded-xl overflow-hidden border border-white/10 bg-black/40" />
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-white/60">
+                                    <span className="font-mono">
+                                      {(pinDraft?.lat ?? selectedLatitude)?.toFixed(6)}, {(pinDraft?.lng ?? selectedLongitude)?.toFixed(6)}
+                                    </span>
+                                    <div className="flex gap-2">
+                                      <Button type="button" size="sm" variant="ghost" onClick={handleDetectLocation}>
+                                        Retry GPS
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        isLoading={isConfirmingPin}
+                                        onClick={handleConfirmManualPin}
+                                      >
+                                        Confirm This Location
+                                      </Button>
+                                    </div>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          )}
+
+                          {!showPinMap && selectedLatitude != null && selectedLongitude != null && availabilityStatus !== 'LOCATION_VERIFICATION_REQUIRED' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPinDraft({ lat: selectedLatitude, lng: selectedLongitude });
+                                setShowPinMap(true);
+                              }}
+                              className="text-[11px] text-purple-300 hover:underline cursor-pointer"
+                            >
+                              Fine-tune exact pin on map
+                            </button>
                           )}
                         </div>
 

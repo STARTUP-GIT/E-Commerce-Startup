@@ -1,7 +1,7 @@
-"use client";
+'use client';
 
-import { StatesPage } from '@/features/states/ui/StatesPage';
+import { GeographyWorkspace } from '@/features/geography/ui/GeographyWorkspace';
 
-export default function Page() {
-  return <StatesPage />;
+export default function StatesRoutePage() {
+  return <GeographyWorkspace initialSection="districts" />;
 }

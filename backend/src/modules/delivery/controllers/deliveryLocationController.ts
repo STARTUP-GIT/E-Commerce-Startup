@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { DeliveryLocationService } from "../services/deliveryLocation.service.js";
 import { prisma } from "../../../config/prisma.js";
 import { logger } from "../../../config/logger.js";
+import { LocationRequestService } from "../../../services/location/locationRequest.service.js";
 
 export const getDeliveryCatalogue = async (req: Request, res: Response) => {
   try {
@@ -103,26 +104,25 @@ export const submitLocationRequest = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: "State and district/city are required." });
     }
 
-    const request = await prisma.locationRequest.create({
-      data: {
-        requestType: "CUSTOMER",
-        name: name?.trim() || null,
-        email: email?.trim() || null,
-        phone: phone?.trim() || null,
-        state: state.trim(),
-        district: (district || city)?.trim() || null,
-        city: city?.trim() || null,
-        postalCode: postalCode?.trim() || null,
-        latitude: latitude ? parseFloat(latitude) : null,
-        longitude: longitude ? parseFloat(longitude) : null,
-        adminNotes: "Submitted via Delivery Portal",
-      },
+    const recorded = await LocationRequestService.recordLocationRequest({
+      requestType: "DELIVERY",
+      source: "DELIVERY_WEB",
+      name: name?.trim() || undefined,
+      email: email?.trim() || undefined,
+      phone: phone?.trim() || undefined,
+      state: state.trim(),
+      district: (district || city)?.trim() || undefined,
+      city: city?.trim() || undefined,
+      postalCode: postalCode?.trim() || undefined,
+      latitude: latitude ? parseFloat(latitude) : undefined,
+      longitude: longitude ? parseFloat(longitude) : undefined,
+      notes: "Submitted via Delivery Portal",
     });
 
     return res.status(201).json({
       success: true,
       message: "Thank you for your interest! Your location request has been recorded. We will notify you when AtlasBasket launches in your area.",
-      request,
+      request: recorded.request,
     });
   } catch (err: any) {
     logger.error(`[DeliveryLocation] submitLocationRequest error: ${err?.message}`);

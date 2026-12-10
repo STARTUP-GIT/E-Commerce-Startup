@@ -1,0 +1,239 @@
+'use client';
+
+import React, { useState } from 'react';
+import { usePermissions, useRegionPermissions } from '@/lib/hooks/usePermissions';
+import { GeographyOverviewSection } from './GeographyOverviewSection';
+import { StatesDistrictsSection } from './StatesDistrictsSection';
+import { TownsLocalitiesAreasSection } from './TownsLocalitiesAreasSection';
+import { CoverageMapWorkspace } from './CoverageMapWorkspace';
+import { LocationDiagnosticsSection } from './LocationDiagnosticsSection';
+import { RegionPermissionsSection } from './RegionPermissionsSection';
+import { PincodeManagementSection } from './PincodeManagementSection';
+import { UnconfiguredRequestsSection } from './UnconfiguredRequestsSection';
+import { AuditHistorySection } from './AuditHistorySection';
+import { GeographySettingsSection } from './GeographySettingsSection';
+import { Badge } from '@/shared/components/Badge';
+import { Button } from '@/shared/components/Button';
+import {
+  Activity,
+  AlertTriangle,
+  Building2,
+  Compass,
+  Globe,
+  History,
+  Layers,
+  Map as MapIcon,
+  MapPin,
+  Menu,
+  Pin,
+  Settings,
+  Shield,
+  X,
+} from 'lucide-react';
+
+export type GeographySectionId =
+  | 'overview'
+  | 'districts'
+  | 'towns'
+  | 'localities'
+  | 'areas'
+  | 'map'
+  | 'diagnostics'
+  | 'permissions'
+  | 'pincodes'
+  | 'requests'
+  | 'audit'
+  | 'settings';
+
+const NAV_SECTIONS: Array<{ id: GeographySectionId; label: string; icon: any }> = [
+  { id: 'overview', label: 'Geography Overview', icon: Activity },
+  { id: 'districts', label: 'States and Districts', icon: Globe },
+  { id: 'towns', label: 'Cities and Towns', icon: Building2 },
+  { id: 'localities', label: 'Localities', icon: Layers },
+  { id: 'areas', label: 'Service Areas', icon: MapPin },
+  { id: 'map', label: 'Coverage Map', icon: MapIcon },
+  { id: 'diagnostics', label: 'Location Diagnostics', icon: Compass },
+  { id: 'permissions', label: 'Region Permissions', icon: Shield },
+  { id: 'pincodes', label: 'PIN Code Management', icon: Pin },
+  { id: 'requests', label: 'Unconfigured Requests', icon: AlertTriangle },
+  { id: 'audit', label: 'Audit History', icon: History },
+  { id: 'settings', label: 'Geography Settings', icon: Settings },
+];
+
+export function GeographyWorkspace({
+  initialSection = 'overview',
+  initialStateFilter = '',
+}: {
+  initialSection?: GeographySectionId;
+  initialStateFilter?: string;
+}) {
+  const { canAny } = usePermissions();
+  const { regionAccess, isReadOnly } = useRegionPermissions();
+
+  const [activeSection, setActiveSection] = useState<GeographySectionId>(initialSection);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [selectedDistrictId, setSelectedDistrictId] = useState<string | null>(null);
+  const [mapDistrictId, setMapDistrictId] = useState<string>('');
+  const [mapAreaId, setMapAreaId] = useState<string>('');
+
+  const canViewGeography = canAny('locations.districts.view', 'catalog.view');
+  if (!canViewGeography) {
+    return (
+      <div className="p-6 rounded-2xl border border-rose-500/20 bg-rose-500/10 text-xs text-rose-200">
+        You do not have permission to access Geography Management.
+      </div>
+    );
+  }
+
+  const navigateSection = (section: string) => {
+    setActiveSection(section as GeographySectionId);
+    setMobileNavOpen(false);
+  };
+
+  const openMap = (districtId: string, areaId = '') => {
+    setMapDistrictId(districtId);
+    setMapAreaId(areaId);
+    setActiveSection('map');
+    setMobileNavOpen(false);
+  };
+
+  const currentNav = NAV_SECTIONS.find((n) => n.id === activeSection) || NAV_SECTIONS[0];
+
+  return (
+    <div className="w-full max-w-full overflow-x-hidden min-w-0 space-y-4">
+      {/* Header & Mobile Section Drawer Toggle */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/10">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+              Geography & Serviceability
+            </h1>
+            {isReadOnly && (
+              <Badge variant="warning" className="text-[10px]">READ-ONLY AUDITOR</Badge>
+            )}
+            {regionAccess && !regionAccess.isGlobal && (
+              <Badge variant="outline" className="text-[10px]">
+                Scoped Access ({regionAccess.scopes.length})
+              </Badge>
+            )}
+          </div>
+          <p className="text-xs text-white/45">
+            {currentNav.label} — Polygon-first serviceability, GPS uncertainty control & region RBAC
+          </p>
+        </div>
+
+        <div className="lg:hidden shrink-0">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setMobileNavOpen((v) => !v)}
+          >
+            {mobileNavOpen ? <X className="h-4 w-4 mr-1.5" /> : <Menu className="h-4 w-4 mr-1.5" />}
+            {currentNav.label}
+          </Button>
+        </div>
+      </div>
+
+      {/* Mobile Collapsible Vertical Navigation Drawer (Zero horizontal scrolling!) */}
+      {mobileNavOpen && (
+        <div className="lg:hidden rounded-2xl border border-white/10 bg-[#0d0d14] p-2 space-y-1">
+          {NAV_SECTIONS.map((sec) => {
+            const Icon = sec.icon;
+            const active = sec.id === activeSection;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => navigateSection(sec.id)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-left cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-purple-500/20 text-purple-200 border border-purple-500/30'
+                    : 'text-white/65 hover:text-white hover:bg-white/[0.04]'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{sec.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Main Split Workspace: Vertical Sidebar + Responsive Content */}
+      <div className="flex flex-col lg:flex-row gap-5 items-start min-w-0">
+        {/* Desktop Vertical Navigation Sidebar */}
+        <aside className="hidden lg:flex flex-col w-60 shrink-0 rounded-2xl border border-white/10 bg-white/[0.02] p-2 space-y-1 sticky top-4">
+          {NAV_SECTIONS.map((sec) => {
+            const Icon = sec.icon;
+            const active = sec.id === activeSection;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => navigateSection(sec.id)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-left cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-purple-500/20 text-purple-200 border border-purple-500/30'
+                    : 'text-white/60 hover:text-white hover:bg-white/[0.04]'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{sec.label}</span>
+              </button>
+            );
+          })}
+        </aside>
+
+        {/* Active Section Body */}
+        <div className="flex-1 w-full min-w-0">
+          {activeSection === 'overview' && (
+            <GeographyOverviewSection onNavigate={navigateSection} />
+          )}
+          {activeSection === 'districts' && (
+            <StatesDistrictsSection
+              initialStateFilter={initialStateFilter}
+              selectedDistrictId={selectedDistrictId}
+              onSelectDistrict={setSelectedDistrictId}
+              onOpenMapForDistrict={(distId) => openMap(distId)}
+              onNavigate={navigateSection}
+            />
+          )}
+          {activeSection === 'towns' && (
+            <TownsLocalitiesAreasSection
+              mode="towns"
+              onOpenMapForArea={(distId, areaId) => openMap(distId, areaId)}
+            />
+          )}
+          {activeSection === 'localities' && (
+            <TownsLocalitiesAreasSection
+              mode="localities"
+              onOpenMapForArea={(distId, areaId) => openMap(distId, areaId)}
+            />
+          )}
+          {activeSection === 'areas' && (
+            <TownsLocalitiesAreasSection
+              mode="areas"
+              onOpenMapForArea={(distId, areaId) => openMap(distId, areaId)}
+            />
+          )}
+          {activeSection === 'map' && (
+            <CoverageMapWorkspace
+              initialDistrictId={mapDistrictId}
+              initialAreaId={mapAreaId}
+            />
+          )}
+          {activeSection === 'diagnostics' && <LocationDiagnosticsSection />}
+          {activeSection === 'permissions' && <RegionPermissionsSection />}
+          {activeSection === 'pincodes' && <PincodeManagementSection />}
+          {activeSection === 'requests' && (
+            <UnconfiguredRequestsSection
+              onOpenMapForDistrict={(distId) => openMap(distId)}
+            />
+          )}
+          {activeSection === 'audit' && <AuditHistorySection />}
+          {activeSection === 'settings' && <GeographySettingsSection />}
+        </div>
+      </div>
+    </div>
+  );
+}

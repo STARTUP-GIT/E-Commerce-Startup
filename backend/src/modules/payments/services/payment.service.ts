@@ -4,6 +4,7 @@ import * as phonepeService from "./phonepe.service.js";
 import { sendPaymentNotification } from "../utils/paymentHelper.js";
 import { IndianGstService, roundCurrency } from "../../../services/gst/gst.service.js";
 import { RegionalServiceabilityEngine } from "../../../location-platform/serviceability/RegionalServiceabilityEngine.js";
+import { canonicalizeDistrictName } from "../../../location-platform/address/AddressResolutionEngine.js";
 import { FulfilmentService } from "../../../services/fulfilment/fulfilment.service.js";
 
 // Helper to calculate payment totals (including packaging fees, shipping, platform fee placeholder, and GST)
@@ -99,8 +100,17 @@ export const calculateTotals = async (params: {
         if (!shippingAddressRecord) {
             throw new Error("Shipping address not found");
         }
+    } else if (customerId) {
+        shippingAddressRecord = await prisma.customerAddress.findFirst({
+            where: { customerId, isDefault: true }
+        }) || await prisma.customerAddress.findFirst({
+            where: { customerId }
+        });
+    }
+
+    if (shippingAddressRecord) {
         const address = shippingAddressRecord;
-        shippingCity = (address.district || address.city).trim().toLowerCase();
+        shippingCity = canonicalizeDistrictName(address.district || address.city, address.city).toLowerCase();
 
         // Verify shipping location is serviceable using the authoritative RegionalServiceabilityEngine (coordinates first!)
         const serviceabilityResult = await RegionalServiceabilityEngine.check({
@@ -113,6 +123,8 @@ export const calculateTotals = async (params: {
             longitude: address.longitude != null ? Number(address.longitude) : undefined,
             originalLatitude: address.originalLatitude != null ? Number(address.originalLatitude) : undefined,
             originalLongitude: address.originalLongitude != null ? Number(address.originalLongitude) : undefined,
+            accuracyMeters: address.accuracyMeters != null ? Math.round(Number(address.accuracyMeters)) : null,
+            placeId: address.placeId || undefined,
             source: address.locationSource || "SAVED_ADDRESS",
             userRole: "CUSTOMER",
             appSource: "CHECKOUT_PAYMENT_SERVICE",
@@ -121,12 +133,6 @@ export const calculateTotals = async (params: {
         if (!serviceabilityResult.serviceable) {
             throw new Error(serviceabilityResult.message || `Delivery is not currently available at your location (${address.city || address.district}, ${address.state}).`);
         }
-    } else if (customerId) {
-        shippingAddressRecord = await prisma.customerAddress.findFirst({
-            where: { customerId, isDefault: true }
-        }) || await prisma.customerAddress.findFirst({
-            where: { customerId }
-        });
     }
 
     if (!cart || cart.items.length === 0) {
@@ -161,7 +167,7 @@ export const calculateTotals = async (params: {
         if (!shopAddress) {
             throw new Error(`Seller shop address not found for product '${product.name}'`);
         }
-        const shopCity = (shopAddress.district || shopAddress.city).trim().toLowerCase();
+        const shopCity = canonicalizeDistrictName(shopAddress.district || shopAddress.city, shopAddress.city).toLowerCase();
 
         const sellerStateRecord = await prisma.state.findFirst({
             where: { name: { equals: shopAddress.state.trim(), mode: "insensitive" as const }, isActive: true }

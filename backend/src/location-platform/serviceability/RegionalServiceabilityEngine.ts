@@ -207,7 +207,7 @@ function sortOverlappingMatches(matches: CandidateAreaMatch[]): CandidateAreaMat
   });
 }
 
-function toMatchedInfo(m: CandidateAreaMatch): MatchedServiceAreaInfo {
+function toMatchedInfo(m: CandidateAreaMatch, allowBoundaryPoints = true): MatchedServiceAreaInfo {
   const d = m.area.district;
   const t = m.area.cityTown;
   const l = m.area.locality;
@@ -226,7 +226,7 @@ function toMatchedInfo(m: CandidateAreaMatch): MatchedServiceAreaInfo {
     isActive: Boolean(m.area.isActive),
     deliveryEligible: Boolean(m.area.deliveryEligible),
     effectiveActive: m.effectiveActive,
-    boundaryPolicy: "ST_COVERS",
+    boundaryPolicy: allowBoundaryPoints ? "ST_COVERS" : "ST_CONTAINS",
     distanceToEdgeMeters: m.distanceToEdgeMeters,
   };
 }
@@ -460,8 +460,12 @@ export class RegionalServiceabilityEngine {
         let nearestOutsideEdgeMeters: number | null = null;
         const checkedAreaIds = new Set<string>();
 
-        // 1A. Optional PostGIS ST_Covers acceleration (when PostGIS is installed)
-        const postGisIds = await queryPostGisCoveringGeometryIds(effectiveLat, effectiveLng);
+        // 1A. Optional PostGIS ST_Covers / ST_Contains acceleration (when PostGIS is installed)
+        const postGisIds = await queryPostGisCoveringGeometryIds(
+          effectiveLat,
+          effectiveLng,
+          policy.allowBoundaryPoints
+        );
 
         // 1B. Query ServiceAreaGeometry rows (bounding-box prefilter in DB, exact ST_Covers evaluation)
         const sagModel = (prisma as any).serviceAreaGeometry;
@@ -493,7 +497,12 @@ export class RegionalServiceabilityEngine {
               if (!g.serviceArea) continue;
               const area = g.serviceArea;
               checkedAreaIds.add(area.id);
-              const evalRes = evaluateGeoJsonCoversPoint(effectiveLat, effectiveLng, g.geoJson);
+              const evalRes = evaluateGeoJsonCoversPoint(
+                effectiveLat,
+                effectiveLng,
+                g.geoJson,
+                policy.allowBoundaryPoints
+              );
               if (evalRes.covered) {
                 const distObj = area.district;
                 const sRec = distObj?.state ? stateMap.get(distObj.state.toLowerCase()) || null : null;
@@ -544,7 +553,12 @@ export class RegionalServiceabilityEngine {
                 continue;
               }
 
-              const evalRes = evaluateGeoJsonCoversPoint(effectiveLat, effectiveLng, normalized.geoJson);
+              const evalRes = evaluateGeoJsonCoversPoint(
+                effectiveLat,
+                effectiveLng,
+                normalized.geoJson,
+                policy.allowBoundaryPoints
+              );
               if (evalRes.covered) {
                 const distObj = area.district;
                 const sRec = distObj?.state ? stateMap.get(distObj.state.toLowerCase()) || null : null;
@@ -571,10 +585,21 @@ export class RegionalServiceabilityEngine {
 
         const sortedMatches = sortOverlappingMatches(candidateMatches);
         const winner = sortedMatches[0] || null;
+        const allowBoundaryPoints = policy.allowBoundaryPoints;
+
+        // Check for equal-priority conflicting overlapping service areas
+        const hasEqualPriorityConflict =
+          sortedMatches.length > 1 &&
+          sortedMatches[0].priority === sortedMatches[1].priority &&
+          sortedMatches[0].effectiveActive !== sortedMatches[1].effectiveActive;
+        const overlapDiagnostic = hasEqualPriorityConflict
+          ? `Conflicting overlapping zones at equal priority (${sortedMatches[0].priority}): '${sortedMatches[0].area.name}' (${sortedMatches[0].effectiveActive ? "ENABLED" : "DISABLED"}) vs '${sortedMatches[1].area.name}' (${sortedMatches[1].effectiveActive ? "ENABLED" : "DISABLED"}). Adjust polygon priority in Admin Geography.`
+          : null;
 
         // 2. Accuracy & Boundary Uncertainty Guard for DEVICE_GPS (never blocks explicit MAP_PIN / PLACE_SEARCH)
         const isDeviceGps = locationSource === "DEVICE_GPS";
         if (isDeviceGps && accuracyMeters !== null) {
+          const isTooCoarseAnywhere = accuracyMeters > policy.hardMaxAccuracyMeters;
           const isPoorOutside = !winner && accuracyMeters > policy.acceptableMaxMeters;
           const isUncertainOutsideBoundary =
             !winner &&
@@ -583,29 +608,34 @@ export class RegionalServiceabilityEngine {
             accuracyMeters > policy.excellentMaxMeters;
           const isUncertainInsideBoundary =
             Boolean(winner) &&
-            accuracyMeters > policy.acceptableMaxMeters &&
+            accuracyMeters > policy.excellentMaxMeters &&
             winner.distanceToEdgeMeters !== null &&
             winner.distanceToEdgeMeters <= accuracyMeters;
 
-          if (isPoorOutside || isUncertainOutsideBoundary || isUncertainInsideBoundary) {
+          if (isTooCoarseAnywhere || isPoorOutside || isUncertainOutsideBoundary || isUncertainInsideBoundary) {
+            const boundaryDist = winner?.distanceToEdgeMeters ?? nearestOutsideEdgeMeters;
+            const isBoundaryReason = !isTooCoarseAnywhere && (isUncertainOutsideBoundary || isUncertainInsideBoundary);
             const resp: ServiceabilityResponse = {
               success: true,
               serviceable: false,
               status: "LOCATION_VERIFICATION_REQUIRED",
-              reason: isPoorOutside ? "POOR_GPS_ACCURACY" : "BOUNDARY_UNCERTAINTY",
-              message: isPoorOutside
-                ? `GPS accuracy is ±${accuracyMeters}m (exceeds ${policy.acceptableMaxMeters}m threshold). Please retry GPS or place your pin manually on the map.`
-                : `Your GPS reading (±${accuracyMeters}m) is near a delivery zone boundary. Please confirm your exact pin on the map.`,
+              reason: isBoundaryReason ? "BOUNDARY_UNCERTAINTY" : "POOR_GPS_ACCURACY",
+              message: isBoundaryReason
+                ? `Your GPS uncertainty radius (±${accuracyMeters}m) overlaps a service-area boundary ${boundaryDist}m away. Please confirm your exact pin on the map.`
+                : `GPS accuracy is ±${accuracyMeters}m (exceeds ${isTooCoarseAnywhere ? policy.hardMaxAccuracyMeters : policy.acceptableMaxMeters}m threshold). Please retry GPS or confirm your exact pin on the map.`,
               requestId,
               location: baseLocation,
               address: resolvedAddress,
               addressResolutionStatus,
               matchedArea: null,
-              overlappingAreas: sortedMatches.map(toMatchedInfo),
+              overlappingAreas: sortedMatches.map((m) => toMatchedInfo(m, allowBoundaryPoints)),
               hierarchy: winner ? winner.hierarchy : emptyHierarchy(),
               configVersion,
               capabilities: defaultCapabilities(false),
-              boundaryDistanceMeters: winner?.distanceToEdgeMeters ?? nearestOutsideEdgeMeters,
+              boundaryDistanceMeters: boundaryDist,
+              uncertaintyRadiusMeters: accuracyMeters,
+              overlapConflict: hasEqualPriorityConflict,
+              overlapDiagnostic,
             };
             await LocationDiagnosticsEngine.record({
               requestId,
@@ -653,9 +683,34 @@ export class RegionalServiceabilityEngine {
 
         // 4A. Point fell INSIDE one or more polygons!
         if (winner) {
-          const matchedInfo = toMatchedInfo(winner);
-          const overlappingInfos = sortedMatches.map(toMatchedInfo);
+          const matchedInfo = toMatchedInfo(winner, allowBoundaryPoints);
+          const overlappingInfos = sortedMatches.map((m) => toMatchedInfo(m, allowBoundaryPoints));
           const dist = winner.area.district;
+
+          if (hasEqualPriorityConflict) {
+            const conflictResp: ServiceabilityResponse = {
+              success: true,
+              serviceable: false,
+              status: "LOCATION_VERIFICATION_REQUIRED",
+              reason: "OVERLAPPING_AREA_CONFLICT",
+              message: overlapDiagnostic || "Conflicting overlapping service areas cover this location.",
+              requestId,
+              location: baseLocation,
+              address: resolvedAddress,
+              addressResolutionStatus,
+              matchedArea: matchedInfo,
+              overlappingAreas: overlappingInfos,
+              hierarchy: winner.hierarchy,
+              configVersion,
+              capabilities: defaultCapabilities(false),
+              boundaryDistanceMeters: winner.distanceToEdgeMeters,
+              uncertaintyRadiusMeters: accuracyMeters,
+              overlapConflict: true,
+              overlapDiagnostic,
+            };
+            await this.cacheAndRecord(cacheKey, conflictResp, appSource, platform, locationSource, accuracyMeters, configVersion);
+            return conflictResp;
+          }
 
           const resp: ServiceabilityResponse = {
             success: true,
@@ -681,6 +736,9 @@ export class RegionalServiceabilityEngine {
               deliveryEnabled: Boolean(winner.effectiveActive && dist?.isDeliveryEnabled && winner.area.deliveryEligible),
             },
             boundaryDistanceMeters: winner.distanceToEdgeMeters,
+            uncertaintyRadiusMeters: accuracyMeters,
+            overlapConflict: false,
+            overlapDiagnostic: null,
           };
 
           await this.cacheAndRecord(cacheKey, resp, appSource, platform, locationSource, accuracyMeters, configVersion);
@@ -772,6 +830,53 @@ export class RegionalServiceabilityEngine {
           };
           await this.cacheAndRecord(cacheKey, resp, appSource, platform, locationSource, accuracyMeters, configVersion);
           return resp;
+        }
+
+        // 4C. Optional explicit admin-approved PIN fallback (disabled by default; NEVER overrides polygons)
+        if (policy.pincodeFallbackEnabled && resolvedAddress?.pincode) {
+          try {
+            const pinModel = (prisma as any).pincode;
+            if (pinModel && typeof pinModel.findUnique === "function") {
+              const pinRow = await pinModel.findUnique({ where: { code: resolvedAddress.pincode.trim() } });
+              if (pinRow && pinRow.isActive && pinRow.serviceableFallback && (!resolvedDistrictRow || resolvedDistrictRow.isActive)) {
+                const pinResp: ServiceabilityResponse = {
+                  success: true,
+                  serviceable: true,
+                  status: "AVAILABLE",
+                  reason: "PINCODE_FALLBACK_POLICY",
+                  message: `Service enabled under approved PIN fallback policy for ${pinRow.code}.`,
+                  requestId,
+                  location: baseLocation,
+                  address: resolvedAddress,
+                  addressResolutionStatus,
+                  matchedArea: null,
+                  overlappingAreas: [],
+                  hierarchy: {
+                    ...emptyHierarchy(),
+                    state: { id: stateRec?.id, name: stateRec?.name || stateName, isActive: stateRec ? stateRec.isActive : null },
+                    district: resolvedDistrictRow
+                      ? {
+                          id: resolvedDistrictRow.id,
+                          name: resolvedDistrictRow.displayName || resolvedDistrictRow.name,
+                          isActive: Boolean(resolvedDistrictRow.isActive),
+                          maintenanceMode: Boolean(resolvedDistrictRow.maintenanceMode),
+                          launchStatus: resolvedDistrictRow.launchStatus,
+                        }
+                      : { isActive: null },
+                  },
+                  configVersion,
+                  capabilities: defaultCapabilities(true),
+                  boundaryDistanceMeters: nearestOutsideEdgeMeters,
+                  uncertaintyRadiusMeters: accuracyMeters,
+                  pincodeFallbackUsed: true,
+                };
+                await this.cacheAndRecord(cacheKey, pinResp, appSource, platform, locationSource, accuracyMeters, configVersion);
+                return pinResp;
+              }
+            }
+          } catch {
+            // Fall through to UNCONFIGURED
+          }
         }
 
         // Record UNCONFIGURED demand privacy-consciously

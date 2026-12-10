@@ -13,7 +13,7 @@ model DeliveryPartner {
   emergencyContactName     String?                       @db.VarChar(100)
   emergencyContactPhone    String?                       @db.VarChar(20)
   residentialAddress       String?                       @db.VarChar(500)
-  city                     String?                       @default("Mysuru") @db.VarChar(100)
+  city                     String?                       @db.VarChar(100)
   vehicleType              String?                       @db.VarChar(50)
   vehicleNumber            String?                       @db.VarChar(30)
   licenseNumber            String?                       @db.VarChar(50)

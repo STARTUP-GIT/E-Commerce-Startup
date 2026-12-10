@@ -1,8 +1,11 @@
-import type { Metadata } from "next";
-import { CitiesPage } from "@/features/cities/ui/CitiesPage";
+'use client';
 
-export const metadata: Metadata = { title: "Districts — Admin" };
+import { useParams } from 'next/navigation';
+import { GeographyWorkspace } from '@/features/geography/ui/GeographyWorkspace';
 
 export default function StateDistrictsRoute() {
-  return <CitiesPage />;
+  const params = useParams();
+  const raw = typeof params?.stateName === 'string' ? params.stateName : '';
+  const decoded = raw ? decodeURIComponent(raw) : '';
+  return <GeographyWorkspace initialSection="districts" initialStateFilter={decoded} />;
 }

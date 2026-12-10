@@ -33,6 +33,7 @@ export interface Address {
   cross?: string;
   area?: string;
   sublocality?: string;
+  locality?: string;
   landmark?: string;
   formattedAddress?: string;
   placeId?: string;
@@ -91,7 +92,7 @@ export const locationService = {
   },
 
   setDefaultAddress: async (id: string): Promise<any> => {
-    const res = await axiosInstance.post(API_ROUTES.addresses.setDefault(id));
+    const res = await axiosInstance.patch(API_ROUTES.addresses.setDefault(id));
     return res.data;
   },
 

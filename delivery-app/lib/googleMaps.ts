@@ -288,7 +288,7 @@ export function startAccurateGeolocationWatch(options: AccurateGeolocationWatchO
 
     const ts = Number.isFinite(pos.timestamp) ? pos.timestamp : Date.now();
     if (ts < lastAcceptedTimestamp) return;
-    if (lastAcceptedTimestamp > 0 && Date.now() - ts > maxCacheAgeMs && ts <= lastAcceptedTimestamp) {
+    if (Date.now() - ts > maxCacheAgeMs) {
       return;
     }
     const acc = typeof accuracy === 'number' && Number.isFinite(accuracy) ? Math.round(accuracy) : null;

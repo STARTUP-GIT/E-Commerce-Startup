@@ -117,7 +117,7 @@ export function Dialog({
         </div>
 
         {/* Scrollable Form Body */}
-        <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-4 min-h-0 overscroll-contain">
+        <div className="p-5 sm:p-6 overflow-y-auto overflow-x-hidden flex-1 space-y-4 min-h-0 overscroll-contain">
           {children}
         </div>
 

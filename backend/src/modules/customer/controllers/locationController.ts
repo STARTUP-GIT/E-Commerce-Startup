@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { prisma } from "../../../config/prisma.js";
 import { RegionalServiceabilityEngine } from "../../../location-platform/serviceability/RegionalServiceabilityEngine.js";
-import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
+import { isExactValidCoordinatePair } from "../../../location-platform/contracts.js";
 
 export const getEnabledStates = async (req: Request, res: Response) => {
     try {
@@ -87,10 +87,19 @@ export const checkLocationServiceability = async (req: Request, res: Response) =
             address,
             latitude,
             longitude,
+            originalLatitude,
+            originalLongitude,
+            accuracyMeters,
+            source,
+            locationSource,
+            placeId,
+            capturedAt,
+            platform,
+            appSource,
             districtId,
             townId,
             serviceAreaId,
-        } = req.body;
+        } = req.body ?? {};
 
         const result = await RegionalServiceabilityEngine.check({
             districtId,
@@ -105,6 +114,18 @@ export const checkLocationServiceability = async (req: Request, res: Response) =
             address,
             latitude,
             longitude,
+            originalLatitude,
+            originalLongitude,
+            accuracyMeters:
+                accuracyMeters !== undefined && accuracyMeters !== null && !Number.isNaN(Number(accuracyMeters))
+                    ? Math.round(Number(accuracyMeters))
+                    : null,
+            source: source || locationSource,
+            locationSource,
+            placeId,
+            capturedAt,
+            platform,
+            appSource,
             userRole: "CUSTOMER",
         });
 
@@ -145,19 +166,34 @@ export const subscribeLocationNotifyMe = async (req: Request, res: Response) => 
             userEmail = customer?.email;
         }
 
-        const result = await ServiceabilityService.subscribeNotifyMe({
-            customerId,
-            email: userEmail,
-            state,
-            district,
-            city,
-            postalCode,
-            latitude: latitude !== undefined ? Number(latitude) : undefined,
-            longitude: longitude !== undefined ? Number(longitude) : undefined,
-            consent: Boolean(consent)
+        const cleanEmail = typeof userEmail === "string" ? userEmail.trim().toLowerCase() : "";
+        if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            return res.status(400).json({ message: "Valid email address is required." });
+        }
+        if (!state || (!district && !city)) {
+            return res.status(400).json({ message: "State and district/city are required." });
+        }
+
+        const coordCheck = isExactValidCoordinatePair(latitude, longitude);
+        const subscription = await prisma.locationNotificationSubscription.create({
+            data: {
+                customerId: customerId || null,
+                email: cleanEmail,
+                state: String(state).trim(),
+                district: String(district || city).trim(),
+                city: city ? String(city).trim() : null,
+                postalCode: postalCode ? String(postalCode).trim() : null,
+                latitude: coordCheck.valid ? coordCheck.latitude : null,
+                longitude: coordCheck.valid ? coordCheck.longitude : null,
+                consent: true,
+            },
         });
 
-        return res.status(201).json(result);
+        return res.status(201).json({
+            success: true,
+            message: "Subscribed to launch alerts for your area.",
+            subscription,
+        });
     } catch (error: any) {
         console.error("SUBSCRIBE NOTIFY ME ERROR:", error);
         return res.status(400).json({ message: error.message || "Internal Server Error" });
@@ -172,9 +208,17 @@ export const withdrawLocationNotifyMe = async (req: Request, res: Response) => {
     try {
         const customerId = (req as any).customerId;
         const id = req.params.id as string;
-
-        const result = await ServiceabilityService.withdrawSubscription(id, customerId);
-        return res.status(200).json(result);
+        const existing = await prisma.locationNotificationSubscription.findUnique({ where: { id } });
+        if (!existing) {
+            return res.status(404).json({ message: "Subscription not found." });
+        }
+        if (customerId && existing.customerId && existing.customerId !== customerId) {
+            return res.status(403).json({ message: "Not authorized to withdraw this subscription." });
+        }
+        await prisma.locationNotificationSubscription.delete({
+            where: { id },
+        });
+        return res.status(200).json({ success: true, message: "Subscription withdrawn." });
     } catch (error: any) {
         console.error("WITHDRAW NOTIFY ME ERROR:", error);
         return res.status(400).json({ message: error.message || "Internal Server Error" });

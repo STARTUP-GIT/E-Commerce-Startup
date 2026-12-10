@@ -103,7 +103,7 @@ router.get("/api/delivery/settings/public", async (req, res) => {
         : "Pending admin enablement";
 
     const dynamicHeroBadge =
-      settings.heroBadgeText && !settings.heroBadgeText.includes("Mysuru")
+      settings.heroBadgeText
         ? settings.heroBadgeText
         : activeLocations.length > 0
         ? `Now Live across ${activeLocations.slice(0, 2).join(", ")}${
@@ -204,7 +204,7 @@ router.post("/api/delivery/jobs/:id/incident", deliveryPartnerAuth, async (req, 
     const { incidentType, description, evidenceUrls } = req.body;
     const incident = await DeliveryIncidentService.reportIncident({
       deliveryId: id,
-      reporterType: "ADMIN",
+      reporterType: "RIDER",
       reporterId: riderId,
       incidentType,
       description,

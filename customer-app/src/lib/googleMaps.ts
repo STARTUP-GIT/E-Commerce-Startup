@@ -283,8 +283,8 @@ export function startAccurateGeolocationWatch(options: AccurateGeolocationWatchO
     const ts = Number.isFinite(pos.timestamp) ? pos.timestamp : Date.now();
     // Ignore stale fixes older than an already accepted newer reading
     if (ts < lastAcceptedTimestamp) return;
-    // Reject cached fixes older than maxCacheAgeMs when a newer reading is already active or initial fix is stale
-    if (lastAcceptedTimestamp > 0 && Date.now() - ts > maxCacheAgeMs && ts <= lastAcceptedTimestamp) {
+    // Reject any cached fix older than maxCacheAgeMs (including the very first sample!)
+    if (Date.now() - ts > maxCacheAgeMs) {
       return;
     }
     // If same timestamp, only update if accuracy improved
@@ -653,9 +653,9 @@ function haversineMetersBrowser(lat1: number, lng1: number, lat2: number, lng2: 
 
 export function classifyGpsConfidence(accuracyMeters: number | null | undefined): LocationConfidenceLevel {
   if (typeof accuracyMeters !== 'number' || !Number.isFinite(accuracyMeters)) return 'APPROXIMATE';
-  if (accuracyMeters <= 10) return 'HIGH';
-  if (accuracyMeters <= 30) return 'GOOD';
-  if (accuracyMeters <= 150) return 'APPROXIMATE';
+  if (accuracyMeters <= 20) return 'HIGH';
+  if (accuracyMeters <= 50) return 'GOOD';
+  if (accuracyMeters <= 250) return 'APPROXIMATE';
   return 'LOW';
 }
 
@@ -777,8 +777,10 @@ export async function acquireBestGeolocationFix(options?: {
         settleTimer = setTimeout(finishWithBestSample, settleWindowMs);
       } else if (samples.length >= 3) {
         const recent = samples.slice(-2);
+        const bestSoFar = samples.reduce((min, s) => (s.acc !== null && s.acc < min ? s.acc : min), Infinity);
         const drift = haversineMetersBrowser(recent[0].lat, recent[0].lng, recent[1].lat, recent[1].lng);
-        if (drift <= 30) {
+        // Only stop early if we have at least an acceptable (<=50m) reading; keep refining ~100m fixes until settleWindowMs
+        if (bestSoFar <= 50 && drift <= 30) {
           finishWithBestSample();
         }
       }

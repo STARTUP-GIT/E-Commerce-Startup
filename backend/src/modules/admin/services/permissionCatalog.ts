@@ -57,11 +57,19 @@ export const PERMISSION_CATALOG: PermissionGroup[] = [
     {
         group: "LOCATIONS",
         permissions: [
-            { key: "locations.districts.view", label: "View districts" },
-            { key: "locations.districts.manage", label: "Manage districts" },
-            { key: "locations.towns.manage", label: "Manage towns" },
+            { key: "locations.districts.view", label: "View geography & districts" },
+            { key: "locations.districts.manage", label: "Manage states & districts" },
+            { key: "locations.towns.manage", label: "Manage cities & towns" },
+            { key: "locations.localities.manage", label: "Manage localities" },
             { key: "locations.areas.manage", label: "Manage service areas" },
-            { key: "locations.availability.manage", label: "Manage location availability" }
+            { key: "locations.polygons.manage", label: "Manage coverage polygons" },
+            { key: "locations.availability.manage", label: "Manage location availability" },
+            { key: "locations.diagnostics.view", label: "Run location diagnostics" },
+            { key: "locations.audit.view", label: "View geography audit history" },
+            { key: "locations.pincodes.manage", label: "Manage PIN code mappings" },
+            { key: "locations.settings.manage", label: "Manage geography policy settings" },
+            { key: "locations.permissions.view", label: "View region permissions" },
+            { key: "locations.permissions.manage", label: "Manage region permissions" }
         ]
     },
     {
@@ -151,7 +159,7 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
             "products.view", "products.manage", "categories.manage",
             "catalog.view", "catalog.manage",
             "orders.view", "orders.manage", "delivery.view", "delivery.manage", "returns.view", "returns.manage",
-            "locations.districts.view", "locations.districts.manage", "locations.towns.manage", "locations.areas.manage", "locations.availability.manage",
+            "locations.districts.view", "locations.districts.manage", "locations.towns.manage", "locations.localities.manage", "locations.areas.manage", "locations.polygons.manage", "locations.availability.manage", "locations.diagnostics.view", "locations.audit.view", "locations.pincodes.manage", "locations.settings.manage", "locations.permissions.view", "locations.permissions.manage",
             "conversations.view", "conversations.manage", "notifications.view", "notifications.manage",
             "payments.view", "commissions.manage", "reports.view", "reports.export", "platform_fees.manage", "gst.view", "gst.manage", "payments.refund",
             "admin.users.view", "audit_logs.view", "settings.view", "settings.manage", "branding.view", "branding.manage",
@@ -241,23 +249,88 @@ export const SYSTEM_ROLES: RoleDefinition[] = [
     {
         name: "LOCATION_MANAGER",
         displayName: "Location Manager",
-        description: "Full control over districts, towns, service areas, and availability toggles.",
+        description: "Full control over states, districts, towns, localities, service areas, polygons, and availability.",
         permissions: perms(
             "dashboard.view",
             "locations.districts.view", "locations.districts.manage",
-            "locations.towns.manage", "locations.areas.manage",
-            "locations.availability.manage"
+            "locations.towns.manage", "locations.localities.manage",
+            "locations.areas.manage", "locations.polygons.manage",
+            "locations.availability.manage", "locations.diagnostics.view",
+            "locations.audit.view", "locations.pincodes.manage",
+            "locations.settings.manage", "locations.permissions.view"
+        )
+    },
+    {
+        name: "STATE_ADMIN",
+        displayName: "State Administrator",
+        description: "Manages geography, towns, localities, service areas, and delegated permissions within assigned state(s).",
+        permissions: perms(
+            "dashboard.view",
+            "locations.districts.view", "locations.districts.manage",
+            "locations.towns.manage", "locations.localities.manage",
+            "locations.areas.manage", "locations.polygons.manage",
+            "locations.availability.manage", "locations.diagnostics.view",
+            "locations.audit.view", "locations.pincodes.manage",
+            "locations.permissions.view", "locations.permissions.manage"
+        )
+    },
+    {
+        name: "DISTRICT_ADMIN",
+        displayName: "District Administrator",
+        description: "Manages towns, localities, service areas, and polygons within assigned district(s).",
+        permissions: perms(
+            "dashboard.view",
+            "locations.districts.view", "locations.towns.manage",
+            "locations.localities.manage", "locations.areas.manage",
+            "locations.polygons.manage", "locations.availability.manage",
+            "locations.diagnostics.view", "locations.audit.view",
+            "locations.pincodes.manage", "locations.permissions.view"
+        )
+    },
+    {
+        name: "TOWN_ADMIN",
+        displayName: "Town Administrator",
+        description: "Manages localities and service areas within assigned town(s)/city(ies).",
+        permissions: perms(
+            "dashboard.view",
+            "locations.districts.view", "locations.localities.manage",
+            "locations.areas.manage", "locations.polygons.manage",
+            "locations.availability.manage", "locations.diagnostics.view",
+            "locations.audit.view"
+        )
+    },
+    {
+        name: "LOCALITY_MANAGER",
+        displayName: "Locality Manager",
+        description: "Manages service areas and polygons within assigned locality(ies).",
+        permissions: perms(
+            "dashboard.view",
+            "locations.districts.view", "locations.areas.manage",
+            "locations.polygons.manage", "locations.availability.manage",
+            "locations.diagnostics.view"
+        )
+    },
+    {
+        name: "GEOGRAPHY_AUDITOR",
+        displayName: "Read-only Geography Auditor",
+        description: "Read-only access to geography hierarchy, coverage maps, diagnostics, and audit history.",
+        permissions: perms(
+            "dashboard.view",
+            "locations.districts.view", "locations.diagnostics.view",
+            "locations.audit.view", "locations.permissions.view",
+            "audit_logs.view"
         )
     },
     {
         name: "ANALYST",
         displayName: "Read-only Analyst",
-        description: "Read-only view of dashboard metrics, analytics, and operational reports.",
+        description: "Read-only view of dashboard metrics, analytics, geography, and operational reports.",
         permissions: perms(
             "dashboard.view", "analytics.view",
             "reports.view", "reports.export",
             "orders.view", "customers.view", "sellers.view",
-            "locations.districts.view", "payments.view", "audit_logs.view"
+            "locations.districts.view", "locations.diagnostics.view", "locations.audit.view",
+            "payments.view", "audit_logs.view"
         )
     },
     // Backwards-compatible legacy roles

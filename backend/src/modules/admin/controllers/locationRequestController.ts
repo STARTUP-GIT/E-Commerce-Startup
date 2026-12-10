@@ -5,6 +5,9 @@ import { invalidatePublicCache } from "../../../middleware/cache.js";
 import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
 import { LocationRequestService, buildNormalizedLocationKey, normalizeTextKey } from "../../../services/location/locationRequest.service.js";
 import { computeDistanceMeters, normalizeGeometryFromInput } from "../../../services/location/spatial.service.js";
+import { validatePolygonGeometry } from "../../../location-platform/spatial/SpatialGeometryEngine.js";
+import { getAdminPermissions, matchesPermission } from "../services/permissionService.js";
+import { assertRegionAccess, getEffectiveRegionAccess, RegionPermissionError } from "../services/regionScopeService.js";
 
 /**
  * GET /api/admin/location-requests
@@ -63,14 +66,14 @@ export const listLocationRequests = async (req: Request, res: Response) => {
         const limitNum = Math.min(100, Math.max(1, parseInt(String(limit), 10) || 50));
         const skip = (pageNum - 1) * limitNum;
 
-        const adminObj = (req as any).admin;
+        const adminId = (req as any).adminId as string | undefined;
+        const access = await getEffectiveRegionAccess(adminId!);
+        const perms = adminId ? await getAdminPermissions(adminId) : [];
         const canViewIdentity =
             includeIdentity === "true" &&
-            Boolean(
-                adminObj?.isSuperAdmin ||
-                    adminObj?.permissions?.includes("customers.view") ||
-                    adminObj?.permissions?.includes("sellers.view")
-            );
+            (access.isSuperAdmin ||
+                matchesPermission(perms, "customers.view") ||
+                matchesPermission(perms, "sellers.view"));
 
         const [rawRequests, totalCount] = await Promise.all([
             prisma.locationRequest.findMany({
@@ -311,6 +314,34 @@ export const createServiceAreaFromRequest = async (req: Request, res: Response) 
                 deliveryEligible: deliveryEligible !== undefined ? Boolean(deliveryEligible) : Boolean(isActive),
             },
         });
+
+        if ((String(geom.geometryType) === "POLYGON" || String(geom.geometryType) === "MULTIPOLYGON") && geom.polygonGeoJson) {
+            try {
+                const v = validatePolygonGeometry(geom.polygonGeoJson);
+                if (v.valid && v.normalized && (prisma as any).serviceAreaGeometry) {
+                    await (prisma as any).serviceAreaGeometry.create({
+                        data: {
+                            serviceAreaId: area.id,
+                            name: area.name,
+                            geometryType: v.normalized.geometryType,
+                            geoJson: v.normalized.geoJson as any,
+                            minLat: v.normalized.minLat,
+                            maxLat: v.normalized.maxLat,
+                            minLng: v.normalized.minLng,
+                            maxLng: v.normalized.maxLng,
+                            centerLat: v.normalized.centerLat,
+                            centerLng: v.normalized.centerLng,
+                            areaSqMeters: v.normalized.areaSqMeters,
+                            priority: area.priority,
+                            isActive: area.isActive,
+                            isDraft: false,
+                        },
+                    });
+                }
+            } catch {
+                // Non-blocking in mock
+            }
+        }
 
         const updatedRequest = await prisma.locationRequest.update({
             where: { id },

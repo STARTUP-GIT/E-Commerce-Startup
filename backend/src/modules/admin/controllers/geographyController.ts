@@ -1,0 +1,930 @@
+import type { Request, Response } from "express";
+import { prisma } from "../../../config/prisma.js";
+import { ConfigurationVersionService } from "../../../location-platform/config/ConfigurationVersionService.js";
+import {
+    doGeoJsonPolygonsOverlap,
+    isPostGisAvailable,
+    validatePolygonGeometry,
+} from "../../../location-platform/spatial/SpatialGeometryEngine.js";
+import {
+    assertCanAssignRegionScope,
+    assertRegionAccess,
+    canAccessDistrictSync,
+    canAccessLocalitySync,
+    canAccessServiceAreaSync,
+    canAccessStateSync,
+    canAccessTownSync,
+    formatRegionScopeLabel,
+    getEffectiveRegionAccess,
+    RegionPermissionError,
+    type RegionRoleType,
+    type RegionScopeLevel,
+} from "../services/regionScopeService.js";
+import { updateAccuracyPolicy } from "./districtDetailController.js";
+
+function handleError(res: Response, error: any) {
+    if (error instanceof RegionPermissionError) {
+        return res.status(error.statusCode).json({ message: error.message, code: error.code });
+    }
+    console.error("[GeographyController]", error);
+    return res.status(500).json({ message: error?.message || "Internal Server Error" });
+}
+
+async function recordGeographyAudit(
+    req: Request,
+    entityType: string,
+    entityId: string,
+    action: string,
+    previousValues: any,
+    newValues: any,
+    regionScope: string,
+    configurationVersion?: number
+) {
+    try {
+        const adminId = (req as any).adminId || null;
+        let adminEmail: string | null = null;
+        let adminName: string | null = null;
+        if (adminId) {
+            const admin = await prisma.admin.findUnique({
+                where: { id: adminId },
+                select: { email: true, firstName: true, lastName: true },
+            });
+            if (admin) {
+                adminEmail = admin.email;
+                adminName = `${admin.firstName} ${admin.lastName || ""}`.trim();
+            }
+        }
+        await (prisma.locationAuditLog as any).create({
+            data: {
+                adminId,
+                adminEmail,
+                adminName,
+                entityType,
+                entityId,
+                action,
+                previousValues: previousValues ? JSON.parse(JSON.stringify(previousValues)) : null,
+                newValues: newValues ? JSON.parse(JSON.stringify(newValues)) : null,
+                regionScope,
+                reason: typeof req.body?.reason === "string" ? req.body.reason.trim() : null,
+                ...(configurationVersion !== undefined ? { configurationVersion } : {}),
+            },
+        });
+    } catch {
+        // Non-blocking audit
+    }
+}
+
+/**
+ * GET /api/admin/geography/overview
+ * Real backend operational metrics scoped to the authenticated admin's authorized regions.
+ */
+export const getGeographyOverview = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+
+        const [
+            states,
+            districts,
+            towns,
+            localities,
+            serviceAreas,
+            geometries,
+            pincodes,
+            pendingRequests,
+            recentLogs,
+            configVersion,
+            policy,
+            postgisEnabled,
+        ] = await Promise.all([
+            prisma.state.findMany({ orderBy: { name: "asc" } }),
+            prisma.city.findMany({ orderBy: { name: "asc" } }),
+            prisma.cityTown.findMany(),
+            (prisma as any).locality?.findMany ? (prisma as any).locality.findMany() : Promise.resolve([]),
+            prisma.serviceArea.findMany(),
+            (prisma as any).serviceAreaGeometry?.findMany ? (prisma as any).serviceAreaGeometry.findMany() : Promise.resolve([]),
+            (prisma as any).pincode?.findMany ? (prisma as any).pincode.findMany() : Promise.resolve([]),
+            prisma.locationRequest.findMany({
+                where: { status: { in: ["PENDING", "REVIEWED"] } },
+                orderBy: [{ occurrenceCount: "desc" }, { lastRequestedAt: "desc" }],
+                take: 250,
+            }),
+            prisma.locationAuditLog.findMany({
+                orderBy: { createdAt: "desc" },
+                take: 15,
+            }),
+            ConfigurationVersionService.getVersion(),
+            ConfigurationVersionService.getPolicy(),
+            isPostGisAvailable().catch(() => false),
+        ]);
+
+        const districtStateMap = new Map(districts.map((d) => [d.id, d.state]));
+        const districtNameMap = new Map(districts.map((d) => [d.name.toLowerCase(), d]));
+
+        const visibleStates = states.filter(
+            (s) =>
+                canAccessStateSync(access, s) ||
+                access.scopes.some((sc) => sc.stateName?.toLowerCase() === s.name.toLowerCase())
+        );
+        const visibleDistricts = districts.filter(
+            (d) =>
+                canAccessDistrictSync(access, { id: d.id, state: d.state }) ||
+                access.scopes.some((sc) => sc.districtId === d.id)
+        );
+        const visibleTowns = towns.filter(
+            (t) =>
+                canAccessTownSync(access, {
+                    id: t.id,
+                    districtId: t.districtId,
+                    stateName: districtStateMap.get(t.districtId) || null,
+                }) ||
+                access.scopes.some((sc) => (sc.scopeLevel === "LOCALITY" || sc.scopeLevel === "SERVICE_AREA") && sc.townId === t.id)
+        );
+        const visibleLocalities = localities.filter(
+            (l: any) =>
+                canAccessLocalitySync(access, {
+                    id: l.id,
+                    cityTownId: l.cityTownId,
+                    districtId: l.districtId,
+                    stateName: districtStateMap.get(l.districtId) || null,
+                }) ||
+                access.scopes.some((sc) => sc.scopeLevel === "SERVICE_AREA" && sc.localityId === l.id)
+        );
+        const visibleAreas = serviceAreas.filter((a) =>
+            canAccessServiceAreaSync(access, {
+                id: a.id,
+                localityId: a.localityId,
+                cityTownId: a.cityTownId,
+                districtId: a.districtId,
+                stateName: districtStateMap.get(a.districtId) || null,
+            })
+        );
+        const visibleAreaIds = new Set(visibleAreas.map((a) => a.id));
+        const visibleGeometries = geometries.filter((g: any) => visibleAreaIds.has(g.serviceAreaId));
+        const visibleDistrictIds = new Set(visibleDistricts.map((d) => d.id));
+
+        const uniquePins = new Set<string>();
+        for (const a of visibleAreas) {
+            for (const p of a.postalCodes || []) {
+                if (p) uniquePins.add(String(p).trim());
+            }
+        }
+        for (const p of pincodes) {
+            if (!p.districtId || visibleDistrictIds.has(p.districtId) || access.isGlobal) {
+                uniquePins.add(p.code);
+            }
+        }
+
+        const visibleRequests = pendingRequests.filter((r) => {
+            if (access.isSuperAdmin || (access.isGlobal && access.canReadGlobal)) return true;
+            const dRow = r.district ? districtNameMap.get(r.district.toLowerCase()) : null;
+            return access.scopes.some(
+                (s) =>
+                    (s.stateName && r.state && s.stateName.toLowerCase() === r.state.toLowerCase()) ||
+                    (dRow && s.districtId === dRow.id)
+            );
+        });
+
+        const stateActiveMap = new Map(states.map((s) => [s.name.toLowerCase(), s.isActive]));
+        const districtMap = new Map(districts.map((d) => [d.id, d]));
+        const townMap = new Map(towns.map((t) => [t.id, t]));
+        const locMap = new Map<string, any>(localities.map((l: any) => [l.id, l]));
+
+        let effectiveActiveAreas = 0;
+        let disabledAreas = 0;
+        for (const a of visibleAreas) {
+            const dist = districtMap.get(a.districtId);
+            const stActive = dist ? stateActiveMap.get(dist.state.toLowerCase()) ?? true : false;
+            const dActive = Boolean(dist && dist.isActive && !dist.maintenanceMode && dist.launchStatus === "LAUNCHED");
+            const tActive = a.cityTownId ? Boolean(townMap.get(a.cityTownId)?.isActive) : true;
+            const lActive = a.localityId ? Boolean(locMap.get(a.localityId)?.isActive) : true;
+            if (stActive && dActive && tActive && lActive && a.isActive) {
+                effectiveActiveAreas++;
+            } else {
+                disabledAreas++;
+            }
+        }
+
+        return res.status(200).json({
+            metrics: {
+                totalStates: visibleStates.length,
+                activeStates: visibleStates.filter((s) => s.isActive).length,
+                totalDistricts: visibleDistricts.length,
+                activeDistricts: visibleDistricts.filter((d) => d.isActive && !d.maintenanceMode).length,
+                totalTowns: visibleTowns.length,
+                activeTowns: visibleTowns.filter((t) => t.isActive).length,
+                totalLocalities: visibleLocalities.length,
+                activeLocalities: visibleLocalities.filter((l: any) => l.isActive).length,
+                totalServiceAreas: visibleAreas.length,
+                activeServiceAreas: effectiveActiveAreas,
+                disabledServiceAreas: disabledAreas,
+                totalPolygons: visibleGeometries.filter((g: any) => !g.isDraft).length,
+                draftPolygons: visibleGeometries.filter((g: any) => g.isDraft).length,
+                pincodesCovered: uniquePins.size,
+                unconfiguredRequests: visibleRequests.length,
+                recentChangesCount: recentLogs.length,
+            },
+            configVersion,
+            policy,
+            postgisEnabled,
+            recentChanges: recentLogs,
+            accessSummary: {
+                roleName: access.roleName,
+                isSuperAdmin: access.isSuperAdmin,
+                isGlobal: access.isGlobal,
+                isReadOnly: access.isReadOnly,
+                scopeCount: access.scopes.length,
+            },
+        });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+/**
+ * POST /api/admin/geography/preview-impact
+ * Computes exact configuration impact before toggling/changing a State, District, Town, Locality, or ServiceArea.
+ */
+export const previewConfigurationImpact = async (req: Request, res: Response) => {
+    try {
+        const { entityType, entityId, targetIsActive, bulkApplyToChildren } = req.body ?? {};
+        const type = String(entityType || "").toUpperCase();
+        if (!entityId || !["STATE", "DISTRICT", "TOWN", "LOCALITY", "SERVICE_AREA"].includes(type)) {
+            return res.status(400).json({ message: "Valid entityType and entityId are required." });
+        }
+
+        const willEnable = Boolean(targetIsActive);
+
+        if (type === "STATE") {
+            const state = await prisma.state.findUnique({ where: { id: entityId } });
+            if (!state) return res.status(404).json({ message: "State not found" });
+            await assertRegionAccess((req as any).adminId, { stateId: state.id, stateName: state.name }, "READ");
+
+            const districts = await prisma.city.findMany({
+                where: { state: { equals: state.name, mode: "insensitive" } },
+                include: {
+                    cityTowns: { select: { id: true, name: true, isActive: true } },
+                    serviceAreas: { select: { id: true, name: true, isActive: true } },
+                },
+            });
+
+            const enabledDistricts = districts.filter((d) => d.isActive);
+            const enabledAreas = districts.flatMap((d) => d.serviceAreas.filter((a) => a.isActive));
+            const disabledAreas = districts.flatMap((d) => d.serviceAreas.filter((a) => !a.isActive));
+
+            return res.status(200).json({
+                entityType: "STATE",
+                entityId: state.id,
+                entityName: state.name,
+                currentIsActive: state.isActive,
+                targetIsActive: willEnable,
+                broadImpact: districts.length > 0,
+                summary: willEnable
+                    ? `Enabling ${state.name} restores effective availability for ${enabledDistricts.length} configured-enabled district(s) and ${enabledAreas.length} enabled service area(s), while ${disabledAreas.length} disabled area(s) stay disabled.`
+                    : `Disabling ${state.name} will immediately suspend effective serviceability across all ${districts.length} district(s) and ${enabledAreas.length} active service area(s). Child toggle settings remain preserved.`,
+                affectedCounts: {
+                    districts: districts.length,
+                    towns: districts.reduce((s, d) => s + d.cityTowns.length, 0),
+                    serviceAreasAffected: enabledAreas.length,
+                    preservedDisabledChildren: disabledAreas.length,
+                },
+                preservedChildrenNotice: "Child district, town, locality, and service-area preferences are preserved and never overwritten.",
+                serviceabilityDecisionsWillChange: enabledAreas.length > 0 && state.isActive !== willEnable,
+            });
+        }
+
+        if (type === "DISTRICT") {
+            const district = await prisma.city.findUnique({
+                where: { id: entityId },
+                include: {
+                    cityTowns: true,
+                    localities: true,
+                    serviceAreas: true,
+                },
+            });
+            if (!district) return res.status(404).json({ message: "District not found" });
+            await assertRegionAccess((req as any).adminId, { districtId: district.id, stateName: district.state }, "READ");
+
+            const enabledAreas = district.serviceAreas.filter((a) => a.isActive);
+            const disabledAreas = district.serviceAreas.filter((a) => !a.isActive);
+
+            return res.status(200).json({
+                entityType: "DISTRICT",
+                entityId: district.id,
+                entityName: district.displayName || district.name,
+                currentIsActive: district.isActive,
+                targetIsActive: willEnable,
+                broadImpact: district.serviceAreas.length > 0,
+                summary: bulkApplyToChildren
+                    ? `Bulk update will set ALL ${district.cityTowns.length} town(s) and ${district.serviceAreas.length} service area(s) in ${district.name} to ${willEnable ? "ENABLED" : "DISABLED"}.`
+                    : willEnable
+                    ? `Enabling ${district.name} activates ${enabledAreas.length} configured-enabled service area(s); ${disabledAreas.length} disabled area(s) remain OFF.`
+                    : `Disabling ${district.name} suspends effective delivery across ${enabledAreas.length} active service area(s). Individual child toggles stay preserved.`,
+                affectedCounts: {
+                    towns: district.cityTowns.length,
+                    localities: district.localities.length,
+                    serviceAreasAffected: bulkApplyToChildren ? district.serviceAreas.length : enabledAreas.length,
+                    preservedDisabledChildren: bulkApplyToChildren ? 0 : disabledAreas.length,
+                },
+                preservedChildrenNotice: bulkApplyToChildren
+                    ? "Warning: bulkApplyToChildren is enabled and will overwrite child settings."
+                    : "Individual town, locality, and service-area settings will remain untouched.",
+                serviceabilityDecisionsWillChange: enabledAreas.length > 0 && district.isActive !== willEnable,
+            });
+        }
+
+        if (type === "TOWN") {
+            const town = await prisma.cityTown.findUnique({
+                where: { id: entityId },
+                include: { serviceAreas: true, localities: true },
+            });
+            if (!town) return res.status(404).json({ message: "Town not found" });
+            await assertRegionAccess((req as any).adminId, { districtId: town.districtId, townId: town.id }, "READ");
+            const enabledAreas = town.serviceAreas.filter((a) => a.isActive);
+            const disabledAreas = town.serviceAreas.filter((a) => !a.isActive);
+
+            return res.status(200).json({
+                entityType: "TOWN",
+                entityId: town.id,
+                entityName: town.displayName || town.name,
+                currentIsActive: town.isActive,
+                targetIsActive: willEnable,
+                broadImpact: enabledAreas.length > 1,
+                summary: willEnable
+                    ? `Enabling ${town.name} activates ${enabledAreas.length} enabled service area(s) (if parent district & state are active); ${disabledAreas.length} disabled area(s) stay OFF.`
+                    : `Disabling ${town.name} suspends ${enabledAreas.length} enabled service area(s) while preserving child settings.`,
+                affectedCounts: {
+                    localities: town.localities.length,
+                    serviceAreasAffected: enabledAreas.length,
+                    preservedDisabledChildren: disabledAreas.length,
+                },
+                preservedChildrenNotice: "Child locality and service-area preferences remain preserved.",
+                serviceabilityDecisionsWillChange: enabledAreas.length > 0 && town.isActive !== willEnable,
+            });
+        }
+
+        if (type === "LOCALITY") {
+            const loc = await (prisma as any).locality.findUnique({
+                where: { id: entityId },
+                include: { serviceAreas: true },
+            });
+            if (!loc) return res.status(404).json({ message: "Locality not found" });
+            await assertRegionAccess((req as any).adminId, { districtId: loc.districtId, localityId: loc.id }, "READ");
+            const enabledAreas = (loc.serviceAreas || []).filter((a: any) => a.isActive);
+            return res.status(200).json({
+                entityType: "LOCALITY",
+                entityId: loc.id,
+                entityName: loc.displayName || loc.name,
+                currentIsActive: loc.isActive,
+                targetIsActive: willEnable,
+                broadImpact: enabledAreas.length > 1,
+                summary: willEnable
+                    ? `Enabling ${loc.name} makes ${enabledAreas.length} enabled service area(s) eligible when ancestors are active.`
+                    : `Disabling ${loc.name} suspends ${enabledAreas.length} child service area(s) while preserving their toggles.`,
+                affectedCounts: {
+                    serviceAreasAffected: enabledAreas.length,
+                    preservedDisabledChildren: (loc.serviceAreas || []).length - enabledAreas.length,
+                },
+                preservedChildrenNotice: "Child service-area settings remain preserved.",
+                serviceabilityDecisionsWillChange: enabledAreas.length > 0 && loc.isActive !== willEnable,
+            });
+        }
+
+        const area = await prisma.serviceArea.findUnique({ where: { id: entityId } });
+        if (!area) return res.status(404).json({ message: "Service area not found" });
+        await assertRegionAccess((req as any).adminId, { districtId: area.districtId, serviceAreaId: area.id }, "READ");
+
+        return res.status(200).json({
+            entityType: "SERVICE_AREA",
+            entityId: area.id,
+            entityName: area.name,
+            currentIsActive: area.isActive,
+            targetIsActive: willEnable,
+            broadImpact: false,
+            summary: willEnable
+                ? `Enabling ${area.name} will make its configured polygons serviceable (subject to parent state, district, town, and locality status).`
+                : `Disabling ${area.name} will mark points inside its polygons as DISABLED.`,
+            affectedCounts: { serviceAreasAffected: 1, preservedDisabledChildren: 0 },
+            preservedChildrenNotice: "No child entities affected.",
+            serviceabilityDecisionsWillChange: area.isActive !== willEnable,
+        });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+/**
+ * POST /api/admin/geography/polygons/validate
+ */
+export const validatePolygonPayload = async (req: Request, res: Response) => {
+    try {
+        const { districtId, serviceAreaId, excludeGeomId, geoJson, polygon } = req.body ?? {};
+        await assertRegionAccess((req as any).adminId, { districtId, serviceAreaId }, "READ");
+
+        const validation = validatePolygonGeometry(geoJson || polygon);
+        if (!validation.valid || !validation.normalized) {
+            return res.status(200).json({
+                valid: false,
+                errors: validation.errors,
+                warnings: validation.warnings,
+                overlaps: [],
+            });
+        }
+
+        const overlaps: any[] = [];
+        if (districtId) {
+            const sagModel = (prisma as any).serviceAreaGeometry;
+            if (sagModel?.findMany) {
+                const rows = await sagModel.findMany({
+                    where: {
+                        isDraft: false,
+                        serviceArea: { districtId },
+                        ...(excludeGeomId ? { NOT: { id: excludeGeomId } } : {}),
+                    },
+                    include: { serviceArea: { select: { id: true, name: true, priority: true, isActive: true } } },
+                });
+                for (const r of rows || []) {
+                    if (serviceAreaId && r.serviceAreaId === serviceAreaId) continue;
+                    if (!r.geoJson) continue;
+                    try {
+                        if (doGeoJsonPolygonsOverlap(validation.normalized.geoJson, r.geoJson)) {
+                            overlaps.push({
+                                areaId: r.serviceAreaId,
+                                areaName: r.serviceArea?.name || "Service Area",
+                                geometryId: r.id,
+                                priority: Number(r.priority ?? r.serviceArea?.priority ?? 0),
+                                isActive: Boolean(r.isActive && r.serviceArea?.isActive),
+                            });
+                        }
+                    } catch {
+                        // ignore invalid historic row
+                    }
+                }
+            }
+        }
+
+        return res.status(200).json({
+            valid: true,
+            errors: [],
+            warnings: [
+                ...validation.warnings,
+                ...overlaps.map((o) => `Overlaps with '${o.areaName}' (priority ${o.priority})`),
+            ],
+            overlaps,
+            normalized: validation.normalized,
+        });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+// ─── PIN Code Management ─────────────────────────────────────────────────────
+
+export const listPincodes = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+        const districtId = typeof req.query.districtId === "string" ? req.query.districtId.trim() : "";
+
+        const where: any = {};
+        if (districtId) where.districtId = districtId;
+        if (search) {
+            where.OR = [
+                { code: { contains: search, mode: "insensitive" } },
+                { stateName: { contains: search, mode: "insensitive" } },
+            ];
+        }
+
+        const [pincodes, districts] = await Promise.all([
+            (prisma as any).pincode.findMany({ where, orderBy: { code: "asc" }, take: 300 }),
+            prisma.city.findMany({ select: { id: true, name: true, displayName: true, state: true } }),
+        ]);
+
+        const districtMap = new Map(districts.map((d) => [d.id, d]));
+        const visible = (pincodes || [])
+            .filter((p: any) => {
+                if (access.isSuperAdmin || (access.isGlobal && access.canReadGlobal)) return true;
+                if (p.districtId && canAccessDistrictSync(access, { id: p.districtId, state: districtMap.get(p.districtId)?.state || p.stateName })) {
+                    return true;
+                }
+                if (p.stateName && access.scopes.some((s) => s.scopeLevel === "STATE" && s.stateName?.toLowerCase() === p.stateName.toLowerCase())) {
+                    return true;
+                }
+                return false;
+            })
+            .map((p: any) => {
+                const dist = p.districtId ? districtMap.get(p.districtId) : null;
+                return {
+                    ...p,
+                    districtName: dist ? dist.displayName || dist.name : null,
+                };
+            });
+
+        return res.status(200).json({ pincodes: visible });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const upsertPincode = async (req: Request, res: Response) => {
+    try {
+        const { code, stateName, districtId, cityTownId, localityNames, isActive, serviceableFallback, notes } = req.body ?? {};
+        const cleanCode = String(code || "").trim();
+        if (!/^[1-9][0-9]{5}$/.test(cleanCode)) {
+            return res.status(400).json({ message: "Valid 6-digit Indian PIN code is required." });
+        }
+
+        await assertRegionAccess((req as any).adminId, { districtId: districtId || null, stateName: stateName || null }, "WRITE");
+
+        const parsedLocalities: string[] = Array.isArray(localityNames)
+            ? localityNames.map((x: any) => String(x).trim()).filter(Boolean)
+            : typeof localityNames === "string"
+            ? localityNames.split(",").map((x) => x.trim()).filter(Boolean)
+            : [];
+
+        const existing = await (prisma as any).pincode.findUnique({ where: { code: cleanCode } });
+        const saved = await (prisma as any).pincode.upsert({
+            where: { code: cleanCode },
+            update: {
+                stateName: stateName !== undefined ? stateName?.trim() || null : existing?.stateName,
+                districtId: districtId !== undefined ? districtId || null : existing?.districtId,
+                cityTownId: cityTownId !== undefined ? cityTownId || null : existing?.cityTownId,
+                localityNames: localityNames !== undefined ? parsedLocalities : existing?.localityNames || [],
+                isActive: isActive !== undefined ? Boolean(isActive) : existing?.isActive ?? true,
+                serviceableFallback: serviceableFallback !== undefined ? Boolean(serviceableFallback) : existing?.serviceableFallback ?? false,
+                notes: notes !== undefined ? notes?.trim() || null : existing?.notes,
+            },
+            create: {
+                code: cleanCode,
+                stateName: stateName?.trim() || null,
+                districtId: districtId || null,
+                cityTownId: cityTownId || null,
+                localityNames: parsedLocalities,
+                isActive: isActive !== undefined ? Boolean(isActive) : true,
+                serviceableFallback: Boolean(serviceableFallback),
+                notes: notes?.trim() || null,
+            },
+        });
+
+        const version = await ConfigurationVersionService.bumpVersion({
+            entityType: "CONFIG",
+            districtId: districtId || undefined,
+            stateName: stateName || undefined,
+            reason: `PIN code ${cleanCode} updated`,
+        });
+
+        await recordGeographyAudit(
+            req,
+            "PINCODE",
+            saved.id,
+            existing ? "UPDATE_PINCODE" : "CREATE_PINCODE",
+            existing,
+            saved,
+            formatRegionScopeLabel({ scopeLevel: districtId ? "DISTRICT" : "STATE", stateName, districtId }),
+            version
+        );
+
+        return res.status(existing ? 200 : 201).json({ message: "PIN code saved", pincode: saved, configurationVersion: version });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const deletePincode = async (req: Request, res: Response) => {
+    try {
+        const id = String(req.params.id);
+        const existing = await (prisma as any).pincode.findUnique({ where: { id } });
+        if (!existing) return res.status(404).json({ message: "PIN code not found" });
+
+        await assertRegionAccess((req as any).adminId, { districtId: existing.districtId, stateName: existing.stateName }, "WRITE");
+        await (prisma as any).pincode.delete({ where: { id } });
+
+        const version = await ConfigurationVersionService.bumpVersion({
+            entityType: "CONFIG",
+            reason: `PIN code ${existing.code} deleted`,
+        });
+        await recordGeographyAudit(req, "PINCODE", id, "DELETE_PINCODE", existing, null, existing.stateName || "GLOBAL", version);
+
+        return res.status(200).json({ message: "PIN code deleted", configurationVersion: version });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+// ─── Global / Scoped Geography Audit History ─────────────────────────────────
+
+export const listGeographyAuditLogs = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        const { entityType, action, search, regionScope, limit = "100" } = req.query as Record<string, string>;
+
+        const where: any = {};
+        if (entityType) where.entityType = entityType.toUpperCase();
+        if (action) where.action = { contains: action.trim(), mode: "insensitive" };
+        if (regionScope) where.regionScope = { contains: regionScope.trim(), mode: "insensitive" };
+        if (search) {
+            const q = search.trim();
+            where.OR = [
+                { adminEmail: { contains: q, mode: "insensitive" } },
+                { adminName: { contains: q, mode: "insensitive" } },
+                { entityId: { contains: q, mode: "insensitive" } },
+                { action: { contains: q, mode: "insensitive" } },
+                { regionScope: { contains: q, mode: "insensitive" } },
+                { reason: { contains: q, mode: "insensitive" } },
+            ];
+        }
+
+        const take = Math.min(250, Math.max(1, Number(limit) || 100));
+        const logs = await (prisma.locationAuditLog as any).findMany({
+            where,
+            orderBy: { createdAt: "desc" },
+            take,
+        });
+
+        // Filter non-global admins to logs touching their scoped entity IDs or state names
+        const scopedIds = new Set(
+            access.scopes.flatMap((s) => [s.stateId, s.districtId, s.townId, s.localityId, s.serviceAreaId].filter(Boolean) as string[])
+        );
+        const scopedStateNames = access.scopes.map((s) => s.stateName?.toLowerCase()).filter(Boolean) as string[];
+
+        const filtered = access.isSuperAdmin || (access.isGlobal && access.canReadGlobal)
+            ? logs
+            : logs.filter((l: any) => {
+                  if (scopedIds.has(l.entityId)) return true;
+                  const scopeStr = String(l.regionScope || "").toLowerCase();
+                  return scopedStateNames.some((st) => scopeStr.includes(st));
+              });
+
+        return res.status(200).json({ logs: filtered });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+// ─── Geography Settings ──────────────────────────────────────────────────────
+
+export const getGeographySettings = async (req: Request, res: Response) => {
+    try {
+        await getEffectiveRegionAccess((req as any).adminId);
+        const [policy, activeVersion] = await Promise.all([
+            ConfigurationVersionService.getPolicy(),
+            ConfigurationVersionService.getVersion(),
+        ]);
+        return res.status(200).json({ policy, activeVersion });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const updateGeographySettings = updateAccuracyPolicy;
+
+// ─── Region-Wise Administrator Permissions ───────────────────────────────────
+
+export const getMyRegionPermissions = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        return res.status(200).json(access);
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const listAssignableAdmins = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        if (!access.isSuperAdmin && !access.canManagePermissionsGlobal && !access.scopes.some((s) => s.canManagePermissions || s.canRead)) {
+            return res.status(403).json({ message: "Permission denied" });
+        }
+        const admins = await prisma.admin.findMany({
+            where: { isActive: true },
+            select: {
+                id: true,
+                email: true,
+                firstName: true,
+                lastName: true,
+                role: true,
+                isSuperAdmin: true,
+                adminRole: { select: { id: true, name: true, displayName: true } },
+            },
+            orderBy: { email: "asc" },
+        });
+        return res.status(200).json({ admins });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const listRegionPermissions = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        const rawScopes = await (prisma as any).adminRegionScope.findMany({
+            include: {
+                admin: {
+                    select: {
+                        id: true,
+                        email: true,
+                        firstName: true,
+                        lastName: true,
+                        role: true,
+                        isSuperAdmin: true,
+                        adminRole: { select: { name: true, displayName: true } },
+                    },
+                },
+            },
+            orderBy: { createdAt: "desc" },
+        });
+
+        const visible =
+            access.isSuperAdmin || (access.isGlobal && access.canReadGlobal)
+                ? rawScopes
+                : rawScopes.filter((sc: any) =>
+                      access.scopes.some(
+                          (my) =>
+                              (my.stateName && sc.stateName && my.stateName.toLowerCase() === sc.stateName.toLowerCase()) ||
+                              (my.districtId && sc.districtId && my.districtId === sc.districtId) ||
+                              sc.adminId === access.adminId
+                      )
+                  );
+
+        return res.status(200).json({ assignments: visible });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const assignRegionPermission = async (req: Request, res: Response) => {
+    try {
+        const actorAdminId = (req as any).adminId as string;
+        const {
+            adminId,
+            scopeLevel,
+            regionRole,
+            stateId,
+            stateName,
+            districtId,
+            townId,
+            localityId,
+            serviceAreaId,
+            canRead = true,
+            canWrite = false,
+            canPublish = false,
+            canManagePermissions = false,
+            reason,
+        } = req.body ?? {};
+
+        if (!adminId) return res.status(400).json({ message: "Target adminId is required." });
+
+        const normLevel = String(scopeLevel || "DISTRICT").toUpperCase() as RegionScopeLevel;
+        const normRole = String(regionRole || "DISTRICT_ADMIN").toUpperCase() as RegionRoleType;
+
+        await assertCanAssignRegionScope(actorAdminId, {
+            targetAdminId: adminId,
+            scopeLevel: normLevel,
+            regionRole: normRole,
+            stateId,
+            stateName,
+            districtId,
+            townId,
+            localityId,
+            serviceAreaId,
+            canManagePermissions: Boolean(canManagePermissions),
+        });
+
+        const targetAdmin = await prisma.admin.findUnique({ where: { id: adminId }, select: { id: true, email: true } });
+        if (!targetAdmin) return res.status(404).json({ message: "Target administrator not found." });
+
+        const isAuditor = normRole === "GEOGRAPHY_AUDITOR";
+        const resolvedStateName = stateName || (districtId ? (await prisma.city.findUnique({ where: { id: districtId }, select: { state: true } }))?.state : null) || null;
+
+        const created = await (prisma as any).adminRegionScope.create({
+            data: {
+                adminId,
+                scopeLevel: normLevel,
+                regionRole: normRole,
+                stateId: stateId || null,
+                stateName: resolvedStateName,
+                districtId: districtId || null,
+                townId: townId || null,
+                localityId: localityId || null,
+                serviceAreaId: serviceAreaId || null,
+                canRead: Boolean(canRead),
+                canWrite: isAuditor ? false : Boolean(canWrite),
+                canPublish: isAuditor ? false : Boolean(canPublish),
+                canManagePermissions: isAuditor ? false : Boolean(canManagePermissions),
+                isActive: true,
+                assignedByAdminId: actorAdminId,
+                reason: typeof reason === "string" ? reason.trim() : null,
+            },
+            include: {
+                admin: { select: { id: true, email: true, firstName: true, lastName: true } },
+            },
+        });
+
+        await recordGeographyAudit(
+            req,
+            "REGION_PERMISSION",
+            created.id,
+            "GRANT_REGION_PERMISSION",
+            null,
+            { ...created, targetEmail: targetAdmin.email },
+            formatRegionScopeLabel({ scopeLevel: normLevel, stateName: resolvedStateName, districtId, townId, localityId, serviceAreaId })
+        );
+
+        return res.status(201).json({ message: "Region permission assigned.", assignment: created });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const updateRegionPermission = async (req: Request, res: Response) => {
+    try {
+        const actorAdminId = (req as any).adminId as string;
+        const id = String(req.params.id);
+        const existing = await (prisma as any).adminRegionScope.findUnique({ where: { id } });
+        if (!existing) return res.status(404).json({ message: "Region permission assignment not found." });
+
+        const normLevel = String(req.body?.scopeLevel || existing.scopeLevel).toUpperCase() as RegionScopeLevel;
+        const normRole = String(req.body?.regionRole || existing.regionRole).toUpperCase() as RegionRoleType;
+
+        await assertCanAssignRegionScope(actorAdminId, {
+            targetAdminId: existing.adminId,
+            scopeLevel: normLevel,
+            regionRole: normRole,
+            stateId: req.body?.stateId ?? existing.stateId,
+            stateName: req.body?.stateName ?? existing.stateName,
+            districtId: req.body?.districtId ?? existing.districtId,
+            townId: req.body?.townId ?? existing.townId,
+            localityId: req.body?.localityId ?? existing.localityId,
+            serviceAreaId: req.body?.serviceAreaId ?? existing.serviceAreaId,
+            canManagePermissions: req.body?.canManagePermissions ?? existing.canManagePermissions,
+        });
+
+        const isAuditor = normRole === "GEOGRAPHY_AUDITOR";
+        const updated = await (prisma as any).adminRegionScope.update({
+            where: { id },
+            data: {
+                scopeLevel: normLevel,
+                regionRole: normRole,
+                canRead: req.body?.canRead !== undefined ? Boolean(req.body.canRead) : existing.canRead,
+                canWrite: isAuditor ? false : req.body?.canWrite !== undefined ? Boolean(req.body.canWrite) : existing.canWrite,
+                canPublish: isAuditor ? false : req.body?.canPublish !== undefined ? Boolean(req.body.canPublish) : existing.canPublish,
+                canManagePermissions: isAuditor
+                    ? false
+                    : req.body?.canManagePermissions !== undefined
+                    ? Boolean(req.body.canManagePermissions)
+                    : existing.canManagePermissions,
+                isActive: req.body?.isActive !== undefined ? Boolean(req.body.isActive) : existing.isActive,
+                reason: req.body?.reason !== undefined ? String(req.body.reason || "").trim() || null : existing.reason,
+            },
+        });
+
+        await recordGeographyAudit(
+            req,
+            "REGION_PERMISSION",
+            id,
+            "UPDATE_REGION_PERMISSION",
+            existing,
+            updated,
+            formatRegionScopeLabel(updated)
+        );
+
+        return res.status(200).json({ message: "Region permission updated.", assignment: updated });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const revokeRegionPermission = async (req: Request, res: Response) => {
+    try {
+        const actorAdminId = (req as any).adminId as string;
+        const id = String(req.params.id);
+        const existing = await (prisma as any).adminRegionScope.findUnique({ where: { id } });
+        if (!existing) return res.status(404).json({ message: "Region permission assignment not found." });
+
+        await assertCanAssignRegionScope(actorAdminId, {
+            targetAdminId: existing.adminId,
+            scopeLevel: existing.scopeLevel,
+            regionRole: existing.regionRole,
+            stateId: existing.stateId,
+            stateName: existing.stateName,
+            districtId: existing.districtId,
+            townId: existing.townId,
+            localityId: existing.localityId,
+            serviceAreaId: existing.serviceAreaId,
+        });
+
+        await (prisma as any).adminRegionScope.delete({ where: { id } });
+        await recordGeographyAudit(
+            req,
+            "REGION_PERMISSION",
+            id,
+            "REVOKE_REGION_PERMISSION",
+            existing,
+            null,
+            formatRegionScopeLabel(existing)
+        );
+
+        return res.status(200).json({ message: "Region permission revoked." });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};

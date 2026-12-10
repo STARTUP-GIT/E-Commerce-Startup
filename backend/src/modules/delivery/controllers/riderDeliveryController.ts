@@ -143,6 +143,9 @@ export const getActiveDelivery = async (req: Request, res: Response) => {
 
 export const getDeliveryById = async (req: Request, res: Response) => {
   try {
+    const riderId = req.deliveryPartnerId;
+    if (!riderId) return res.status(401).json({ message: "Unauthorized" });
+
     const id = String(req.params.id);
     const delivery = await prisma.delivery.findUnique({
       where: { id },
@@ -167,6 +170,9 @@ export const getDeliveryById = async (req: Request, res: Response) => {
     });
 
     if (!delivery) return res.status(404).json({ message: "Delivery not found" });
+    if (delivery.deliveryPartnerId && delivery.deliveryPartnerId !== riderId) {
+      return res.status(403).json({ message: "Access denied for this delivery job" });
+    }
 
     const hasPickup = delivery.pickupLat != null && delivery.pickupLng != null && !isNaN(Number(delivery.pickupLat)) && !isNaN(Number(delivery.pickupLng));
     const hasDropoff = delivery.dropoffLat != null && delivery.dropoffLng != null && !isNaN(Number(delivery.dropoffLat)) && !isNaN(Number(delivery.dropoffLng));

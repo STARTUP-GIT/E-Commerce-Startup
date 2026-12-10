@@ -254,20 +254,35 @@ export const shopApi = {
   },
 
   getLocationsStates: async (): Promise<{ states: string[]; allStates?: { name: string; isEnabled: boolean }[]; districtRequired: boolean }> => {
-    const response = await axiosInstance.get<Array<{ id: string; name: string }>>('/seller/api/location/states');
-    const statesArray = response.data;
+    const response = await axiosInstance.get<{
+      states: string[];
+      allStates?: { name: string; isEnabled: boolean }[];
+      districtRequired?: boolean;
+    }>('/seller/api/locations/states');
+    const data = response.data;
+    const states = Array.isArray(data?.states) ? data.states : [];
+    const allStates = Array.isArray(data?.allStates)
+      ? data.allStates
+      : states.map((name) => ({ name, isEnabled: true }));
     return {
-      states: statesArray.map(s => s.name),
-      allStates: statesArray.map(s => ({ name: s.name, isEnabled: true })),
-      districtRequired: true,
+      states,
+      allStates,
+      districtRequired: data?.districtRequired !== false,
     };
   },
   getLocationsDistricts: async (state: string): Promise<{ districts: string[]; allDistricts?: { name: string; isEnabled: boolean }[] }> => {
-    const response = await axiosInstance.get<Array<{ id: string; name: string; stateId: string }>>('/seller/api/location/districts', { params: { state } });
-    const districtsArray = response.data;
+    const response = await axiosInstance.get<{
+      districts: string[];
+      allDistricts?: { name: string; isEnabled: boolean }[];
+    }>('/seller/api/locations/districts', { params: { state } });
+    const data = response.data;
+    const districts = Array.isArray(data?.districts) ? data.districts : [];
+    const allDistricts = Array.isArray(data?.allDistricts)
+      ? data.allDistricts
+      : districts.map((name) => ({ name, isEnabled: true }));
     return {
-      districts: districtsArray.map(d => d.name),
-      allDistricts: districtsArray.map(d => ({ name: d.name, isEnabled: true })),
+      districts,
+      allDistricts,
     };
   },
 

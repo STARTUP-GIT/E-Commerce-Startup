@@ -87,7 +87,7 @@ async function runTests() {
     serviceAreas: [],
     locationRequests: [],
     auditLogs: [],
-    admins: [{ id: "adm-1", name: "Admin Test", email: "admin@atlasbasket.in", role: "SUPER_ADMIN" }],
+    admins: [{ id: "adm-1", name: "Admin Test", email: "admin@atlasbasket.in", role: "SUPER_ADMIN", isActive: true, isSuperAdmin: true, regionScopes: [] }],
     settings: [{ id: 1, data: { locationConfigVersion: 1 } }],
   };
 
@@ -704,7 +704,7 @@ async function runTests() {
     assert.strictEqual(store.locationRequests[0].occurrenceCount, 2);
 
     const listRes = makeMockRes();
-    await listLocationRequests({ query: {} }, listRes);
+    await listLocationRequests({ query: {}, adminId: "adm-1" }, listRes);
     assert.strictEqual(listRes.out.body.requests.length, 1);
     const adminRow = listRes.out.body.requests[0];
     assert.ok(!String(adminRow.requesterEmail || "").includes("private.user@example.com"), "Email must be masked for admin");

@@ -41,8 +41,10 @@ export class ConfigurationVersionService {
           return {
             excellentMaxMeters: Number(cfg.excellentAccuracyMeters) || DEFAULT_ACCURACY_POLICY.excellentMaxMeters,
             acceptableMaxMeters: Number(cfg.acceptableAccuracyMeters) || DEFAULT_ACCURACY_POLICY.acceptableMaxMeters,
+            hardMaxAccuracyMeters: Number(cfg.hardMaxAccuracyMeters) || DEFAULT_ACCURACY_POLICY.hardMaxAccuracyMeters,
             maxGpsAgeMs: Number(cfg.maxGpsAgeMs) || DEFAULT_ACCURACY_POLICY.maxGpsAgeMs,
             allowBoundaryPoints: cfg.allowBoundaryPoints !== false,
+            pincodeFallbackEnabled: Boolean(cfg.pincodeFallbackEnabled),
           };
         }
       }
@@ -156,8 +158,10 @@ export class ConfigurationVersionService {
             activeVersion: nextVersion,
             excellentAccuracyMeters: DEFAULT_ACCURACY_POLICY.excellentMaxMeters,
             acceptableAccuracyMeters: DEFAULT_ACCURACY_POLICY.acceptableMaxMeters,
+            hardMaxAccuracyMeters: DEFAULT_ACCURACY_POLICY.hardMaxAccuracyMeters,
             maxGpsAgeMs: DEFAULT_ACCURACY_POLICY.maxGpsAgeMs,
             allowBoundaryPoints: DEFAULT_ACCURACY_POLICY.allowBoundaryPoints,
+            pincodeFallbackEnabled: DEFAULT_ACCURACY_POLICY.pincodeFallbackEnabled,
             draftChangesCount: 0,
             updatedByAdminId: context?.actorId || null,
             updatedByEmail: context?.actorEmail || null,

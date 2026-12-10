@@ -102,13 +102,20 @@ export function CheckoutPage() {
       if (activeAddress.state) params.set('state', activeAddress.state);
       if (activeAddress.district) params.set('district', activeAddress.district);
       if (activeAddress.city) params.set('city', activeAddress.city);
-      if (activeAddress.area) params.set('locality', activeAddress.area);
+      const locLabel = activeAddress.locality || activeAddress.sublocality || activeAddress.area;
+      if (locLabel) params.set('locality', locLabel);
       if (activeAddress.postalCode) params.set('postalCode', activeAddress.postalCode);
       if (activeAddress.latitude !== undefined && activeAddress.latitude !== null && activeAddress.longitude !== undefined && activeAddress.longitude !== null) {
         params.set('lat', String(activeAddress.latitude));
         params.set('lng', String(activeAddress.longitude));
       }
+      if (activeAddress.accuracyMeters !== undefined && activeAddress.accuracyMeters !== null) {
+        params.set('accuracyMeters', String(activeAddress.accuracyMeters));
+      }
+      if (activeAddress.locationSource) params.set('locationSource', activeAddress.locationSource);
+      if (activeAddress.placeId) params.set('placeId', activeAddress.placeId);
       params.set('userRole', 'CUSTOMER');
+      params.set('source', 'CUSTOMER_WEB');
       const res = await fetch(`/api/serviceability/check?${params.toString()}`, { cache: 'no-store' });
       if (!res.ok) {
         throw new Error('SERVICEABILITY_CHECK_FAILED');

@@ -151,7 +151,7 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
       if (addr.longitude !== undefined && addr.longitude !== null) {
         setPickupLng(String(addr.longitude));
       }
-      if (addr.accuracyMeters) {
+      if (typeof addr.accuracyMeters === 'number' && Number.isFinite(addr.accuracyMeters)) {
         setAccuracyMeters(addr.accuracyMeters);
       }
       if (addr.locationSource) {
@@ -206,6 +206,8 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
         const res = await axiosInstance.post('/api/locations/resolve', {
           latitude: lat,
           longitude: lng,
+          accuracyMeters: acc ?? undefined,
+          locationSource: 'DEVICE_GPS',
           role: 'SELLER',
           userRole: 'SELLER',
           source: 'SELLER_MOBILE',
@@ -288,14 +290,17 @@ export function ShopSettingsPage({ navigation }: ShopSettingsPageProps) {
       }
     }
     if (typeof resolved.latitude === 'number' && typeof resolved.longitude === 'number') {
-      const lat = Number(resolved.latitude.toFixed(6));
-      const lng = Number(resolved.longitude.toFixed(6));
+      const lat = resolved.latitude;
+      const lng = resolved.longitude;
       setPickupLat(String(lat));
       setPickupLng(String(lng));
       try {
         const rev = await axiosInstance.post('/api/locations/resolve', {
           latitude: lat,
           longitude: lng,
+          accuracyMeters: typeof resolved.accuracyMeters === 'number' ? resolved.accuracyMeters : undefined,
+          locationSource: 'GOOGLE_PLACES',
+          placeId: resolved.placeId || undefined,
           role: 'SELLER',
           userRole: 'SELLER',
           source: 'SELLER_MOBILE',

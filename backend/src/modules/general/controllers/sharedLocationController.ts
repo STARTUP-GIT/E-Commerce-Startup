@@ -8,7 +8,7 @@ import { LocationDiagnosticsEngine } from "../../../location-platform/diagnostic
 import { RegionalServiceabilityEngine } from "../../../location-platform/serviceability/RegionalServiceabilityEngine.js";
 import { isExactValidCoordinatePair, normalizeLocationSource } from "../../../location-platform/contracts.js";
 import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
-import { ServiceabilityService } from "../../../services/location/serviceability.service.js";
+import { LocationRequestService } from "../../../services/location/locationRequest.service.js";
 
 /**
  * POST /api/locations/acquire
@@ -511,7 +511,7 @@ export const submitLocationRequest = async (req: Request, res: Response) => {
       } catch {}
     }
 
-    const result = await ServiceabilityService.submitLocationRequest({
+    const result = await LocationRequestService.recordLocationRequest({
       requestType: requestType === "SELLER" ? "SELLER" : requestType === "DELIVERY" ? "DELIVERY" : "CUSTOMER",
       source,
       customerId,
@@ -532,7 +532,11 @@ export const submitLocationRequest = async (req: Request, res: Response) => {
       notes,
     });
 
-    return res.status(201).json(result);
+    return res.status(201).json({
+      success: true,
+      message: "Your location request has been recorded. We will notify you when AtlasBasket launches in your area.",
+      ...result,
+    });
   } catch (error: any) {
     return res.status(400).json({ message: error?.message || "Unable to submit location request" });
   }

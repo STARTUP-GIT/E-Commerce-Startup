@@ -54,6 +54,7 @@ model Admin {
   reviewedShopApprovals      ShopApprovalRequest[]     @relation("ShopApprovalReviewedBy")
   reviewedShops              Shop[]                    @relation("ShopReviewedBy")
   assignedSupportTickets     SupportTicket[]           @relation("SupportTicketAssignedTo")
+  regionScopes               AdminRegionScope[]
 
   @@index([email])
   @@index([isActive])

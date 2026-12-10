@@ -170,9 +170,9 @@ export const ProfileScreen: React.FC = () => {
       setAddrLatitude(lat);
       setAddrLongitude(lng);
       try {
-        const rev = await locationService.resolveCoordinates(lat, lng);
+        const rev = await locationService.resolveCoordinates(lat, lng, { locationSource: 'GOOGLE_PLACES' });
         if (rev?.resolvedLocation) {
-          details = { ...details, ...rev.resolvedLocation, placeId: details.placeId || rev.resolvedLocation.placeId };
+          details = { ...rev.resolvedLocation, ...details, placeId: details.placeId || rev.resolvedLocation.placeId };
         }
       } catch {
         // fallback to place details returned
@@ -208,9 +208,13 @@ export const ProfileScreen: React.FC = () => {
       setAddrLastUpdatedAt(new Date(pos.timestamp || Date.now()).toISOString());
 
       try {
-        const res = await locationService.resolveCoordinates(lat, lng);
+        const res = await locationService.resolveCoordinates(lat, lng, {
+          accuracyMeters: acc,
+          locationSource: 'DEVICE_GPS',
+          timestamp: new Date(pos.timestamp || Date.now()).toISOString(),
+        });
         const loc = res?.resolvedLocation;
-        applyResolvedLocationToForm(loc, acc && acc > 30 ? 'GPS_APPROXIMATE' : 'GPS_DETECTED');
+        applyResolvedLocationToForm(loc, acc === null || acc > 50 ? 'GPS_APPROXIMATE' : 'GPS_DETECTED');
       } catch {
         // Keep coordinates
       }
@@ -291,6 +295,8 @@ export const ProfileScreen: React.FC = () => {
         street: addrStreet.trim() || undefined,
         cross: addrCross.trim() || undefined,
         area: addrArea.trim() || undefined,
+        sublocality: addrSublocality.trim() || undefined,
+        locality: addrSublocality.trim() || addrArea.trim() || undefined,
         landmark: addrLandmark.trim() || undefined,
         formattedAddress: addrFormattedAddress.trim() || undefined,
         city: addrCity.trim() || addrDistrict.trim(),
@@ -338,10 +344,20 @@ export const ProfileScreen: React.FC = () => {
     }
   };
 
-  const handleSetDefaultAddress = async (id: string, state: string, city: string) => {
+  const handleSetDefaultAddress = async (addr: any) => {
     try {
-      await locationService.setDefaultAddress(id);
-      setLocation(id, state, city);
+      await locationService.setDefaultAddress(addr.id);
+      setLocation(addr.id, addr.state, addr.district || addr.city, true, {
+        city: addr.city,
+        locality: addr.locality || addr.area || addr.sublocality,
+        postalCode: addr.postalCode,
+        latitude: addr.latitude != null ? Number(addr.latitude) : undefined,
+        longitude: addr.longitude != null ? Number(addr.longitude) : undefined,
+        placeId: addr.placeId,
+        accuracyMeters: addr.accuracyMeters ?? null,
+        locationSource: 'SAVED_ADDRESS',
+        formattedAddress: addr.formattedAddress,
+      });
       loadAddresses();
     } catch {
       // Ignore
@@ -532,7 +548,7 @@ export const ProfileScreen: React.FC = () => {
                   <View style={styles.addrActions}>
                     {!addr.isDefault && (
                       <TouchableOpacity
-                        onPress={() => handleSetDefaultAddress(addr.id, addr.state, addr.city)}
+                        onPress={() => handleSetDefaultAddress(addr)}
                         style={styles.setDefBtn}
                       >
                         <Text style={styles.setDefText}>Set as Default</Text>

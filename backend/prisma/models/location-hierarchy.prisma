@@ -119,8 +119,10 @@ model ServiceabilityConfiguration {
   activeVersion            Int      @default(1)
   excellentAccuracyMeters  Int      @default(20)
   acceptableAccuracyMeters Int      @default(50)
+  hardMaxAccuracyMeters    Int      @default(250)
   maxGpsAgeMs              Int      @default(60000)
   allowBoundaryPoints      Boolean  @default(true)
+  pincodeFallbackEnabled   Boolean  @default(false)
   draftChangesCount        Int      @default(0)
   updatedByAdminId         String?  @db.VarChar(64)
   updatedByEmail           String?  @db.VarChar(320)
@@ -147,15 +149,17 @@ model ServiceabilityConfigurationVersion {
 }
 
 model Pincode {
-  id            String   @id @default(cuid())
-  code          String   @unique @db.VarChar(12)
-  stateName     String?  @db.VarChar(100)
-  districtId    String?
-  cityTownId    String?
-  localityNames String[] @default([])
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                  String   @id @default(cuid())
+  code                String   @unique @db.VarChar(12)
+  stateName           String?  @db.VarChar(100)
+  districtId          String?
+  cityTownId          String?
+  localityNames       String[] @default([])
+  isActive            Boolean  @default(true)
+  serviceableFallback Boolean  @default(false)
+  notes               String?  @db.VarChar(300)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   @@index([districtId])
   @@index([stateName])
@@ -218,6 +222,8 @@ model LocationAuditLog {
   action               String // CREATE, UPDATE, DELETE, STATUS_TOGGLE, PUBLISH, DRAFT
   previousValues       Json?
   newValues            Json?
+  regionScope          String?  @db.VarChar(200)
+  reason               String?  @db.VarChar(500)
   configurationVersion Int?
   createdAt            DateTime @default(now())
 

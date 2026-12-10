@@ -9,6 +9,7 @@ import Link from 'next/link';
 
 import { useBranding } from '@/lib/providers/BrandingProvider';
 import { useConfirmStore } from '@/lib/store/confirmStore';
+import { acquireBestGeolocationFix } from '@/lib/googleMaps';
 
 // ─── Shop Card Skeleton ──────────────────────────────────────────────────────
 
@@ -120,40 +121,19 @@ export function ShopListPage() {
 
   const showAlert = useConfirmStore((state) => state.showAlert);
 
-  const handleNearbyToggle = () => {
+  const handleNearbyToggle = async () => {
     if (coords) { setCoords(null); return; }
     setGeoLoading(true);
-    if (typeof window !== 'undefined' && navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          if (position.timestamp && Date.now() - position.timestamp > 30000) {
-            showAlert({
-              title: 'Stale GPS Fix',
-              message: 'Your browser returned a cached location reading. Please retry near open sky.',
-            });
-            setGeoLoading(false);
-            return;
-          }
-          setCoords({ lat: position.coords.latitude, lng: position.coords.longitude });
-          setGeoLoading(false);
-        },
-        (err) => {
-          console.error(err);
-          showAlert({
-            title: 'Location Access Denied',
-            message: 'Could not retrieve your location. Please check your browser permissions.',
-          });
-          setGeoLoading(false);
-        },
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
-      );
-    } else {
+    const result = await acquireBestGeolocationFix({ timeoutMs: 12000, settleWindowMs: 3000, targetAccuracyMeters: 25 });
+    setGeoLoading(false);
+    if (!result.ok) {
       showAlert({
-        title: 'Not Supported',
-        message: 'Geolocation is not supported by your browser.',
+        title: 'Location Unavailable',
+        message: result.message,
       });
-      setGeoLoading(false);
+      return;
     }
+    setCoords({ lat: result.latitude, lng: result.longitude });
   };
 
   return (

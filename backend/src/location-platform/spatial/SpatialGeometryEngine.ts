@@ -292,13 +292,18 @@ function distanceToRingMeters(lat: number, lng: number, ring: GeoPoint[]): numbe
 }
 
 /**
- * ST_Covers semantics for a single ring: boundary points are strictly INSIDE.
+ * ST_Covers (allowBoundaryPoints=true) or ST_Contains (allowBoundaryPoints=false) semantics for a single ring.
  */
-export function ringCoversPoint(lat: number, lng: number, ring: GeoPoint[]): boolean {
+export function ringCoversPoint(
+  lat: number,
+  lng: number,
+  ring: GeoPoint[],
+  allowBoundaryPoints = true
+): boolean {
   if (ring.length < 3) return false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     if (isPointOnSegment(lat, lng, ring[j], ring[i])) {
-      return true;
+      return allowBoundaryPoints;
     }
   }
   let inside = false;
@@ -313,7 +318,12 @@ export function ringCoversPoint(lat: number, lng: number, ring: GeoPoint[]): boo
   return inside;
 }
 
-function polygonRingsCoverPoint(lat: number, lng: number, ringsLngLat: number[][][]): PolygonCoverEvaluation {
+function polygonRingsCoverPoint(
+  lat: number,
+  lng: number,
+  ringsLngLat: number[][][],
+  allowBoundaryPoints = true
+): PolygonCoverEvaluation {
   if (!ringsLngLat || ringsLngLat.length === 0) {
     return { covered: false, distanceToEdgeMeters: null, areaSqMeters: 0 };
   }
@@ -324,13 +334,13 @@ function polygonRingsCoverPoint(lat: number, lng: number, ringsLngLat: number[][
 
   let minEdgeDist = distanceToRingMeters(lat, lng, outer);
   let area = computeRingAreaSqMeters(outer);
-  const inOuter = ringCoversPoint(lat, lng, outer);
+  const inOuter = ringCoversPoint(lat, lng, outer, allowBoundaryPoints);
 
   if (!inOuter) {
     return { covered: false, distanceToEdgeMeters: minEdgeDist, areaSqMeters: area };
   }
 
-  // Holes: point strictly inside a hole (not on hole boundary) is excluded
+  // Holes: point strictly inside a hole (or on hole boundary when allowBoundaryPoints=false) is excluded
   for (let h = 1; h < ringsLngLat.length; h++) {
     const hole = stripClosingPoint(ringsLngLat[h].map((c) => ({ lat: c[1], lng: c[0] })));
     if (hole.length < 3) continue;
@@ -344,7 +354,10 @@ function polygonRingsCoverPoint(lat: number, lng: number, ringsLngLat: number[][
         break;
       }
     }
-    if (!onHoleEdge && ringCoversPoint(lat, lng, hole)) {
+    if (onHoleEdge && !allowBoundaryPoints) {
+      return { covered: false, distanceToEdgeMeters: holeEdgeDist, areaSqMeters: area };
+    }
+    if (!onHoleEdge && ringCoversPoint(lat, lng, hole, true)) {
       return { covered: false, distanceToEdgeMeters: holeEdgeDist, areaSqMeters: area };
     }
   }
@@ -352,20 +365,25 @@ function polygonRingsCoverPoint(lat: number, lng: number, ringsLngLat: number[][
   return { covered: true, distanceToEdgeMeters: minEdgeDist, areaSqMeters: area };
 }
 
-export function evaluateGeoJsonCoversPoint(lat: number, lng: number, rawGeoJson: any): PolygonCoverEvaluation {
+export function evaluateGeoJsonCoversPoint(
+  lat: number,
+  lng: number,
+  rawGeoJson: any,
+  allowBoundaryPoints = true
+): PolygonCoverEvaluation {
   if (!rawGeoJson || typeof rawGeoJson !== "object") {
     return { covered: false, distanceToEdgeMeters: null, areaSqMeters: 0 };
   }
 
   if (rawGeoJson.type === "Polygon" && Array.isArray(rawGeoJson.coordinates)) {
-    return polygonRingsCoverPoint(lat, lng, rawGeoJson.coordinates);
+    return polygonRingsCoverPoint(lat, lng, rawGeoJson.coordinates, allowBoundaryPoints);
   }
 
   if (rawGeoJson.type === "MultiPolygon" && Array.isArray(rawGeoJson.coordinates)) {
     let bestUncoveredDist: number | null = null;
     let totalArea = 0;
     for (const polyRings of rawGeoJson.coordinates) {
-      const res = polygonRingsCoverPoint(lat, lng, polyRings);
+      const res = polygonRingsCoverPoint(lat, lng, polyRings, allowBoundaryPoints);
       totalArea += res.areaSqMeters;
       if (res.covered) {
         return { covered: true, distanceToEdgeMeters: res.distanceToEdgeMeters, areaSqMeters: totalArea };
@@ -381,25 +399,30 @@ export function evaluateGeoJsonCoversPoint(lat: number, lng: number, rawGeoJson:
   // Legacy { polygon: [{lat, lng}] } wrapper
   if (Array.isArray(rawGeoJson.polygon) && rawGeoJson.polygon.length >= 3) {
     const normalized = normalizePolygonInput(rawGeoJson);
-    return evaluateGeoJsonCoversPoint(lat, lng, normalized.geoJson);
+    return evaluateGeoJsonCoversPoint(lat, lng, normalized.geoJson, allowBoundaryPoints);
   }
 
   return { covered: false, distanceToEdgeMeters: null, areaSqMeters: 0 };
 }
 
 /**
- * Optional PostGIS native ST_Covers check for a point [lng, lat] in SRID 4326.
+ * Optional PostGIS native ST_Covers / ST_Contains check for a point [lng, lat] in SRID 4326.
  * Returns geometry IDs covering the exact point when PostGIS is installed.
  */
-export async function queryPostGisCoveringGeometryIds(lat: number, lng: number): Promise<string[] | null> {
+export async function queryPostGisCoveringGeometryIds(
+  lat: number,
+  lng: number,
+  allowBoundaryPoints = true
+): Promise<string[] | null> {
   const hasPostGis = await isPostGisAvailable();
   if (!hasPostGis) return null;
   try {
+    const fn = allowBoundaryPoints ? "ST_Covers" : "ST_Contains";
     const rows: Array<{ id: string }> = await prisma.$queryRawUnsafe(
       `SELECT id FROM service_area_geometries
        WHERE "isDraft" = false
          AND geom IS NOT NULL
-         AND ST_Covers(geom, ST_SetSRID(ST_MakePoint($1, $2), 4326))`,
+         AND ${fn}(geom, ST_SetSRID(ST_MakePoint($1, $2), 4326))`,
       lng,
       lat
     );
@@ -407,4 +430,185 @@ export async function queryPostGisCoveringGeometryIds(lat: number, lng: number):
   } catch {
     return null;
   }
+}
+
+// ─── Strict Polygon Geometry Validation & Overlap Detection ─────────────────
+
+function segmentsIntersectProperly(a1: GeoPoint, a2: GeoPoint, b1: GeoPoint, b2: GeoPoint): boolean {
+  const orient = (p: GeoPoint, q: GeoPoint, r: GeoPoint) =>
+    (q.lng - p.lng) * (r.lat - p.lat) - (q.lat - p.lat) * (r.lng - p.lng);
+  const onBox = (p: GeoPoint, q: GeoPoint, r: GeoPoint) =>
+    q.lat >= Math.min(p.lat, r.lat) - 1e-12 &&
+    q.lat <= Math.max(p.lat, r.lat) + 1e-12 &&
+    q.lng >= Math.min(p.lng, r.lng) - 1e-12 &&
+    q.lng <= Math.max(p.lng, r.lng) + 1e-12;
+
+  const o1 = orient(a1, a2, b1);
+  const o2 = orient(a1, a2, b2);
+  const o3 = orient(b1, b2, a1);
+  const o4 = orient(b1, b2, a2);
+
+  if (((o1 > 1e-12 && o2 < -1e-12) || (o1 < -1e-12 && o2 > 1e-12)) &&
+      ((o3 > 1e-12 && o4 < -1e-12) || (o3 < -1e-12 && o4 > 1e-12))) {
+    return true;
+  }
+  if (Math.abs(o1) <= 1e-12 && onBox(a1, b1, a2)) return true;
+  if (Math.abs(o2) <= 1e-12 && onBox(a1, b2, a2)) return true;
+  if (Math.abs(o3) <= 1e-12 && onBox(b1, a1, b2)) return true;
+  if (Math.abs(o4) <= 1e-12 && onBox(b1, a2, b2)) return true;
+  return false;
+}
+
+export function ringHasSelfIntersection(ring: GeoPoint[]): boolean {
+  const n = ring.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i++) {
+    const a1 = ring[i];
+    const a2 = ring[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue; // adjacent wraparound edge
+      const b1 = ring[j];
+      const b2 = ring[(j + 1) % n];
+      if (segmentsIntersectProperly(a1, a2, b1, b2)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export interface PolygonValidationResult {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  normalized?: NormalizedPolygonGeometry;
+}
+
+/**
+ * Validates polygon geometry strictly without silently repairing invalid shapes.
+ * Checks coordinate ranges, empty rings, degenerate area, ring self-intersections, and hole placement.
+ */
+export function validatePolygonGeometry(input: unknown): PolygonValidationResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  if (!input) {
+    return { valid: false, errors: ["Polygon geometry is required."], warnings };
+  }
+
+  let raw = input;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return { valid: false, errors: ["Polygon geometry JSON could not be parsed."], warnings };
+    }
+  }
+
+  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+    const obj = raw as Record<string, any>;
+    const ringsToValidate: any[] = [];
+    if (obj.type === "Polygon" && Array.isArray(obj.coordinates)) {
+      ringsToValidate.push(...obj.coordinates);
+    } else if (obj.type === "MultiPolygon" && Array.isArray(obj.coordinates)) {
+      for (const poly of obj.coordinates) {
+        if (Array.isArray(poly)) ringsToValidate.push(...poly);
+      }
+    } else if (Array.isArray(obj.polygon)) {
+      ringsToValidate.push(obj.polygon);
+    }
+    for (const r of ringsToValidate) {
+      if (!Array.isArray(r)) continue;
+      for (const pt of r) {
+        const parsed = toGeoPoint(pt);
+        if (!parsed || (parsed.lat === 0 && parsed.lng === 0)) {
+          errors.push("Polygon contains invalid or (0,0) coordinates out of valid range [-90..90, -180..180].");
+          break;
+        }
+      }
+      if (errors.length > 0) break;
+    }
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors, warnings };
+  }
+
+  let norm: NormalizedPolygonGeometry;
+  try {
+    norm = normalizePolygonInput(raw);
+  } catch (err: any) {
+    return { valid: false, errors: [err?.message || "Invalid polygon geometry."], warnings };
+  }
+
+  const polys =
+    norm.geoJson.type === "MultiPolygon" ? norm.geoJson.coordinates : [norm.geoJson.coordinates];
+
+  for (let pIdx = 0; pIdx < polys.length; pIdx++) {
+    const polyRings = polys[pIdx];
+    const outer = stripClosingPoint(polyRings[0].map((c) => ({ lat: c[1], lng: c[0] })));
+    const uniqueKeyCount = new Set(outer.map((p) => `${p.lat.toFixed(7)},${p.lng.toFixed(7)}`)).size;
+    if (uniqueKeyCount < 3) {
+      errors.push(`Polygon #${pIdx + 1} must have at least 3 distinct vertices.`);
+    }
+    if (ringHasSelfIntersection(outer)) {
+      errors.push(`Polygon #${pIdx + 1} outer ring self-intersects. Redraw without crossing edges.`);
+    }
+    for (let hIdx = 1; hIdx < polyRings.length; hIdx++) {
+      const hole = stripClosingPoint(polyRings[hIdx].map((c) => ({ lat: c[1], lng: c[0] })));
+      if (ringHasSelfIntersection(hole)) {
+        errors.push(`Polygon #${pIdx + 1} interior hole #${hIdx} self-intersects.`);
+      }
+      if (hole.some((pt) => !ringCoversPoint(pt.lat, pt.lng, outer, true))) {
+        errors.push(`Polygon #${pIdx + 1} interior hole #${hIdx} extends outside the outer boundary.`);
+      }
+    }
+  }
+
+  if (norm.areaSqMeters < 25) {
+    errors.push(`Polygon area (${Math.round(norm.areaSqMeters)} m²) is too small or degenerate.`);
+  } else if (norm.areaSqMeters < 1000) {
+    warnings.push(`Polygon area is very small (${Math.round(norm.areaSqMeters)} m²). Verify this is intentional.`);
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    normalized: errors.length === 0 ? norm : undefined,
+  };
+}
+
+function extractOuterRings(geo: SupportedGeoJson): GeoPoint[][] {
+  if (geo.type === "Polygon") {
+    return [stripClosingPoint(geo.coordinates[0].map((c) => ({ lat: c[1], lng: c[0] })))];
+  }
+  return geo.coordinates.map((poly) =>
+    stripClosingPoint(poly[0].map((c) => ({ lat: c[1], lng: c[0] })))
+  );
+}
+
+/**
+ * Checks whether two GeoJSON polygons share interior/overlapping space.
+ */
+export function doGeoJsonPolygonsOverlap(a: SupportedGeoJson, b: SupportedGeoJson): boolean {
+  const ringsA = extractOuterRings(a);
+  const ringsB = extractOuterRings(b);
+
+  for (const rA of ringsA) {
+    for (const rB of ringsB) {
+      if (rA.some((pt) => ringCoversPoint(pt.lat, pt.lng, rB, false))) return true;
+      if (rB.some((pt) => ringCoversPoint(pt.lat, pt.lng, rA, false))) return true;
+      for (let i = 0; i < rA.length; i++) {
+        const a1 = rA[i];
+        const a2 = rA[(i + 1) % rA.length];
+        for (let j = 0; j < rB.length; j++) {
+          const b1 = rB[j];
+          const b2 = rB[(j + 1) % rB.length];
+          if (segmentsIntersectProperly(a1, a2, b1, b2)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }

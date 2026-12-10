@@ -357,10 +357,10 @@ export function DeliveryBrandingPage() {
                       Database synchronized
                     </span>
                     <Link
-                      href="/karnataka/districts"
+                      href="/geography"
                       className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-white text-zinc-950 hover:bg-zinc-200 transition-colors flex items-center gap-1.5 shadow-sm"
                     >
-                      <span>Manage Districts</span>
+                      <span>Manage Geography</span>
                       <ExternalLink className="h-3 w-3" />
                     </Link>
                   </div>

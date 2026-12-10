@@ -358,6 +358,8 @@ export function LocationCoordinatesInput({
         gpsMarkerRef.current.setMap(mapInstanceRef.current);
         gpsMarkerRef.current.setPosition(deviceCoords);
       }
+    } else if (gpsMarkerRef.current) {
+      gpsMarkerRef.current.setMap(null);
     }
   }, [numLat, numLng, hasValidCoords, deviceCoords, disabled]);
 
@@ -408,7 +410,17 @@ export function LocationCoordinatesInput({
       const res = await fetch('/api/locations/resolve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ latitude: lat, longitude: lng, userRole: 'CUSTOMER' }),
+        body: JSON.stringify({
+          latitude: lat,
+          longitude: lng,
+          accuracyMeters: acc,
+          locationSource: source,
+          source: 'CUSTOMER_WEB',
+          platform: 'WEB',
+          timestamp: updatedIso,
+          placeId: placeSupplemental?.placeId || undefined,
+          userRole: 'CUSTOMER',
+        }),
       });
       if (!res.ok) {
         if (reqId === activeGeocodeReqId.current) {
@@ -436,23 +448,24 @@ export function LocationCoordinatesInput({
         if (finalPlaceId) setPlaceId(finalPlaceId);
         setGeoError(null);
         if (onAddressResolvedRef.current) {
+          const preferPlace = source === 'ADDRESS_SEARCHED' && Boolean(placeSupplemental);
           onAddressResolvedRef.current({
-            doorNo: loc.doorNo || placeSupplemental?.doorNo,
-            buildingName: loc.buildingName || placeSupplemental?.buildingName,
-            street: loc.street || loc.nearestRoadName || placeSupplemental?.street,
-            cross: loc.cross || placeSupplemental?.cross,
-            area: loc.area || loc.serviceArea || placeSupplemental?.area,
-            sublocality: loc.sublocality || placeSupplemental?.sublocality,
-            landmark: loc.landmark || placeSupplemental?.landmark,
+            doorNo: (preferPlace ? placeSupplemental?.doorNo : undefined) || loc.doorNo || placeSupplemental?.doorNo,
+            buildingName: (preferPlace ? placeSupplemental?.buildingName : undefined) || loc.buildingName || placeSupplemental?.buildingName,
+            street: (preferPlace ? placeSupplemental?.street : undefined) || loc.street || loc.nearestRoadName || placeSupplemental?.street,
+            cross: (preferPlace ? placeSupplemental?.cross : undefined) || loc.cross || placeSupplemental?.cross,
+            area: (preferPlace ? placeSupplemental?.area : undefined) || loc.area || loc.serviceArea || placeSupplemental?.area,
+            sublocality: (preferPlace ? placeSupplemental?.sublocality : undefined) || loc.sublocality || placeSupplemental?.sublocality,
+            landmark: (preferPlace ? placeSupplemental?.landmark : undefined) || loc.landmark || placeSupplemental?.landmark,
             nearestRoadName: loc.nearestRoadName,
-            addressLine1: loc.addressLine1 || loc.street || placeSupplemental?.addressLine1,
-            addressLine2: loc.addressLine2 || loc.area || placeSupplemental?.addressLine2,
-            city: loc.city || placeSupplemental?.city,
-            district: loc.district || placeSupplemental?.district,
-            state: loc.state || placeSupplemental?.state,
-            postalCode: loc.postalCode || placeSupplemental?.postalCode,
-            country: loc.country || placeSupplemental?.country,
-            formattedAddress: loc.formattedAddress || placeSupplemental?.formattedAddress,
+            addressLine1: (preferPlace ? placeSupplemental?.addressLine1 : undefined) || loc.addressLine1 || loc.street || placeSupplemental?.addressLine1,
+            addressLine2: (preferPlace ? placeSupplemental?.addressLine2 : undefined) || loc.addressLine2 || loc.area || placeSupplemental?.addressLine2,
+            city: (preferPlace ? placeSupplemental?.city : undefined) || loc.city || placeSupplemental?.city,
+            district: (preferPlace ? placeSupplemental?.district : undefined) || loc.district || placeSupplemental?.district,
+            state: (preferPlace ? placeSupplemental?.state : undefined) || loc.state || placeSupplemental?.state,
+            postalCode: (preferPlace ? placeSupplemental?.postalCode : undefined) || loc.postalCode || placeSupplemental?.postalCode,
+            country: (preferPlace ? placeSupplemental?.country : undefined) || loc.country || placeSupplemental?.country,
+            formattedAddress: (preferPlace ? placeSupplemental?.formattedAddress : undefined) || loc.formattedAddress || placeSupplemental?.formattedAddress,
             placeId: finalPlaceId,
             geocodeStatus,
             geocodeError,
@@ -950,6 +963,9 @@ export function LocationCoordinatesInput({
             value={latInput}
             onChange={(e) => {
               setLatInput(e.target.value);
+              setLocationSource('MANUALLY_ENTERED');
+              setPlaceId('');
+              setAccuracyMeters(null);
               const n = Number(e.target.value);
               if (!isNaN(n) && e.target.value.trim() !== '') {
                 onChangeRef.current({ latitude: n, longitude: !isNaN(numLng) && lngInput.trim() !== '' ? numLng : null });
@@ -967,6 +983,9 @@ export function LocationCoordinatesInput({
             value={lngInput}
             onChange={(e) => {
               setLngInput(e.target.value);
+              setLocationSource('MANUALLY_ENTERED');
+              setPlaceId('');
+              setAccuracyMeters(null);
               const n = Number(e.target.value);
               if (!isNaN(n) && e.target.value.trim() !== '') {
                 onChangeRef.current({ latitude: !isNaN(numLat) && latInput.trim() !== '' ? numLat : null, longitude: n });

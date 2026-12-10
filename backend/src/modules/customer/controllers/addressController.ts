@@ -451,8 +451,14 @@ export const updateAddress = async (req: Request, res: Response) => {
                     country: country?.trim() ?? existingAddress.country,
                     latitude: updatedLat,
                     longitude: updatedLng,
-                    originalLatitude: existingAddress.originalLatitude ?? (originalLatitude !== undefined && !isNaN(Number(originalLatitude)) ? Number(originalLatitude) : updatedLat),
-                    originalLongitude: existingAddress.originalLongitude ?? (originalLongitude !== undefined && !isNaN(Number(originalLongitude)) ? Number(originalLongitude) : updatedLng),
+                    originalLatitude:
+                        originalLatitude !== undefined && !isNaN(Number(originalLatitude))
+                            ? Number(originalLatitude)
+                            : (existingAddress.originalLatitude ?? updatedLat),
+                    originalLongitude:
+                        originalLongitude !== undefined && !isNaN(Number(originalLongitude))
+                            ? Number(originalLongitude)
+                            : (existingAddress.originalLongitude ?? updatedLng),
                     formattedAddress: formattedAddress !== undefined ? (formattedAddress?.trim() || null) : existingAddress.formattedAddress,
                     placeId: placeId !== undefined ? (placeId?.trim() || null) : existingAddress.placeId,
                     doorNo: doorNo !== undefined ? (doorNo?.trim() || null) : existingAddress.doorNo,

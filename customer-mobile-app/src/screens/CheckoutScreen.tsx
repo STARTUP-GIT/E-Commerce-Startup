@@ -158,6 +158,15 @@ export const CheckoutScreen: React.FC = () => {
       params.lat = (activeAddress as any).latitude;
       params.lng = (activeAddress as any).longitude;
     }
+    if ((activeAddress as any).accuracyMeters != null) {
+      params.accuracyMeters = (activeAddress as any).accuracyMeters;
+    }
+    if ((activeAddress as any).locationSource) {
+      params.locationSource = (activeAddress as any).locationSource;
+    }
+    if ((activeAddress as any).placeId) {
+      params.placeId = (activeAddress as any).placeId;
+    }
     axiosInstance
       .get(API_ROUTES.locations.checkServiceability, { params })
       .then((res) => {

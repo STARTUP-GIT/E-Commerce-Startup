@@ -14,6 +14,8 @@ import {
     getDistrictsList
 } from "../controllers/sharedLocationController.js";
 import { publicReadLimiter, writeLimiter } from "../../../middleware/rateLimiter.js";
+import { adminAuth } from "../../../middleware/adminAuth.js";
+import { requirePermission } from "../../../middleware/requirePermission.js";
 
 const router = express.Router();
 
@@ -29,7 +31,7 @@ router.get("/check-serviceability", checkServiceability);
 router.get("/serviceability/check", checkCanonicalServiceability);
 router.post("/serviceability/check", checkCanonicalServiceability);
 router.get("/version", publicReadLimiter, getLocationConfigVersion);
-router.get("/diagnostics", publicReadLimiter, getLocationDiagnostics);
+router.get("/diagnostics", adminAuth, requirePermission("locations.diagnostics.view", "locations.districts.view"), getLocationDiagnostics);
 
 // Available cities dynamically loaded from backend (no stale HTTP cache)
 router.get("/available-cities", publicReadLimiter, getAvailableCities);

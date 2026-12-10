@@ -84,7 +84,7 @@ export class DeliveryIncidentService {
 
   static async reportIncident(input: {
     deliveryId: string;
-    reporterType: "CUSTOMER" | "SELLER" | "EXTERNAL_SHOP" | "ADMIN";
+    reporterType: "CUSTOMER" | "SELLER" | "EXTERNAL_SHOP" | "ADMIN" | "RIDER";
     reporterId: string;
     reporterName?: string;
     incidentType: "ITEM_DAMAGED" | "WRONG_DELIVERY" | "RUDE_BEHAVIOR" | "LATE" | "THEFT" | "OTHER";

@@ -155,7 +155,7 @@ export function LocationFilterBar({
               ))}
               {showLocationNotSetOption && (
                 <option value="UNASSIGNED" className="bg-[#0e0e14] text-amber-300">
-                  âš  Location not set
+                  ⚠️ Location not set
                 </option>
               )}
             </select>
@@ -242,7 +242,7 @@ export function LocationFilterBar({
                 ))}
                 {showLocationNotSetOption && (
                   <option value="UNASSIGNED" className="bg-[#0e0e14] text-amber-300">
-                    âš  Location not set
+                    ⚠️ Location not set
                   </option>
                 )}
               </select>

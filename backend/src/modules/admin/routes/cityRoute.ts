@@ -34,7 +34,8 @@ import {
     deleteAreaGeometry,
     publishConfiguration,
     getConfigVersions,
-    updateAccuracyPolicy
+    updateAccuracyPolicy,
+    validateServiceAreaPolygon
 } from "../controllers/districtDetailController.js";
 import { adminAuth } from "../../../middleware/adminAuth.js";
 import { requirePermission } from "../../../middleware/requirePermission.js";
@@ -43,59 +44,66 @@ const router = express.Router();
 
 router.use(adminAuth);
 
+const VIEW_PERMS = ["locations.districts.view", "catalog.view"] as const;
+const DISTRICT_MANAGE_PERMS = ["locations.districts.manage", "catalog.manage"] as const;
+const TOWN_MANAGE_PERMS = ["locations.towns.manage", "locations.districts.manage", "catalog.manage"] as const;
+const LOCALITY_MANAGE_PERMS = ["locations.localities.manage", "locations.towns.manage", "locations.districts.manage", "catalog.manage"] as const;
+const AREA_MANAGE_PERMS = ["locations.areas.manage", "locations.polygons.manage", "locations.towns.manage", "locations.districts.manage", "catalog.manage"] as const;
+
 // Coverage Diagnostics, Hierarchy Dashboard, Publishing & Service Area Directory (static paths before /:id)
-router.get("/hierarchy", requirePermission("catalog.view"), getHierarchyTree);
-router.get("/config/versions", requirePermission("catalog.view"), getConfigVersions);
-router.post("/config/publish", requirePermission("catalog.manage"), publishConfiguration);
-router.put("/config/policy", requirePermission("catalog.manage"), updateAccuracyPolicy);
-router.get("/diagnostics", requirePermission("catalog.view"), diagnoseCoverage);
-router.post("/diagnostics", requirePermission("catalog.view"), diagnoseCoverage);
-router.get("/location-diagnostics", requirePermission("catalog.view"), getLocationDiagnosticLogs);
-router.get("/service-areas/directory", requirePermission("catalog.view"), getServiceAreaDirectory);
+router.get("/hierarchy", requirePermission(...VIEW_PERMS), getHierarchyTree);
+router.get("/config/versions", requirePermission(...VIEW_PERMS), getConfigVersions);
+router.post("/config/publish", requirePermission(...AREA_MANAGE_PERMS, "locations.availability.manage"), publishConfiguration);
+router.put("/config/policy", requirePermission("locations.settings.manage", ...DISTRICT_MANAGE_PERMS), updateAccuracyPolicy);
+router.get("/diagnostics", requirePermission("locations.diagnostics.view", ...VIEW_PERMS), diagnoseCoverage);
+router.post("/diagnostics", requirePermission("locations.diagnostics.view", ...VIEW_PERMS), diagnoseCoverage);
+router.get("/location-diagnostics", requirePermission("locations.diagnostics.view", ...VIEW_PERMS), getLocationDiagnosticLogs);
+router.get("/service-areas/directory", requirePermission(...VIEW_PERMS), getServiceAreaDirectory);
 
 // Basic District CRUD
-router.post("/", requirePermission("catalog.manage"), createCity);
-router.get("/", requirePermission("catalog.view"), getCities);
-router.put("/:id", requirePermission("catalog.manage"), updateCity);
-router.delete("/:id", requirePermission("catalog.manage"), deleteCity);
+router.post("/", requirePermission(...DISTRICT_MANAGE_PERMS), createCity);
+router.get("/", requirePermission(...VIEW_PERMS), getCities);
+router.put("/:id", requirePermission(...DISTRICT_MANAGE_PERMS, "locations.availability.manage"), updateCity);
+router.delete("/:id", requirePermission(...DISTRICT_MANAGE_PERMS), deleteCity);
 
-// Detailed District Management (Tabs)
-router.get("/:id/details", requirePermission("catalog.view"), getDistrictDetails);
-router.put("/:id/general-settings", requirePermission("catalog.manage"), updateDistrictGeneralSettings);
-router.put("/:id/master-toggle", requirePermission("catalog.manage"), toggleDistrictMaster);
-router.put("/:id/customer-settings", requirePermission("catalog.manage"), updateDistrictCustomerSettings);
-router.put("/:id/seller-settings", requirePermission("catalog.manage"), updateDistrictSellerSettings);
-router.put("/:id/delivery-settings", requirePermission("catalog.manage"), updateDistrictDeliverySettings);
-router.put("/:id/launch-config", requirePermission("catalog.manage"), updateDistrictLaunchConfig);
+// Detailed District Management
+router.get("/:id/details", requirePermission(...VIEW_PERMS), getDistrictDetails);
+router.put("/:id/general-settings", requirePermission(...DISTRICT_MANAGE_PERMS), updateDistrictGeneralSettings);
+router.put("/:id/master-toggle", requirePermission(...DISTRICT_MANAGE_PERMS, "locations.availability.manage"), toggleDistrictMaster);
+router.put("/:id/customer-settings", requirePermission(...DISTRICT_MANAGE_PERMS, "locations.availability.manage"), updateDistrictCustomerSettings);
+router.put("/:id/seller-settings", requirePermission(...DISTRICT_MANAGE_PERMS, "locations.availability.manage"), updateDistrictSellerSettings);
+router.put("/:id/delivery-settings", requirePermission(...DISTRICT_MANAGE_PERMS, "locations.availability.manage"), updateDistrictDeliverySettings);
+router.put("/:id/launch-config", requirePermission(...DISTRICT_MANAGE_PERMS), updateDistrictLaunchConfig);
 
 // Child Cities / Towns
-router.get("/:id/towns", requirePermission("catalog.view"), listCityTowns);
-router.post("/:id/towns", requirePermission("catalog.manage"), createCityTown);
-router.put("/:id/towns/:townId", requirePermission("catalog.manage"), updateCityTown);
-router.delete("/:id/towns/:townId", requirePermission("catalog.manage"), deleteCityTown);
+router.get("/:id/towns", requirePermission(...VIEW_PERMS), listCityTowns);
+router.post("/:id/towns", requirePermission(...TOWN_MANAGE_PERMS), createCityTown);
+router.put("/:id/towns/:townId", requirePermission(...TOWN_MANAGE_PERMS, "locations.availability.manage"), updateCityTown);
+router.delete("/:id/towns/:townId", requirePermission(...TOWN_MANAGE_PERMS), deleteCityTown);
 
 // Child Localities
-router.get("/:id/localities", requirePermission("catalog.view"), listLocalities);
-router.post("/:id/localities", requirePermission("catalog.manage"), createLocality);
-router.put("/:id/localities/:localityId", requirePermission("catalog.manage"), updateLocality);
-router.delete("/:id/localities/:localityId", requirePermission("catalog.manage"), deleteLocality);
+router.get("/:id/localities", requirePermission(...VIEW_PERMS), listLocalities);
+router.post("/:id/localities", requirePermission(...LOCALITY_MANAGE_PERMS), createLocality);
+router.put("/:id/localities/:localityId", requirePermission(...LOCALITY_MANAGE_PERMS, "locations.availability.manage"), updateLocality);
+router.delete("/:id/localities/:localityId", requirePermission(...LOCALITY_MANAGE_PERMS), deleteLocality);
 
 // Child Service Areas & Multi-Polygon Geometries
-router.get("/:id/service-areas", requirePermission("catalog.view"), listServiceAreas);
-router.post("/:id/service-areas", requirePermission("catalog.manage"), createServiceArea);
-router.put("/:id/service-areas/:areaId", requirePermission("catalog.manage"), updateServiceArea);
-router.delete("/:id/service-areas/:areaId", requirePermission("catalog.manage"), deleteServiceArea);
-router.get("/:id/service-areas/:areaId/geometries", requirePermission("catalog.view"), listAreaGeometries);
-router.post("/:id/service-areas/:areaId/geometries", requirePermission("catalog.manage"), createAreaGeometry);
-router.put("/:id/service-areas/:areaId/geometries/:geomId", requirePermission("catalog.manage"), updateAreaGeometry);
-router.delete("/:id/service-areas/:areaId/geometries/:geomId", requirePermission("catalog.manage"), deleteAreaGeometry);
+router.get("/:id/service-areas", requirePermission(...VIEW_PERMS), listServiceAreas);
+router.post("/:id/service-areas", requirePermission(...AREA_MANAGE_PERMS), createServiceArea);
+router.put("/:id/service-areas/:areaId", requirePermission(...AREA_MANAGE_PERMS, "locations.availability.manage"), updateServiceArea);
+router.delete("/:id/service-areas/:areaId", requirePermission(...AREA_MANAGE_PERMS), deleteServiceArea);
+router.post("/:id/service-areas/:areaId/validate", requirePermission(...VIEW_PERMS), validateServiceAreaPolygon);
+router.get("/:id/service-areas/:areaId/geometries", requirePermission(...VIEW_PERMS), listAreaGeometries);
+router.post("/:id/service-areas/:areaId/geometries", requirePermission(...AREA_MANAGE_PERMS), createAreaGeometry);
+router.put("/:id/service-areas/:areaId/geometries/:geomId", requirePermission(...AREA_MANAGE_PERMS), updateAreaGeometry);
+router.delete("/:id/service-areas/:areaId/geometries/:geomId", requirePermission(...AREA_MANAGE_PERMS), deleteAreaGeometry);
 
 // Requests & Audit Trail
-router.get("/:id/requests", requirePermission("catalog.view"), getDistrictRequests);
-router.get("/:id/audit-logs", requirePermission("catalog.view"), getDistrictAuditLogs);
+router.get("/:id/requests", requirePermission(...VIEW_PERMS), getDistrictRequests);
+router.get("/:id/audit-logs", requirePermission("locations.audit.view", ...VIEW_PERMS), getDistrictAuditLogs);
 
 // Authoritative Location Catalogue
-router.get("/:id/catalogue-towns", requirePermission("catalog.view"), getCatalogueTowns);
-router.get("/:id/catalogue-areas", requirePermission("catalog.view"), getCatalogueAreas);
+router.get("/:id/catalogue-towns", requirePermission(...VIEW_PERMS), getCatalogueTowns);
+router.get("/:id/catalogue-areas", requirePermission(...VIEW_PERMS), getCatalogueAreas);
 
 export default router;

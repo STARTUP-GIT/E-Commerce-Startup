@@ -121,6 +121,8 @@ export function ShopSetupPage({ navigation }: ShopSetupPageProps) {
         const res = await axiosInstance.post('/api/locations/resolve', {
           latitude: lat,
           longitude: lng,
+          accuracyMeters: acc ?? undefined,
+          locationSource: 'DEVICE_GPS',
           role: 'SELLER',
           userRole: 'SELLER',
           source: 'SELLER_MOBILE',

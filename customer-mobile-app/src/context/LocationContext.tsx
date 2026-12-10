@@ -26,6 +26,7 @@ export interface ServiceabilityInfo {
   serviceable?: boolean;
   status?: string;
   reason?: string;
+  message?: string;
   expectedLaunchDate?: string | null;
   comingSoonMessage?: string | null;
   launchAnnouncement?: string | null;
@@ -34,6 +35,8 @@ export interface ServiceabilityInfo {
   allowOrdering?: boolean;
   noticeMessage?: string | null;
   configurationVersion?: number;
+  boundaryDistanceMeters?: number | null;
+  uncertaintyRadiusMeters?: number | null;
   matchedServiceArea?: { id: string; name: string; locality?: string | null } | null;
   resolvedAddress?: { formattedAddress?: string; locality?: string; district?: string; state?: string; pincode?: string } | null;
 }
@@ -53,6 +56,13 @@ export interface LocationExtraMeta {
   configurationVersion?: number;
 }
 
+interface CheckResult {
+  serviceable: boolean;
+  status: AvailabilityStatus;
+  state: string;
+  district: string;
+}
+
 interface LocationContextValue {
   selectedAddressId: string | null;
   selectedState: string;
@@ -61,6 +71,9 @@ interface LocationContextValue {
   selectedPostalCode?: string;
   selectedLatitude?: number;
   selectedLongitude?: number;
+  accuracyMeters: number | null;
+  locationSource?: string;
+  locationError: string | null;
   formattedAddress?: string;
   isServiceable: boolean;
   availabilityStatus: AvailabilityStatus;
@@ -69,7 +82,8 @@ interface LocationContextValue {
   serviceabilityDetails: ServiceabilityInfo | null;
   locationPermissionDenied: boolean;
   setLocation: (addressId: string | null, state: string, district: string, isManual?: boolean, extra?: LocationExtraMeta) => Promise<boolean>;
-  detectLocation: (force?: boolean) => Promise<void>;
+  confirmPinLocation: (latitude: number, longitude: number) => Promise<boolean>;
+  detectLocation: (force?: boolean) => Promise<boolean>;
   checkServiceability: (state?: string, district?: string, extra?: LocationExtraMeta) => Promise<boolean>;
   addressSelectorOpen: boolean;
   setAddressSelectorOpen: (open: boolean) => void;
@@ -90,6 +104,9 @@ const LocationContext = createContext<LocationContextValue>({
   selectedPostalCode: undefined,
   selectedLatitude: undefined,
   selectedLongitude: undefined,
+  accuracyMeters: null,
+  locationSource: undefined,
+  locationError: null,
   formattedAddress: undefined,
   isServiceable: false,
   availabilityStatus: 'LOCATION_REQUIRED',
@@ -98,7 +115,8 @@ const LocationContext = createContext<LocationContextValue>({
   serviceabilityDetails: null,
   locationPermissionDenied: false,
   setLocation: async () => false,
-  detectLocation: async () => {},
+  confirmPinLocation: async () => false,
+  detectLocation: async () => false,
   checkServiceability: async () => false,
   addressSelectorOpen: false,
   setAddressSelectorOpen: () => {},
@@ -110,6 +128,107 @@ const LocationContext = createContext<LocationContextValue>({
   districtRequired: true,
 });
 
+function normalizeAvailabilityStatus(raw?: string, serviceable?: boolean): AvailabilityStatus {
+  if (
+    raw === 'AVAILABLE' ||
+    raw === 'DISABLED' ||
+    raw === 'UNCONFIGURED' ||
+    raw === 'COMING_SOON' ||
+    raw === 'LOCATION_REQUIRED' ||
+    raw === 'LOCATION_UNAVAILABLE' ||
+    raw === 'LOCATION_VERIFICATION_REQUIRED' ||
+    raw === 'ADDRESS_RESOLUTION_FAILED' ||
+    raw === 'SERVICEABILITY_CHECK_FAILED'
+  ) {
+    return raw;
+  }
+  return serviceable ? 'AVAILABLE' : 'UNCONFIGURED';
+}
+
+/**
+ * Bounded high-accuracy watchPositionAsync acquisition for iOS & Android.
+ * Rejects stale fixes (>60s old) and refines coarse readings within a 3.5s settle window.
+ */
+async function acquireBestMobileFix(options?: {
+  timeoutMs?: number;
+  settleWindowMs?: number;
+  targetAccuracyMeters?: number;
+}): Promise<Location.LocationObject | null> {
+  const timeoutMs = options?.timeoutMs ?? 12000;
+  const settleWindowMs = options?.settleWindowMs ?? 3500;
+  const targetAcc = options?.targetAccuracyMeters ?? 25;
+
+  return new Promise(async (resolve) => {
+    const samples: Location.LocationObject[] = [];
+    let settled = false;
+    let subscription: Location.LocationSubscription | null = null;
+    let overallTimer: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (subscription) {
+        try {
+          subscription.remove();
+        } catch {}
+        subscription = null;
+      }
+      if (overallTimer) clearTimeout(overallTimer);
+      if (settleTimer) clearTimeout(settleTimer);
+    };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (samples.length === 0) {
+        resolve(null);
+        return;
+      }
+      const best = [...samples].sort((a, b) => {
+        const accA = a.coords.accuracy ?? Number.MAX_SAFE_INTEGER;
+        const accB = b.coords.accuracy ?? Number.MAX_SAFE_INTEGER;
+        if (Math.abs(accA - accB) > 5) return accA - accB;
+        return (b.timestamp || 0) - (a.timestamp || 0);
+      })[0];
+      resolve(best);
+    };
+
+    overallTimer = setTimeout(finish, timeoutMs);
+
+    try {
+      subscription = await Location.watchPositionAsync(
+        {
+          accuracy: Location.Accuracy.BestForNavigation,
+          timeInterval: 800,
+          distanceInterval: 1,
+        },
+        (pos) => {
+          if (settled) return;
+          if (pos.timestamp && Date.now() - pos.timestamp > 60_000) return;
+          const { latitude, longitude, accuracy } = pos.coords;
+          if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || (latitude === 0 && longitude === 0)) return;
+          samples.push(pos);
+          if (typeof accuracy === 'number' && accuracy <= targetAcc) {
+            finish();
+            return;
+          }
+          if (!settleTimer) {
+            settleTimer = setTimeout(finish, settleWindowMs);
+          }
+        }
+      );
+    } catch {
+      try {
+        const single = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        if (!single.timestamp || Date.now() - single.timestamp <= 60_000) {
+          samples.push(single);
+        }
+      } catch {}
+      finish();
+    }
+  });
+}
+
 export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [selectedState, setSelectedState] = useState<string>('');
@@ -118,6 +237,15 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [selectedPostalCode, setSelectedPostalCode] = useState<string | undefined>(undefined);
   const [formattedAddress, setFormattedAddress] = useState<string | undefined>(undefined);
   const [extraMeta, setExtraMeta] = useState<LocationExtraMeta>({});
+  const [locationError, setLocationError] = useState<string | null>(null);
+
+  const selectedStateRef = useRef(selectedState);
+  const selectedDistrictRef = useRef(selectedDistrict);
+  const extraMetaRef = useRef(extraMeta);
+  selectedStateRef.current = selectedState;
+  selectedDistrictRef.current = selectedDistrict;
+  extraMetaRef.current = extraMeta;
+
   const configVersionRef = useRef<number | null>(null);
   const [configurationVersion, setConfigurationVersion] = useState<number | null>(null);
   const [isServiceable, setIsServiceable] = useState<boolean>(false);
@@ -134,44 +262,42 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [allStates, setAllStates] = useState<StateInfo[]>([]);
   const [districtRequired, setDistrictRequired] = useState(true);
 
-  const checkServiceability = useCallback(async (state?: string, district?: string, extra?: LocationExtraMeta): Promise<boolean> => {
-    const targetState = state ?? selectedState;
-    const targetDistrict = district ?? selectedDistrict;
-    const meta = extra || extraMeta;
+  const runServiceabilityInternal = useCallback(async (
+    state?: string,
+    district?: string,
+    extra?: LocationExtraMeta
+  ): Promise<CheckResult> => {
+    const targetState = state ?? selectedStateRef.current;
+    const targetDistrict = district ?? selectedDistrictRef.current;
+    const meta = extra ?? extraMetaRef.current;
 
     if (!targetState && !targetDistrict && !meta?.locality && !meta?.postalCode && meta?.latitude === undefined) {
       setIsServiceable(false);
       setAvailabilityStatus('LOCATION_REQUIRED');
       setServiceabilityDetails(null);
-      return false;
+      return { serviceable: false, status: 'LOCATION_REQUIRED', state: '', district: '' };
     }
 
     setIsCheckingLocation(true);
     try {
       const data = await locationService.checkServiceability(targetState, targetDistrict, undefined, meta);
       const serviceable = Boolean(data.serviceable ?? data.isServiceable);
-      const nextStatus: AvailabilityStatus =
-        data.status === 'AVAILABLE' ||
-        data.status === 'DISABLED' ||
-        data.status === 'UNCONFIGURED' ||
-        data.status === 'COMING_SOON' ||
-        data.status === 'LOCATION_REQUIRED' ||
-        data.status === 'LOCATION_VERIFICATION_REQUIRED'
-          ? data.status
-          : serviceable
-            ? 'AVAILABLE'
-            : 'UNCONFIGURED';
+      const nextStatus = normalizeAvailabilityStatus(data.status, serviceable);
+
+      const finalState = data.state || targetState || '';
+      const finalDistrict = data.district || targetDistrict || '';
 
       setIsServiceable(serviceable);
       setAvailabilityStatus(nextStatus);
       setServiceabilityDetails(data);
+      setLocationError(null);
       if (data.configurationVersion) {
         const ver = Number(data.configurationVersion);
         configVersionRef.current = ver;
         setConfigurationVersion(ver);
       }
-      if (data.state) setSelectedState(data.state);
-      if (data.district) setSelectedDistrict(data.district);
+      if (finalState) setSelectedState(finalState);
+      if (finalDistrict) setSelectedDistrict(finalDistrict);
       const resolvedLocality = data.locality || data.matchedServiceArea?.locality || data.serviceArea || meta?.locality;
       const resolvedPostal = data.postalCode || data.pincode || meta?.postalCode;
       const resolvedFormatted = data.resolvedAddress?.formattedAddress || meta?.formattedAddress;
@@ -188,21 +314,30 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         configurationVersion: data.configurationVersion ?? meta?.configurationVersion,
       };
       setExtraMeta(updatedMeta);
-      await AsyncStorage.setItem(STORAGE_KEYS.LOCATION_STATE, data.state || targetState || '');
-      await AsyncStorage.setItem(STORAGE_KEYS.LOCATION_DISTRICT, data.district || targetDistrict || '');
+      await AsyncStorage.setItem(STORAGE_KEYS.LOCATION_STATE, finalState);
+      await AsyncStorage.setItem(STORAGE_KEYS.LOCATION_DISTRICT, finalDistrict);
       await AsyncStorage.setItem(EXTRA_META_KEY, JSON.stringify(updatedMeta));
 
       setIsCheckingLocation(false);
-      return serviceable;
+      return { serviceable, status: nextStatus, state: finalState, district: finalDistrict };
     } catch {
       setAvailabilityStatus('SERVICEABILITY_CHECK_FAILED');
       setIsServiceable(false);
       setIsCheckingLocation(false);
-      return false;
+      return { serviceable: false, status: 'SERVICEABILITY_CHECK_FAILED', state: targetState || '', district: targetDistrict || '' };
     }
-  }, [selectedState, selectedDistrict, extraMeta]);
+  }, []);
 
-  const setLocation = async (
+  const checkServiceability = useCallback(async (
+    state?: string,
+    district?: string,
+    extra?: LocationExtraMeta
+  ): Promise<boolean> => {
+    const res = await runServiceabilityInternal(state, district, extra);
+    return res.serviceable;
+  }, [runServiceabilityInternal]);
+
+  const setLocation = useCallback(async (
     addressId: string | null,
     state: string,
     district: string,
@@ -212,6 +347,7 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setSelectedAddressId(addressId);
     setSelectedState(state);
     setSelectedDistrict(district);
+    setLocationError(null);
     if (extra) {
       setExtraMeta(extra);
       setSelectedLocality(extra.locality || extra.serviceArea);
@@ -230,81 +366,69 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       } else {
         await AsyncStorage.removeItem(STORAGE_KEYS.LOCATION_ADDRESS_ID);
       }
-      await AsyncStorage.setItem(STORAGE_KEYS.LOCATION_STATE, state);
-      await AsyncStorage.setItem(STORAGE_KEYS.LOCATION_DISTRICT, district);
-      if (extra) {
-        await AsyncStorage.setItem(EXTRA_META_KEY, JSON.stringify(extra));
-      } else {
-        await AsyncStorage.removeItem(EXTRA_META_KEY);
-      }
       await AsyncStorage.setItem(IS_MANUAL_KEY, isManual ? 'true' : 'false');
-    } catch {
-      // Ignore storage error
-    }
+    } catch {}
 
-    const res = await locationService.checkServiceability(state, district, undefined, extra);
-    const serviceable = Boolean(res?.serviceable ?? res?.isServiceable);
-    const nextStatus: AvailabilityStatus =
-      res?.status === 'AVAILABLE' ||
-      res?.status === 'DISABLED' ||
-      res?.status === 'UNCONFIGURED' ||
-      res?.status === 'COMING_SOON' ||
-      res?.status === 'LOCATION_REQUIRED' ||
-      res?.status === 'LOCATION_UNAVAILABLE' ||
-      res?.status === 'LOCATION_VERIFICATION_REQUIRED' ||
-      res?.status === 'ADDRESS_RESOLUTION_FAILED' ||
-      res?.status === 'SERVICEABILITY_CHECK_FAILED'
-        ? res.status
-        : serviceable
-          ? 'AVAILABLE'
-          : 'SERVICEABILITY_CHECK_FAILED';
-
-    const finalState = res?.state || state;
-    const finalDistrict = res?.district || district;
-    const finalLocality = res?.locality || res?.matchedServiceArea?.locality || res?.serviceArea || extra?.locality || extra?.serviceArea;
-    const finalPostal = res?.postalCode || res?.pincode || extra?.postalCode;
-    const finalFormatted = res?.resolvedAddress?.formattedAddress || extra?.formattedAddress;
-
-    setSelectedState(finalState);
-    setSelectedDistrict(finalDistrict);
-    if (finalLocality) setSelectedLocality(finalLocality);
-    if (finalPostal) setSelectedPostalCode(finalPostal);
-    if (finalFormatted) setFormattedAddress(finalFormatted);
-
-    setIsServiceable(serviceable);
-    setAvailabilityStatus(nextStatus);
-    setServiceabilityDetails(res || null);
-    if (res?.configurationVersion) {
-      const ver = Number(res.configurationVersion);
-      configVersionRef.current = ver;
-      setConfigurationVersion(ver);
-    }
-    if (!serviceable && (nextStatus === 'DISABLED' || nextStatus === 'UNCONFIGURED' || nextStatus === 'COMING_SOON')) {
+    const checkRes = await runServiceabilityInternal(state, district, extra);
+    if (!checkRes.serviceable && (checkRes.status === 'DISABLED' || checkRes.status === 'UNCONFIGURED' || checkRes.status === 'COMING_SOON')) {
       setComingSoonOpen(true);
-      setComingSoonState(finalState);
-      setComingSoonDistrict(finalDistrict);
-    } else if (!serviceable && nextStatus !== 'SERVICEABILITY_CHECK_FAILED') {
+      setComingSoonState(checkRes.state);
+      setComingSoonDistrict(checkRes.district);
+    } else if (!checkRes.serviceable && checkRes.status !== 'SERVICEABILITY_CHECK_FAILED') {
       setAddressSelectorOpen(true);
     }
-    return serviceable;
-  };
+    return checkRes.serviceable;
+  }, [runServiceabilityInternal]);
 
-  const detectLocation = useCallback(async (force = false) => {
+  const confirmPinLocation = useCallback(async (latitude: number, longitude: number): Promise<boolean> => {
+    setIsCheckingLocation(true);
+    setLocationError(null);
+    try {
+      const res = await locationService.resolveCoordinates(latitude, longitude, {
+        accuracyMeters: extraMetaRef.current?.accuracyMeters ?? null,
+        locationSource: 'MAP_PIN_SELECTED',
+        timestamp: new Date().toISOString(),
+      });
+      const resolved = res?.resolvedLocation || res?.place || {};
+      const stateVal = res?.serviceability?.state || resolved.state || '';
+      const distVal = res?.serviceability?.district || resolved.district || resolved.city || '';
+      return await setLocation(null, stateVal, distVal, true, {
+        city: resolved.city,
+        town: res?.serviceability?.town || resolved.town,
+        locality: res?.serviceability?.locality || resolved.locality || resolved.area || '',
+        postalCode: res?.serviceability?.postalCode || resolved.postalCode || '',
+        latitude,
+        longitude,
+        accuracyMeters: extraMetaRef.current?.accuracyMeters ?? null,
+        locationSource: 'MAP_PIN_SELECTED',
+        formattedAddress: resolved.formattedAddress,
+        placeId: resolved.placeId,
+        configurationVersion: res?.serviceability?.configurationVersion,
+      });
+    } catch {
+      setLocationError('Unable to confirm pin right now. Please check your connection.');
+      return false;
+    } finally {
+      setIsCheckingLocation(false);
+    }
+  }, [setLocation]);
+
+  const detectLocation = useCallback(async (force = false): Promise<boolean> => {
     try {
       const isManual = await AsyncStorage.getItem(IS_MANUAL_KEY);
       if (isManual === 'true' && !force) {
-        await checkServiceability();
-        return;
+        return await checkServiceability();
       }
 
       setIsCheckingLocation(true);
+      setLocationError(null);
 
       const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => true);
       if (!servicesEnabled) {
         setAvailabilityStatus('LOCATION_UNAVAILABLE');
-        setIsCheckingLocation(false);
+        setLocationError('Device location services (GPS) are turned off. Enable GPS or search your address.');
         setAddressSelectorOpen(true);
-        return;
+        return false;
       }
 
       const existing = await Location.getForegroundPermissionsAsync();
@@ -319,10 +443,10 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (status !== 'granted') {
         setLocationPermissionDenied(true);
         setAvailabilityStatus('LOCATION_UNAVAILABLE');
+        setLocationError('Location permission denied. Enable location access in settings or search manually.');
         await AsyncStorage.setItem(PERMISSION_DENIED_KEY, 'true');
-        setIsCheckingLocation(false);
         setAddressSelectorOpen(true);
-        return;
+        return false;
       }
 
       if (force) {
@@ -330,47 +454,17 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setLocationPermissionDenied(false);
       }
 
-      // Initial reading + optional short refinement if initial accuracy is coarse (>25m)
-      let bestPos = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.BestForNavigation,
+      const bestPos = await acquireBestMobileFix({
+        timeoutMs: 12000,
+        settleWindowMs: 3500,
+        targetAccuracyMeters: 25,
       });
 
-      const nowMs = Date.now();
-      if (bestPos.timestamp && nowMs - bestPos.timestamp > 60_000) {
-        bestPos = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.High,
-        });
-      }
-
-      if (bestPos.timestamp && Date.now() - bestPos.timestamp > 60_000) {
-        console.warn('Rejected stale GPS reading in LocationContext');
-        setAvailabilityStatus('LOCATION_VERIFICATION_REQUIRED');
+      if (!bestPos) {
+        setAvailabilityStatus('LOCATION_UNAVAILABLE');
+        setLocationError('Could not obtain a fresh GPS reading. Retry outdoors or search your address.');
         setAddressSelectorOpen(true);
-        return;
-      }
-
-      const initialAcc =
-        typeof bestPos.coords.accuracy === 'number' && Number.isFinite(bestPos.coords.accuracy)
-          ? bestPos.coords.accuracy
-          : null;
-      if (initialAcc === null || initialAcc > 25) {
-        try {
-          const secondPos = await Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.BestForNavigation,
-          });
-          const secondAcc =
-            typeof secondPos.coords.accuracy === 'number' && Number.isFinite(secondPos.coords.accuracy)
-              ? secondPos.coords.accuracy
-              : null;
-          if (
-            (!secondPos.timestamp || Date.now() - secondPos.timestamp <= 60_000) &&
-            (secondAcc !== null && (initialAcc === null || secondAcc < initialAcc))
-          ) {
-            bestPos = secondPos;
-          }
-        } catch {
-          // Keep first valid fix
-        }
+        return false;
       }
 
       const measuredAcc =
@@ -390,37 +484,41 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
 
       const resolved = res?.resolvedLocation || res?.place;
-      if (res && resolved && (resolved.district || resolved.city || resolved.locality || resolved.postalCode)) {
-        const district = res.serviceability?.district || resolved.district || resolved.city || '';
-        const state = res.serviceability?.state || resolved.state || '';
-        const serviceable = res.serviceability ? Boolean(res.serviceability.serviceable ?? res.serviceability.isServiceable) : false;
-        const nextStatus: AvailabilityStatus =
-          res.serviceability?.status || (serviceable ? 'AVAILABLE' : 'UNCONFIGURED');
+      const svc = res?.serviceability;
+      if (res && (resolved || svc)) {
+        const district = svc?.district || resolved?.district || resolved?.city || '';
+        const state = svc?.state || resolved?.state || '';
+        const serviceable = svc ? Boolean(svc.serviceable ?? svc.isServiceable) : false;
+        const nextStatus = normalizeAvailabilityStatus(svc?.status, serviceable);
+
         const resolvedMeta: LocationExtraMeta = {
-          city: resolved.city,
-          town: res.serviceability?.town || resolved.town,
-          locality: res.serviceability?.locality || resolved.locality || resolved.sublocality || resolved.serviceArea || resolved.area,
-          postalCode: res.serviceability?.postalCode || resolved.postalCode || resolved.pincode,
+          city: resolved?.city,
+          town: svc?.town || resolved?.town,
+          locality: svc?.locality || resolved?.locality || resolved?.sublocality || resolved?.serviceArea || resolved?.area,
+          postalCode: svc?.postalCode || resolved?.postalCode || resolved?.pincode,
           latitude: bestPos.coords.latitude,
           longitude: bestPos.coords.longitude,
           accuracyMeters: measuredAcc,
           locationSource: 'DEVICE_GPS',
-          formattedAddress: resolved.formattedAddress,
-          placeId: resolved.placeId,
-          configurationVersion: res.serviceability?.configurationVersion,
+          formattedAddress: resolved?.formattedAddress,
+          placeId: resolved?.placeId,
+          configurationVersion: svc?.configurationVersion,
         };
+
+        setSelectedAddressId(null);
+        await AsyncStorage.removeItem(STORAGE_KEYS.LOCATION_ADDRESS_ID).catch(() => {});
 
         setSelectedState(state);
         setSelectedDistrict(district);
         setExtraMeta(resolvedMeta);
         setSelectedLocality(resolvedMeta.locality);
         setSelectedPostalCode(resolvedMeta.postalCode);
-        setFormattedAddress(resolved.formattedAddress);
+        setFormattedAddress(resolved?.formattedAddress);
         setIsServiceable(serviceable);
         setAvailabilityStatus(nextStatus);
-        setServiceabilityDetails(res.serviceability || null);
-        if (res.serviceability?.configurationVersion) {
-          const ver = Number(res.serviceability.configurationVersion);
+        setServiceabilityDetails(svc || null);
+        if (svc?.configurationVersion) {
+          const ver = Number(svc.configurationVersion);
           configVersionRef.current = ver;
           setConfigurationVersion(ver);
         }
@@ -437,20 +535,25 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         } else if (!serviceable) {
           setAddressSelectorOpen(true);
         }
-      } else {
-        // Unresolved: prompt user without falling back to an enabled district
-        setAvailabilityStatus('LOCATION_VERIFICATION_REQUIRED');
-        setAddressSelectorOpen(true);
+        return serviceable;
       }
-    } catch (err) {
-      console.warn('Native location detection error:', err);
+
+      setAvailabilityStatus('LOCATION_VERIFICATION_REQUIRED');
       setAddressSelectorOpen(true);
+      return false;
+    } catch {
+      setAvailabilityStatus('LOCATION_UNAVAILABLE');
+      setLocationError('Unable to detect your current location. Please search or confirm pin manually.');
+      setAddressSelectorOpen(true);
+      return false;
     } finally {
       setIsCheckingLocation(false);
     }
   }, [checkServiceability]);
 
+  // Run initialization strictly ONCE on mount
   useEffect(() => {
+    let mounted = true;
     const initLocation = async () => {
       try {
         const storedState = await AsyncStorage.getItem(STORAGE_KEYS.LOCATION_STATE);
@@ -460,10 +563,11 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const parsedExtra: LocationExtraMeta = storedExtraRaw ? JSON.parse(storedExtraRaw) : {};
         const permissionDenied = (await AsyncStorage.getItem(PERMISSION_DENIED_KEY)) === 'true';
 
+        if (!mounted) return;
         setLocationPermissionDenied(permissionDenied);
 
-        // Fetch operational states from SSOT
         const config = await locationService.getStates();
+        if (!mounted) return;
         setActiveStates(config.states.filter((s) => s.isEnabled));
         setAllStates(config.allStates);
         setDistrictRequired(config.districtRequired);
@@ -481,18 +585,18 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           }
           if (storedAddrId) setSelectedAddressId(storedAddrId);
 
-          // Revalidate current configuration via backend SSOT
-          const serviceable = await checkServiceability(storedState || '', storedDistrict || '', parsedExtra);
-          if (!serviceable) {
-            const curResStatus = serviceabilityDetails?.status;
-            if (curResStatus === 'DISABLED' || curResStatus === 'UNCONFIGURED' || curResStatus === 'COMING_SOON') {
+          const checkRes = await runServiceabilityInternal(storedState || '', storedDistrict || '', parsedExtra);
+          if (!mounted) return;
+          if (!checkRes.serviceable) {
+            if (checkRes.status === 'DISABLED' || checkRes.status === 'UNCONFIGURED' || checkRes.status === 'COMING_SOON') {
               setComingSoonOpen(true);
-              setComingSoonState(storedState || '');
-              setComingSoonDistrict(storedDistrict || '');
+              setComingSoonState(checkRes.state || storedState || '');
+              setComingSoonDistrict(checkRes.district || storedDistrict || '');
+            } else if (checkRes.status === 'LOCATION_VERIFICATION_REQUIRED') {
+              setAddressSelectorOpen(true);
             }
           }
         } else {
-          // First launch: request permission if not asked before
           const asked = await AsyncStorage.getItem(PERMISSION_ASKED_KEY);
           if (!asked && !permissionDenied) {
             await detectLocation(false);
@@ -501,12 +605,16 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           }
         }
       } catch {
-        setAddressSelectorOpen(true);
+        if (mounted) setAddressSelectorOpen(true);
       }
     };
 
     initLocation();
-  }, [checkServiceability, detectLocation]);
+    return () => {
+      mounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const setComingSoon = (open: boolean, stateName: string = '', districtName?: string) => {
     setComingSoonOpen(open);
@@ -517,7 +625,7 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // Revalidate on app foreground if admin location config version changed
   useEffect(() => {
     const sub = AppState.addEventListener('change', async (nextState) => {
-      if (nextState === 'active' && (selectedDistrict || selectedPostalCode || extraMeta?.latitude !== undefined)) {
+      if (nextState === 'active' && (selectedDistrictRef.current || extraMetaRef.current?.postalCode || extraMetaRef.current?.latitude !== undefined)) {
         const latestVer = await locationService.getConfigVersion();
         if (latestVer && configVersionRef.current !== latestVer) {
           await checkServiceability();
@@ -525,7 +633,7 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     });
     return () => sub.remove();
-  }, [checkServiceability, selectedDistrict, selectedPostalCode, extraMeta]);
+  }, [checkServiceability]);
 
   return (
     <LocationContext.Provider
@@ -537,6 +645,9 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         selectedPostalCode,
         selectedLatitude: extraMeta?.latitude,
         selectedLongitude: extraMeta?.longitude,
+        accuracyMeters: extraMeta?.accuracyMeters ?? null,
+        locationSource: extraMeta?.locationSource,
+        locationError,
         formattedAddress,
         isServiceable,
         availabilityStatus,
@@ -545,6 +656,7 @@ export const LocationProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         serviceabilityDetails,
         locationPermissionDenied,
         setLocation,
+        confirmPinLocation,
         detectLocation,
         checkServiceability,
         addressSelectorOpen,

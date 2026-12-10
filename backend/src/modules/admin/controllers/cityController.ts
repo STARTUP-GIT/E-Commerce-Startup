@@ -3,6 +3,12 @@ import { prisma } from "../../../config/prisma.js";
 import { invalidatePublicCache } from "../../../middleware/cache.js";
 import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
 import { ensureDistrictLocationsPopulated } from "./districtDetailController.js";
+import {
+    assertRegionAccess,
+    canAccessDistrictSync,
+    getEffectiveRegionAccess,
+    RegionPermissionError,
+} from "../services/regionScopeService.js";
 
 export const createCity = async (req: Request, res: Response) => {
     try {
@@ -10,6 +16,8 @@ export const createCity = async (req: Request, res: Response) => {
         if (!name?.trim()) {
             return res.status(400).json({ message: "City name is required" });
         }
+        const targetStateName = state?.trim() || "Karnataka";
+        await assertRegionAccess((req as any).adminId, { stateName: targetStateName }, "WRITE");
 
         const normalized = name.trim();
         const existing = await prisma.city.findUnique({ where: { name: normalized } });
@@ -21,13 +29,14 @@ export const createCity = async (req: Request, res: Response) => {
         const city = await prisma.city.create({
             data: {
                 name: normalized,
-                state: state?.trim() || "Karnataka",
+                state: targetStateName,
                 isActive: targetActive,
-                ...(targetActive ? { launchStatus: "LAUNCHED", isCustomerEnabled: true, isSellerEnabled: true, isDeliveryEnabled: true } : {}),
-            }
+                ...(targetActive
+                    ? { launchStatus: "LAUNCHED", isCustomerEnabled: true, isSellerEnabled: true, isDeliveryEnabled: true }
+                    : {}),
+            },
         });
 
-        // Automatically populate database towns and service areas from catalogue (disabled by default)
         await ensureDistrictLocationsPopulated(city.id, city.name);
 
         const configurationVersion = await LocationConfigService.bumpVersion({
@@ -35,11 +44,32 @@ export const createCity = async (req: Request, res: Response) => {
             entityId: city.id,
             districtId: city.id,
             stateName: city.state,
-            reason: "District created",
+            reason: req.body?.reason || "District created",
         });
+
+        try {
+            await (prisma.locationAuditLog as any).create({
+                data: {
+                    adminId: (req as any).adminId || null,
+                    entityType: "DISTRICT",
+                    entityId: city.id,
+                    action: "CREATE_DISTRICT",
+                    previousValues: null,
+                    newValues: city,
+                    regionScope: `DISTRICT / ${city.state} / ${city.name}`,
+                    reason: req.body?.reason || null,
+                    configurationVersion,
+                },
+            });
+        } catch {
+            // Non-blocking
+        }
 
         return res.status(201).json({ message: "City created successfully", city, configurationVersion });
     } catch (error: any) {
+        if (error instanceof RegionPermissionError) {
+            return res.status(error.statusCode).json({ message: error.message, code: error.code });
+        }
         console.error("CREATE CITY ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -47,13 +77,15 @@ export const createCity = async (req: Request, res: Response) => {
 
 export const getCities = async (req: Request, res: Response) => {
     try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+
         const [cities, states, configurationVersion] = await Promise.all([
             prisma.city.findMany({
                 include: {
                     cityTowns: { select: { id: true, isActive: true } },
                     serviceAreas: { select: { id: true, isActive: true, cityTownId: true, postalCodes: true } },
                 },
-                orderBy: { name: "asc" }
+                orderBy: { name: "asc" },
             }),
             prisma.state.findMany({ select: { name: true, isActive: true } }),
             LocationConfigService.getVersion(),
@@ -61,7 +93,12 @@ export const getCities = async (req: Request, res: Response) => {
 
         const stateActiveMap = new Map(states.map((s) => [s.name.toLowerCase(), s.isActive]));
 
-        const enrichedCities = cities.map((c: any) => {
+        const visibleCities = cities.filter((c: any) =>
+            canAccessDistrictSync(access, { id: c.id, state: c.state }) ||
+            access.scopes.some((s) => (s.scopeLevel === "TOWN" || s.scopeLevel === "LOCALITY" || s.scopeLevel === "SERVICE_AREA") && s.districtId === c.id)
+        );
+
+        const enrichedCities = visibleCities.map((c: any) => {
             const towns = c.cityTowns || [];
             const areas = c.serviceAreas || [];
             const townActiveMap = new Map(towns.map((t: any) => [t.id, t.isActive]));
@@ -71,7 +108,7 @@ export const getCities = async (req: Request, res: Response) => {
             const uniquePins = new Set<string>();
             let effectiveActiveAreasCount = 0;
             for (const a of areas) {
-                for (const pin of (a.postalCodes || [])) {
+                for (const pin of a.postalCodes || []) {
                     if (pin) uniquePins.add(String(pin));
                 }
                 const parentTownActive = a.cityTownId ? (townActiveMap.get(a.cityTownId) ?? true) : true;
@@ -97,6 +134,9 @@ export const getCities = async (req: Request, res: Response) => {
         res.setHeader("Cache-Control", "no-store, max-age=0");
         return res.status(200).json({ cities: enrichedCities, configurationVersion });
     } catch (error: any) {
+        if (error instanceof RegionPermissionError) {
+            return res.status(error.statusCode).json({ message: error.message, code: error.code });
+        }
         console.error("GET CITIES ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -115,6 +155,8 @@ export const updateCity = async (req: Request, res: Response) => {
         if (!existing) {
             return res.status(404).json({ message: "City not found" });
         }
+
+        await assertRegionAccess((req as any).adminId, { districtId: id, stateName: existing.state }, "WRITE");
 
         const data: any = {};
         if (name?.trim()) {
@@ -150,11 +192,10 @@ export const updateCity = async (req: Request, res: Response) => {
             }
         }
 
-        // Preserve individual Town & Locality toggles when District is toggled unless bulkApplyToChildren is explicitly requested
         const updated = await prisma.$transaction(async (tx) => {
             const cityUpdated = await tx.city.update({
                 where: { id },
-                data
+                data,
             });
 
             if (isActive !== undefined && bulkApplyToChildren === true) {
@@ -163,36 +204,20 @@ export const updateCity = async (req: Request, res: Response) => {
                     where: { districtId: id },
                     data: {
                         isActive: targetActive,
-                        deliveryEligible: targetActive
-                    }
+                        deliveryEligible: targetActive,
+                    },
                 });
                 await tx.cityTown.updateMany({
                     where: { districtId: id },
                     data: {
                         isActive: targetActive,
-                        ...(targetActive ? { launchStatus: "LAUNCHED" } : {})
-                    }
+                        ...(targetActive ? { launchStatus: "LAUNCHED" } : {}),
+                    },
                 });
             }
 
             return cityUpdated;
         });
-
-        try {
-            const adminId = (req as any).adminId || null;
-            await prisma.locationAuditLog.create({
-                data: {
-                    adminId,
-                    entityType: "DISTRICT",
-                    entityId: id,
-                    action: isActive !== undefined ? (Boolean(isActive) ? "ENABLE_DISTRICT" : "DISABLE_DISTRICT") : "UPDATE_DISTRICT",
-                    previousValues: existing,
-                    newValues: reason ? { ...updated, reason } : updated,
-                }
-            });
-        } catch {
-            // Non-blocking audit log
-        }
 
         invalidatePublicCache();
         const configurationVersion = await LocationConfigService.bumpVersion({
@@ -203,8 +228,30 @@ export const updateCity = async (req: Request, res: Response) => {
             reason: reason || (isActive !== undefined ? `District ${Boolean(isActive) ? "enabled" : "disabled"}` : "District updated"),
         });
 
+        try {
+            const adminId = (req as any).adminId || null;
+            await (prisma.locationAuditLog as any).create({
+                data: {
+                    adminId,
+                    entityType: "DISTRICT",
+                    entityId: id,
+                    action: isActive !== undefined ? (Boolean(isActive) ? "ENABLE_DISTRICT" : "DISABLE_DISTRICT") : "UPDATE_DISTRICT",
+                    previousValues: existing,
+                    newValues: reason ? { ...updated, reason } : updated,
+                    regionScope: `DISTRICT / ${updated.state} / ${updated.name}`,
+                    reason: reason || null,
+                    configurationVersion,
+                },
+            });
+        } catch {
+            // Non-blocking audit log
+        }
+
         return res.status(200).json({ message: "City updated successfully", city: updated, configurationVersion });
     } catch (error: any) {
+        if (error instanceof RegionPermissionError) {
+            return res.status(error.statusCode).json({ message: error.message, code: error.code });
+        }
         console.error("UPDATE CITY ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }
@@ -222,6 +269,8 @@ export const deleteCity = async (req: Request, res: Response) => {
             return res.status(404).json({ message: "City not found" });
         }
 
+        await assertRegionAccess((req as any).adminId, { districtId: id, stateName: existing.state }, "WRITE");
+
         await prisma.city.delete({ where: { id } });
         invalidatePublicCache();
         const configurationVersion = await LocationConfigService.bumpVersion({
@@ -229,10 +278,32 @@ export const deleteCity = async (req: Request, res: Response) => {
             entityId: id,
             districtId: id,
             stateName: existing.state,
-            reason: "District deleted",
+            reason: req.body?.reason || "District deleted",
         });
+
+        try {
+            await (prisma.locationAuditLog as any).create({
+                data: {
+                    adminId: (req as any).adminId || null,
+                    entityType: "DISTRICT",
+                    entityId: id,
+                    action: "DELETE_DISTRICT",
+                    previousValues: existing,
+                    newValues: null,
+                    regionScope: `DISTRICT / ${existing.state} / ${existing.name}`,
+                    reason: req.body?.reason || null,
+                    configurationVersion,
+                },
+            });
+        } catch {
+            // Non-blocking
+        }
+
         return res.status(200).json({ message: "City deleted successfully", configurationVersion });
     } catch (error: any) {
+        if (error instanceof RegionPermissionError) {
+            return res.status(error.statusCode).json({ message: error.message, code: error.code });
+        }
         console.error("DELETE CITY ERROR:", error);
         return res.status(500).json({ message: error.message || "Internal Server Error" });
     }

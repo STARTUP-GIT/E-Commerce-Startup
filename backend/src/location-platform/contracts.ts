@@ -35,15 +35,19 @@ export type UserRoleType = "CUSTOMER" | "SELLER" | "DELIVERY" | "GUEST" | "ADMIN
 export interface AccuracyPolicy {
   excellentMaxMeters: number;
   acceptableMaxMeters: number;
+  hardMaxAccuracyMeters: number;
   maxGpsAgeMs: number;
   allowBoundaryPoints: boolean;
+  pincodeFallbackEnabled: boolean;
 }
 
 export const DEFAULT_ACCURACY_POLICY: AccuracyPolicy = {
   excellentMaxMeters: 20,
   acceptableMaxMeters: 50,
+  hardMaxAccuracyMeters: 250,
   maxGpsAgeMs: 60_000,
   allowBoundaryPoints: true,
+  pincodeFallbackEnabled: false,
 };
 
 /**
@@ -97,7 +101,7 @@ export interface MatchedServiceAreaInfo {
   isActive: boolean;
   deliveryEligible: boolean;
   effectiveActive: boolean;
-  boundaryPolicy: "ST_COVERS";
+  boundaryPolicy: "ST_COVERS" | "ST_CONTAINS";
   distanceToEdgeMeters: number | null;
 }
 
@@ -152,6 +156,10 @@ export interface ServiceabilityResponse {
     deliveryEnabled: boolean;
   };
   boundaryDistanceMeters: number | null;
+  uncertaintyRadiusMeters?: number | null;
+  overlapConflict?: boolean;
+  overlapDiagnostic?: string | null;
+  pincodeFallbackUsed?: boolean;
   unknownRequestRecorded?: boolean;
   unknownRequestId?: string | null;
 }

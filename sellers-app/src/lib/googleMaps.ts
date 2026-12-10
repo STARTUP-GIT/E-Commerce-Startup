@@ -282,7 +282,7 @@ export function startAccurateGeolocationWatch(options: AccurateGeolocationWatchO
 
     const ts = Number.isFinite(pos.timestamp) ? pos.timestamp : Date.now();
     if (ts < lastAcceptedTimestamp) return;
-    if (lastAcceptedTimestamp > 0 && Date.now() - ts > maxCacheAgeMs && ts <= lastAcceptedTimestamp) {
+    if (Date.now() - ts > maxCacheAgeMs) {
       return;
     }
     const acc = typeof accuracy === 'number' && Number.isFinite(accuracy) ? Math.round(accuracy) : null;
@@ -734,7 +734,7 @@ export async function acquireBestGeolocationFix(options?: {
       }
       if (!settleTimer && typeof navigator.geolocation.watchPosition === 'function') {
         settleTimer = setTimeout(finishWithBestSample, settleWindowMs);
-      } else if (samples.length >= 3) {
+      } else if (!settleTimer && samples.length >= 3) {
         const recent = samples.slice(-2);
         if (haversineMetersSeller(recent[0].lat, recent[0].lng, recent[1].lat, recent[1].lng) <= 30) {
           finishWithBestSample();

@@ -482,13 +482,32 @@ export function ShopPickupAddressForm({
       country?: string;
       formattedAddress?: string;
       placeId?: string;
+      accuracyMeters?: number | null;
+      locationSource?: string;
     }
   ) => {
     try {
       const res = await fetch('/api/locations/resolve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ latitude: lat, longitude: lng, role: 'SELLER', userRole: 'SELLER', source: 'SELLER_WEB' }),
+        body: JSON.stringify({
+          latitude: lat,
+          longitude: lng,
+          accuracyMeters: placeSupplemental?.accuracyMeters ?? accuracyMeters ?? undefined,
+          locationSource:
+            placeSupplemental?.locationSource ??
+            (locationSource === 'MAP_PIN_SELECTED'
+              ? 'MAP_PIN'
+              : locationSource === 'ADDRESS_SEARCHED'
+              ? 'GOOGLE_PLACES'
+              : locationSource === 'MANUALLY_ENTERED'
+              ? 'MANUAL_FORM'
+              : 'DEVICE_GPS'),
+          placeId: placeSupplemental?.placeId || placeId || undefined,
+          role: 'SELLER',
+          userRole: 'SELLER',
+          source: 'SELLER_WEB',
+        }),
       });
 
       if (!res.ok) {
@@ -589,11 +608,14 @@ export function ShopPickupAddressForm({
             }
           }
 
-          const coordKey = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+          const coordKey = `${lat.toFixed(6)},${lng.toFixed(6)}`;
           if (coordKey !== lastGeocodedKey) {
             lastGeocodedKey = coordKey;
             const reqId = ++activeGeocodeReqId.current;
-            reverseGeocode(lat, lng, reqId, false);
+            reverseGeocode(lat, lng, reqId, false, {
+              accuracyMeters: acc,
+              locationSource: 'DEVICE_GPS',
+            });
           }
         }
 
@@ -732,6 +754,8 @@ export function ShopPickupAddressForm({
             country: place.country,
             formattedAddress: place.formattedAddress,
             placeId: place.placeId || result.placeId,
+            accuracyMeters: null,
+            locationSource: 'GOOGLE_PLACES',
           });
           showToast('Place located and reverse-geocoded. Fine-tune entrance pin on map if needed.', 'success');
           return;
@@ -773,6 +797,8 @@ export function ShopPickupAddressForm({
         country: result.country,
         formattedAddress: result.formattedAddress,
         placeId: result.placeId,
+        accuracyMeters: result.accuracyMeters ?? null,
+        locationSource: 'GOOGLE_PLACES',
       });
 
       showToast('Address selected. Fine-tune entrance pin on the map if needed.', 'info');
@@ -797,7 +823,10 @@ export function ShopPickupAddressForm({
 
     const reqId = ++activeGeocodeReqId.current;
     mapGeocodeDebounceRef.current = setTimeout(() => {
-      reverseGeocode(lat, lng, reqId, false);
+      reverseGeocode(lat, lng, reqId, false, {
+        accuracyMeters: null,
+        locationSource: 'MAP_PIN',
+      });
     }, 300);
   };
 

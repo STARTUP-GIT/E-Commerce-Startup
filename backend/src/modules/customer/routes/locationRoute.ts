@@ -35,7 +35,15 @@ router.get("/serviceability", (req, res) => {
         locality: req.query.locality,
         postalCode: req.query.postalCode || req.query.pincode,
         latitude: req.query.lat ?? req.query.latitude,
-        longitude: req.query.lng ?? req.query.longitude
+        longitude: req.query.lng ?? req.query.longitude,
+        originalLatitude: req.query.originalLatitude,
+        originalLongitude: req.query.originalLongitude,
+        accuracyMeters: req.query.accuracyMeters,
+        source: req.query.source ?? req.query.locationSource,
+        locationSource: req.query.locationSource,
+        placeId: req.query.placeId,
+        capturedAt: req.query.capturedAt,
+        platform: req.query.platform,
     };
     return checkLocationServiceability(req, res);
 });

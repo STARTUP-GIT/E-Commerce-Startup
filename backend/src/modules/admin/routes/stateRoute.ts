@@ -12,9 +12,9 @@ const router = Router();
 
 router.use(adminAuth);
 
-router.post("/", requirePermission("catalog.manage"), createState);
-router.get("/", requirePermission("catalog.view"), getStates);
-router.put("/:id", requirePermission("catalog.manage"), updateState);
-router.delete("/:id", requirePermission("catalog.manage"), deleteState);
+router.post("/", requirePermission("locations.districts.manage", "catalog.manage"), createState);
+router.get("/", requirePermission("locations.districts.view", "catalog.view"), getStates);
+router.put("/:id", requirePermission("locations.districts.manage", "catalog.manage"), updateState);
+router.delete("/:id", requirePermission("locations.districts.manage", "catalog.manage"), deleteState);
 
 export default router;

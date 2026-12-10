@@ -258,6 +258,10 @@ export function Navbar() {
         latitude: (defaultAddr as any).latitude !== undefined && (defaultAddr as any).latitude !== null ? Number((defaultAddr as any).latitude) : undefined,
         longitude: (defaultAddr as any).longitude !== undefined && (defaultAddr as any).longitude !== null ? Number((defaultAddr as any).longitude) : undefined,
         formattedAddress: (defaultAddr as any).formattedAddress || undefined,
+        placeId: (defaultAddr as any).placeId || undefined,
+        accuracyMeters: (defaultAddr as any).accuracyMeters !== undefined && (defaultAddr as any).accuracyMeters !== null ? Number((defaultAddr as any).accuracyMeters) : null,
+        locationSource: 'SAVED_ADDRESS',
+        source: 'CUSTOMER_WEB',
       });
     }
   }, [

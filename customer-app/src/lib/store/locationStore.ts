@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { acquireBestGeolocationFix, type LocationConfidenceLevel } from '../googleMaps';
+import { acquireBestGeolocationFix, classifyGpsConfidence, type LocationConfidenceLevel } from '../googleMaps';
 
 export type AvailabilityStatus =
   | 'AVAILABLE'
@@ -442,9 +442,9 @@ export const useLocationStore = create<LocationState>((set, get) => ({
       extra?.locationSource ||
       (extra?.placeId ? 'GOOGLE_PLACES' : hasCoords && !isManual ? 'DEVICE_GPS' : hasCoords ? 'MAP_PIN_SELECTED' : 'MANUALLY_ENTERED');
     const derivedConfidence: LocationConfidenceLevel =
-      derivedLocSource === 'MAP_PIN_SELECTED' || derivedLocSource === 'GOOGLE_PLACES' || derivedLocSource === 'MANUALLY_ENTERED'
+      derivedLocSource === 'MAP_PIN_SELECTED' || derivedLocSource === 'GOOGLE_PLACES' || derivedLocSource === 'MANUALLY_ENTERED' || derivedLocSource === 'SAVED_ADDRESS'
         ? 'MANUAL'
-        : 'APPROXIMATE';
+        : classifyGpsConfidence(extra?.accuracyMeters);
     const updatedTimestamp = new Date().toISOString();
 
     if (!sanitizedState && !sanitizedDistrict && !sanitizedLocality && !districtId && !sanitizedPostalCode && !hasCoords) {
@@ -741,6 +741,7 @@ export const useLocationStore = create<LocationState>((set, get) => ({
           } catch {}
 
           set({
+            selectedAddressId: null,
             detectedCoordinates: coords,
             selectedLatitude: latitude,
             selectedLongitude: longitude,

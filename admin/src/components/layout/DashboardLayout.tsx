@@ -184,9 +184,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     { name: 'Delivery Fleet & Operations', path: '/delivery', icon: Truck, group: 'Operations', permission: 'delivery.view' },
 
     // 4. Locations
-    { name: 'States', path: '/states', icon: MapPin, group: 'Locations', permission: 'catalog.view' },
-    { name: 'Districts / Cities', path: '/karnataka/districts', icon: MapPin, group: 'Locations', permission: 'catalog.view' },
-    { name: 'Location Requests', path: '/location-requests', icon: MessageSquare, group: 'Locations', permission: 'catalog.view' },
+    { name: 'Geography Platform', path: '/geography', icon: MapPin, group: 'Locations', permission: 'locations.districts.view' },
+    { name: 'Location Requests', path: '/location-requests', icon: MessageSquare, group: 'Locations', permission: 'locations.districts.view' },
 
     // 5. Communication
     { name: 'Support Tickets', path: '/support-tickets', icon: LifeBuoy, group: 'Communication', permission: 'support.view' },
@@ -263,6 +262,9 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     : visibleNavItems;
 
   const activePageName = () => {
+    if (pathname.startsWith('/states') || pathname.includes('/districts') || pathname.startsWith('/geography')) {
+      return 'Geography Platform';
+    }
     const matched =
       visibleNavItems.find((item) => pathname.startsWith(item.path)) ||
       navItems.find((item) => pathname.startsWith(item.path));

@@ -1,0 +1,31 @@
+model AdminRegionScope {
+  id                   String   @id @default(cuid())
+  adminId              String
+  scopeLevel           String   @db.VarChar(30) // GLOBAL, STATE, DISTRICT, TOWN, LOCALITY, SERVICE_AREA
+  regionRole           String   @db.VarChar(40) // SUPER_ADMIN, STATE_ADMIN, DISTRICT_ADMIN, TOWN_ADMIN, LOCALITY_MANAGER, GEOGRAPHY_AUDITOR
+  stateId              String?
+  stateName            String?  @db.VarChar(100)
+  districtId           String?
+  townId               String?
+  localityId           String?
+  serviceAreaId        String?
+  canRead              Boolean  @default(true)
+  canWrite             Boolean  @default(false)
+  canPublish           Boolean  @default(false)
+  canManagePermissions Boolean  @default(false)
+  isActive             Boolean  @default(true)
+  assignedByAdminId    String?  @db.VarChar(64)
+  reason               String?  @db.VarChar(500)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  admin                Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId, isActive])
+  @@index([scopeLevel])
+  @@index([stateId])
+  @@index([districtId])
+  @@index([townId])
+  @@index([localityId])
+  @@index([serviceAreaId])
+  @@map("admin_region_scopes")
+}

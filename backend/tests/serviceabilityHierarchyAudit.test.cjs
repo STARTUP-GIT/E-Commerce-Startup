@@ -255,9 +255,22 @@ async function runTests() {
   const origResolveCoords = ServiceabilityService.resolveCoordinates;
 
   prisma.$transaction = async (fn) => fn(prisma);
-  prisma.admin = { findUnique: async () => ({ id: "adm-1", email: "admin@test.com", firstName: "Super", lastName: "Admin" }) };
-  prisma.customerAddress = { count: async () => 12 };
-  prisma.sellerAddress = { count: async () => 3 };
+  prisma.admin = {
+    findUnique: async () => ({
+      id: "adm-1",
+      email: "admin@test.com",
+      firstName: "Super",
+      lastName: "Admin",
+      isActive: true,
+      isSuperAdmin: true,
+      role: "SUPER_ADMIN",
+      roleId: null,
+      roleRef: null,
+      regionScopes: [],
+    }),
+  };
+  prisma.customerAddress = { count: async () => 12, findMany: async () => [] };
+  prisma.sellerAddress = { count: async () => 3, findMany: async () => [] };
   prisma.shop = { count: async () => 4 };
   prisma.order = { count: async () => 8 };
   prisma.locationRequest = { count: async () => 1 };
@@ -626,12 +639,12 @@ async function runTests() {
     assert.ok(areaUpdateRes.out.body.configurationVersion > v1, "Version must increment on coverage save");
 
     const detailsRes = makeMockRes();
-    await getDistrictDetails({ params: { id: "dist-mysuru" } }, detailsRes);
+    await getDistrictDetails({ params: { id: "dist-mysuru" }, adminId: "adm-1" }, detailsRes);
     assert.ok(detailsRes.out.body.overview.uniquePostalCodesCount >= 4, "Unique PIN codes summary computed");
     assert.ok(detailsRes.out.body.coverageAnalysis.overlappingPostalCodes.some((p) => p.postalCode === "570017"), "Overlapping PIN 570017 detected");
 
     const auditRes = makeMockRes();
-    await getDistrictAuditLogs({ params: { id: "dist-mysuru" } }, auditRes);
+    await getDistrictAuditLogs({ params: { id: "dist-mysuru" }, adminId: "adm-1" }, auditRes);
     assert.ok(
       auditRes.out.body.logs.some((l) => l.entityType === "SERVICE_AREA" && l.entityLabel === "Bhogadi" && l.newValues?.reason === "Mapped Bhogadi perimeter"),
       "Audit logs include child locality events + reason"
