@@ -15,6 +15,7 @@ import { useConfirmStore } from '@/lib/store/confirmStore';
 import { usePermissions, useRegionPermissions } from '@/lib/hooks/usePermissions';
 import { ImpactPreviewDialog, type ImpactPreviewData } from './ImpactPreviewDialog';
 import { invalidateGeographyQueries } from './geographyHelpers';
+import { DistrictDetailPanel, type DistrictSectionTab } from './DistrictDetailPanel';
 import {
   ArrowLeft,
   ChevronDown,
@@ -37,14 +38,18 @@ import {
 export function StatesDistrictsSection({
   initialStateFilter = '',
   selectedDistrictId,
+  initialDistrictSection = 'overview',
+  initialDistrictTownId = '',
   onSelectDistrict,
   onOpenMapForDistrict,
   onNavigate,
 }: {
   initialStateFilter?: string;
   selectedDistrictId: string | null;
+  initialDistrictSection?: DistrictSectionTab;
+  initialDistrictTownId?: string;
   onSelectDistrict: (id: string | null) => void;
-  onOpenMapForDistrict: (districtId: string, areaId?: string) => void;
+  onOpenMapForDistrict: (districtId: string, areaId?: string, townId?: string, localityId?: string) => void;
   onNavigate: (section: string) => void;
 }) {
   const qc = useQueryClient();
@@ -195,10 +200,14 @@ export function StatesDistrictsSection({
   if (selectedDistrictId) {
     return (
       <>
-        <DistrictDetailView
+        <DistrictDetailPanel
           districtId={selectedDistrictId}
+          initialSection={initialDistrictSection}
+          initialTownId={initialDistrictTownId}
           onBack={() => onSelectDistrict(null)}
-          onOpenMap={(areaId) => onOpenMapForDistrict(selectedDistrictId, areaId)}
+          onOpenMap={(areaId, townId, localityId) =>
+            onOpenMapForDistrict(selectedDistrictId, areaId, townId, localityId)
+          }
           onNavigate={onNavigate}
           onInitiateToggle={(entityType, entityId, isActive) =>
             initiateImpactToggle(entityType, entityId, isActive, selectedDistrictId)

@@ -501,6 +501,20 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
         const isDistrictLive = Boolean(isParentStateActive && district.isActive && !district.maintenanceMode && district.launchStatus === "LAUNCHED");
         const townMap = new Map(district.cityTowns.map((t: any) => [t.id, t]));
 
+        // Load Subdivisions (Taluks / Tehsils) & Localities for this district
+        let subdivisions: any[] = [];
+        if ((prisma as any).subdivision?.findMany) {
+            try {
+                subdivisions = await (prisma as any).subdivision.findMany({
+                    where: { districtId: id },
+                    orderBy: { name: "asc" },
+                });
+            } catch {
+                subdivisions = [];
+            }
+        }
+        const subdivisionMap = new Map(subdivisions.map((s: any) => [s.id, s]));
+
         // Load Localities for this district if table exists
         let localities: any[] = [];
         if ((prisma as any).locality?.findMany) {
@@ -540,7 +554,7 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
             access.scopes.some((s) => (s.scopeLevel === "LOCALITY" || s.scopeLevel === "SERVICE_AREA") && s.townId === t.id)
         );
         const isTownOperational = (t: any) =>
-            Boolean(t && t.isActive && t.launchStatus !== "COMING_SOON" && t.launchStatus !== "PLANNED" && t.launchStatus !== "MAINTENANCE");
+            Boolean(t && t.isActive && t.launchStatus !== "PLANNED" && t.launchStatus !== "MAINTENANCE");
 
         const districtBlockReason = () => {
             if (!isParentStateActive) return "DISABLED_BY_STATE";
@@ -550,19 +564,48 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
             return null;
         };
 
+        const annotatedSubdivisions = subdivisions.map((sub: any) => {
+            const subTowns = district.cityTowns.filter((t: any) => t.subdivisionId === sub.id);
+            const subTownIds = new Set(subTowns.map((t: any) => t.id));
+            const subLocalities = localities.filter((l: any) => l.subdivisionId === sub.id || (l.cityTownId && subTownIds.has(l.cityTownId)));
+            const subLocIds = new Set(subLocalities.map((l: any) => l.id));
+            const subAreas = district.serviceAreas.filter(
+                (a: any) => (a.cityTownId && subTownIds.has(a.cityTownId)) || (a.localityId && subLocIds.has(a.localityId))
+            );
+            const effectiveIsActive = Boolean(isDistrictLive && sub.isActive);
+            let effectiveReason = districtBlockReason() || "ENABLED";
+            if (effectiveReason === "ENABLED" && !sub.isActive) {
+                effectiveReason = "DISABLED_BY_SUBDIVISION";
+            }
+            return {
+                ...sub,
+                effectiveIsActive,
+                effectiveReason,
+                townsCount: subTowns.filter((t: any) => t.settlementType !== "VILLAGE").length,
+                villagesCount: subTowns.filter((t: any) => t.settlementType === "VILLAGE").length,
+                localitiesCount: subLocalities.length,
+                serviceAreasCount: subAreas.length,
+                publishedPolygonCount: subAreas.filter((a: any) => Array.isArray(a.geometries) ? a.geometries.some((g: any) => !g.isDraft) : Boolean(a.polygonGeoJson)).length,
+            };
+        });
+
         const annotatedTowns = scopedTowns.map((t: any) => {
             const townAreas = district.serviceAreas.filter((a: any) => a.cityTownId === t.id);
+            const parentSub: any = t.subdivisionId ? subdivisionMap.get(t.subdivisionId) : null;
+            const parentSubActive = parentSub ? Boolean(parentSub.isActive) : true;
             const townOperational = isTownOperational(t);
-            const effectiveIsActive = Boolean(isDistrictLive && townOperational);
+            const effectiveIsActive = Boolean(isDistrictLive && parentSubActive && townOperational);
             let effectiveReason = districtBlockReason() || "ENABLED";
             if (effectiveReason === "ENABLED") {
-                if (!t.isActive) effectiveReason = "DISABLED_BY_TOWN";
+                if (parentSub && !parentSub.isActive) effectiveReason = "DISABLED_BY_SUBDIVISION";
+                else if (!t.isActive) effectiveReason = "DISABLED_BY_TOWN";
                 else if (t.launchStatus === "MAINTENANCE") effectiveReason = "TOWN_MAINTENANCE";
-                else if (t.launchStatus === "COMING_SOON" || t.launchStatus === "PLANNED") effectiveReason = "TOWN_COMING_SOON";
+                else if (t.launchStatus === "PLANNED") effectiveReason = "TOWN_COMING_SOON";
             }
 
             return {
                 ...t,
+                subdivisionName: parentSub ? (parentSub.displayName || parentSub.name) : null,
                 effectiveIsActive,
                 effectiveReason,
                 localitiesCount: localities.filter((l: any) => l.cityTownId === t.id).length,
@@ -578,22 +621,66 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
         );
         const annotatedLocalities = scopedLocalities.map((loc: any) => {
             const parentTown: any = loc.cityTownId ? townMap.get(loc.cityTownId) : null;
+            const resolvedSubId = loc.subdivisionId || parentTown?.subdivisionId || null;
+            const parentSub: any = resolvedSubId ? subdivisionMap.get(resolvedSubId) : null;
+            const parentSubActive = parentSub ? Boolean(parentSub.isActive) : true;
             const parentTownActive = parentTown ? isTownOperational(parentTown) : true;
-            const effectiveIsActive = Boolean(isDistrictLive && parentTownActive && loc.isActive);
+            const effectiveIsActive = Boolean(isDistrictLive && parentSubActive && parentTownActive && loc.isActive);
             let effectiveReason = districtBlockReason() || "ENABLED";
             if (effectiveReason === "ENABLED") {
-                if (parentTown && !parentTown.isActive) effectiveReason = "DISABLED_BY_TOWN";
+                if (parentSub && !parentSub.isActive) effectiveReason = "DISABLED_BY_SUBDIVISION";
+                else if (parentTown && !parentTown.isActive) effectiveReason = "DISABLED_BY_TOWN";
                 else if (parentTown && parentTown.launchStatus === "MAINTENANCE") effectiveReason = "TOWN_MAINTENANCE";
-                else if (parentTown && (parentTown.launchStatus === "COMING_SOON" || parentTown.launchStatus === "PLANNED")) effectiveReason = "TOWN_COMING_SOON";
+                else if (parentTown && parentTown.launchStatus === "PLANNED") effectiveReason = "TOWN_COMING_SOON";
                 else if (!loc.isActive) effectiveReason = "DISABLED_BY_LOCALITY";
             }
 
+            const locAreas = district.serviceAreas.filter((a: any) => a.localityId === loc.id);
+            let publishedPolygonCount = 0;
+            let draftPolygonCount = 0;
+            let activePublishedPolygonCount = 0;
+            for (const area of locAreas) {
+                const geoms: any[] = Array.isArray(area.geometries) ? area.geometries : [];
+                const pub = geoms.filter((g: any) => !g.isDraft);
+                const drf = geoms.filter((g: any) => g.isDraft);
+                const hasLegacy = Boolean(area.polygonGeoJson || (area.boundaries as any)?.geoJson || (area.boundaries as any)?.polygon);
+                if (pub.length > 0 || hasLegacy) publishedPolygonCount += Math.max(1, pub.length);
+                if (drf.length > 0) draftPolygonCount += drf.length;
+                if ((pub.length > 0 && pub.some((g: any) => g.isActive !== false)) || hasLegacy) activePublishedPolygonCount++;
+            }
+
+            const coverageStatus =
+                locAreas.length === 0
+                    ? "NO_SERVICE_AREA"
+                    : publishedPolygonCount > 0 && activePublishedPolygonCount > 0 && effectiveIsActive
+                    ? "PUBLISHED_ENABLED"
+                    : publishedPolygonCount > 0
+                    ? "PUBLISHED_DISABLED"
+                    : draftPolygonCount > 0
+                    ? "DRAFT_POLYGON"
+                    : "GEOGRAPHIC_ONLY";
+
+            const coverageLabel =
+                coverageStatus === "PUBLISHED_ENABLED"
+                    ? "Delivery coverage published & active"
+                    : coverageStatus === "PUBLISHED_DISABLED"
+                    ? "Coverage polygon published (currently disabled)"
+                    : coverageStatus === "DRAFT_POLYGON"
+                    ? "Draft boundary saved (not published)"
+                    : "Geographic area added — delivery coverage not configured.";
+
             return {
                 ...loc,
+                subdivisionId: resolvedSubId,
+                subdivisionName: parentSub ? (parentSub.displayName || parentSub.name) : null,
                 effectiveIsActive,
                 effectiveReason,
                 parentTownName: parentTown ? (parentTown.displayName || parentTown.name) : null,
-                serviceAreasCount: district.serviceAreas.filter((a: any) => a.localityId === loc.id).length,
+                serviceAreasCount: locAreas.length,
+                publishedPolygonCount,
+                draftPolygonCount,
+                coverageStatus,
+                coverageLabel,
             };
         });
 
@@ -645,15 +732,19 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
             const parentTownActive = parentTown ? isTownOperational(parentTown) : true;
             const parentLocality: any = a.localityId ? localityMap.get(a.localityId) : null;
             const parentLocalityActive = parentLocality ? Boolean(parentLocality.isActive) : true;
+            const resolvedSubId = parentLocality?.subdivisionId || parentTown?.subdivisionId || null;
+            const parentSub: any = resolvedSubId ? subdivisionMap.get(resolvedSubId) : null;
+            const parentSubActive = parentSub ? Boolean(parentSub.isActive) : true;
             const effectiveIsActive = Boolean(
-                isDistrictLive && parentTownActive && parentLocalityActive && a.isActive && hasActivePublishedPolygon
+                isDistrictLive && parentSubActive && parentTownActive && parentLocalityActive && a.isActive && hasActivePublishedPolygon
             );
 
             let effectiveReason = districtBlockReason() || "ENABLED";
             if (effectiveReason === "ENABLED") {
-                if (parentTown && !parentTown.isActive) effectiveReason = "DISABLED_BY_TOWN";
+                if (!parentSubActive) effectiveReason = "DISABLED_BY_SUBDIVISION";
+                else if (parentTown && !parentTown.isActive) effectiveReason = "DISABLED_BY_TOWN";
                 else if (parentTown && parentTown.launchStatus === "MAINTENANCE") effectiveReason = "TOWN_MAINTENANCE";
-                else if (parentTown && (parentTown.launchStatus === "COMING_SOON" || parentTown.launchStatus === "PLANNED")) effectiveReason = "TOWN_COMING_SOON";
+                else if (parentTown && parentTown.launchStatus === "PLANNED") effectiveReason = "TOWN_COMING_SOON";
                 else if (!parentLocalityActive) effectiveReason = "DISABLED_BY_LOCALITY";
                 else if (!a.isActive) effectiveReason = "DISABLED_BY_SERVICE_AREA";
                 else if (!hasAnyPolygon) effectiveReason = "MISSING_POLYGON";
@@ -700,6 +791,7 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
         return res.status(200).json({
             district: {
                 ...district,
+                subdivisions: annotatedSubdivisions,
                 cityTowns: annotatedTowns,
                 localities: annotatedLocalities,
                 serviceAreas: annotatedServiceAreas,
@@ -737,10 +829,15 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
                         : district.maintenanceMode
                             ? "MAINTENANCE"
                             : district.launchStatus,
-                townsCount: district.cityTowns.length,
+                townsCount: district.cityTowns.filter((t: any) => t.settlementType !== "VILLAGE").length,
+                villagesCount: district.cityTowns.filter((t: any) => t.settlementType === "VILLAGE").length,
+                subdivisionsCount: subdivisions.length,
+                localitiesCount: localities.length,
+                verifiedLocalitiesCount: localities.filter((l: any) => l.isVerified).length,
                 activeTownsCount: district.cityTowns.filter(t => t.isActive).length,
                 disabledTownsCount: district.cityTowns.filter(t => !t.isActive).length,
                 serviceAreasCount: district.serviceAreas.length,
+                publishedPolygonsCount: annotatedServiceAreas.filter((a: any) => a.publishedPolygonCount > 0).length,
                 activeServiceAreasCount: district.serviceAreas.filter(a => a.isActive).length,
                 disabledServiceAreasCount: district.serviceAreas.filter(a => !a.isActive).length,
                 effectivelyActiveServiceAreasCount: annotatedServiceAreas.filter((a: any) => a.effectiveIsActive).length,
@@ -1100,6 +1197,139 @@ export const updateDistrictLaunchConfig = async (req: Request, res: Response) =>
     }
 };
 
+// ─── Subdivisions / Taluks / Tehsils ────────────────────────────────────────
+
+export const listSubdivisions = async (req: Request, res: Response) => {
+    try {
+        const districtId = req.params.id as string;
+        await assertRegionAccess((req as any).adminId, { districtId }, "READ");
+        const subdivisions = await (prisma as any).subdivision.findMany({
+            where: { districtId },
+            orderBy: { name: "asc" },
+        });
+        return res.status(200).json({ subdivisions });
+    } catch (error: any) {
+        return handleDistrictError(res, error);
+    }
+};
+
+export const createSubdivision = async (req: Request, res: Response) => {
+    try {
+        const districtId = req.params.id as string;
+        await assertRegionAccess((req as any).adminId, { districtId }, "WRITE");
+        const { name, displayName, lgdCode, isActive, isVerified, source } = req.body;
+        if (!name?.trim()) {
+            return res.status(400).json({ message: "Subdivision / Taluk name is required" });
+        }
+        const cleanName = name.trim();
+        const normalizedName = normalizeTextKey(cleanName) || cleanName.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const existing = await (prisma as any).subdivision.findFirst({
+            where: { districtId, OR: [{ name: { equals: cleanName, mode: "insensitive" } }, { normalizedName }] },
+        });
+        if (existing) {
+            return res.status(400).json({ message: "A subdivision / taluk with this name already exists in this district" });
+        }
+        const subdivision = await (prisma as any).subdivision.create({
+            data: {
+                districtId,
+                name: cleanName,
+                normalizedName,
+                displayName: displayName?.trim() || cleanName,
+                lgdCode: lgdCode?.trim() || null,
+                isActive: isActive !== undefined ? Boolean(isActive) : true,
+                isVerified: isVerified !== undefined ? Boolean(isVerified) : true,
+                verificationStatus: isVerified === false ? "UNVERIFIED" : "ADMIN_APPROVED",
+                source: source?.trim() || "ADMIN_MANUAL",
+            },
+        });
+        await logAudit(req, "SUBDIVISION" as any, subdivision.id, "CREATE_SUBDIVISION", null, subdivision);
+        invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "SYSTEM",
+            entityId: subdivision.id,
+            districtId,
+            reason: `Subdivision ${subdivision.name} created`,
+        });
+        return res.status(201).json({ message: "Subdivision / Taluk created successfully", subdivision, configurationVersion });
+    } catch (error: any) {
+        return handleDistrictError(res, error);
+    }
+};
+
+export const updateSubdivision = async (req: Request, res: Response) => {
+    try {
+        const { id: districtId, subdivisionId } = req.params as { id: string; subdivisionId: string };
+        await assertRegionAccess((req as any).adminId, { districtId }, "WRITE");
+        const existing = await (prisma as any).subdivision.findUnique({ where: { id: subdivisionId } });
+        if (!existing || existing.districtId !== districtId) {
+            return res.status(404).json({ message: "Subdivision not found in this district" });
+        }
+        const { name, displayName, lgdCode, isActive, isVerified, verificationStatus, reason } = req.body;
+        const data: any = {};
+        if (name?.trim()) {
+            data.name = name.trim();
+            data.normalizedName = normalizeTextKey(name.trim()) || name.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+        }
+        if (displayName !== undefined) data.displayName = displayName?.trim() || null;
+        if (lgdCode !== undefined) data.lgdCode = lgdCode?.trim() || null;
+        if (isActive !== undefined) data.isActive = Boolean(isActive);
+        if (isVerified !== undefined) data.isVerified = Boolean(isVerified);
+        if (verificationStatus?.trim()) data.verificationStatus = verificationStatus.trim();
+
+        const updated = await (prisma as any).subdivision.update({ where: { id: subdivisionId }, data });
+        await logAudit(req, "SUBDIVISION" as any, subdivisionId, "UPDATE_SUBDIVISION", existing, updated);
+        invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "SYSTEM",
+            entityId: subdivisionId,
+            districtId,
+            reason: reason || `Subdivision ${updated.name} updated`,
+        });
+        return res.status(200).json({ message: "Subdivision updated successfully", subdivision: updated, configurationVersion });
+    } catch (error: any) {
+        return handleDistrictError(res, error);
+    }
+};
+
+export const deleteSubdivision = async (req: Request, res: Response) => {
+    try {
+        const { id: districtId, subdivisionId } = req.params as { id: string; subdivisionId: string };
+        await assertRegionAccess((req as any).adminId, { districtId }, "WRITE");
+        const existing = await (prisma as any).subdivision.findUnique({ where: { id: subdivisionId } });
+        if (!existing || existing.districtId !== districtId) {
+            return res.status(404).json({ message: "Subdivision not found in this district" });
+        }
+        const [townsCount, localitiesCount] = await Promise.all([
+            prisma.cityTown.count({ where: { subdivisionId } as any }),
+            (prisma as any).locality.count({ where: { subdivisionId } }),
+        ]);
+        const detachChildren = req.query.detachChildren === "true";
+        if ((townsCount > 0 || localitiesCount > 0) && !detachChildren) {
+            return res.status(400).json({
+                message: `Cannot delete ${existing.name} while it still has ${townsCount} town(s) and ${localitiesCount} locality record(s). Reassign children or pass detachChildren=true.`,
+            });
+        }
+        await prisma.$transaction(async (tx: any) => {
+            if (detachChildren) {
+                await tx.cityTown.updateMany({ where: { subdivisionId }, data: { subdivisionId: null } });
+                await tx.locality.updateMany({ where: { subdivisionId }, data: { subdivisionId: null } });
+            }
+            await tx.subdivision.delete({ where: { id: subdivisionId } });
+        });
+        await logAudit(req, "SUBDIVISION" as any, subdivisionId, "DELETE_SUBDIVISION", existing, null);
+        invalidatePublicCache();
+        const configurationVersion = await LocationConfigService.bumpVersion({
+            entityType: "SYSTEM",
+            entityId: subdivisionId,
+            districtId,
+            reason: `Subdivision ${existing.name} deleted`,
+        });
+        return res.status(200).json({ message: "Subdivision deleted successfully", configurationVersion });
+    } catch (error: any) {
+        return handleDistrictError(res, error);
+    }
+};
+
 // ─── Child Cities / Towns ───────────────────────────────────────────────────
 
 export const listCityTowns = async (req: Request, res: Response) => {
@@ -1136,10 +1366,10 @@ export const createCityTown = async (req: Request, res: Response) => {
     try {
         const districtId = req.params.id as string;
         await assertRegionAccess((req as any).adminId, { districtId }, "WRITE");
-        const { name, displayName, isActive, launchStatus, info, displayOrder } = req.body;
+        const { name, displayName, subdivisionId, settlementType, isActive, launchStatus, info, displayOrder, isVerified, verificationStatus, source } = req.body;
 
         if (!name?.trim()) {
-            return res.status(400).json({ message: "Town / City name is required" });
+            return res.status(400).json({ message: "Town / City / Village name is required" });
         }
 
         const normalizedName = name.trim();
@@ -1148,18 +1378,23 @@ export const createCityTown = async (req: Request, res: Response) => {
         });
 
         if (existing) {
-            return res.status(400).json({ message: "A town with this name already exists in this district" });
+            return res.status(400).json({ message: "A town / city with this name already exists in this district" });
         }
 
-        const town = await prisma.cityTown.create({
+        const town = await (prisma.cityTown as any).create({
             data: {
                 districtId,
+                subdivisionId: subdivisionId || null,
+                settlementType: settlementType || "TOWN",
                 name: normalizedName,
                 displayName: displayName?.trim() || null,
                 isActive: isActive !== undefined ? Boolean(isActive) : false,
                 launchStatus: launchStatus || (isActive ? "LAUNCHED" : "COMING_SOON"),
                 info: info?.trim() || null,
                 displayOrder: displayOrder !== undefined ? Number(displayOrder) : 0,
+                isVerified: isVerified !== undefined ? Boolean(isVerified) : true,
+                verificationStatus: verificationStatus || (isVerified === false ? "UNVERIFIED" : "ADMIN_APPROVED"),
+                source: source?.trim() || "ADMIN_MANUAL",
             }
         });
 
@@ -1182,7 +1417,7 @@ export const updateCityTown = async (req: Request, res: Response) => {
     try {
         const { id, townId } = req.params as { id: string; townId: string };
         await assertRegionAccess((req as any).adminId, { districtId: id, townId }, "WRITE");
-        const { name, displayName, isActive, launchStatus, info, displayOrder, bulkApplyToChildren, reason } = req.body;
+        const { name, displayName, subdivisionId, settlementType, isActive, launchStatus, info, displayOrder, bulkApplyToChildren, isVerified, verificationStatus, reason } = req.body;
 
         const existing = await prisma.cityTown.findUnique({ where: { id: townId } });
         if (!existing || existing.districtId !== id) {
@@ -1200,6 +1435,10 @@ export const updateCityTown = async (req: Request, res: Response) => {
         const data: any = {};
         if (name?.trim()) data.name = name.trim();
         if (displayName !== undefined) data.displayName = displayName?.trim() || null;
+        if (subdivisionId !== undefined) data.subdivisionId = subdivisionId || null;
+        if (settlementType) data.settlementType = settlementType;
+        if (isVerified !== undefined) data.isVerified = Boolean(isVerified);
+        if (verificationStatus) data.verificationStatus = verificationStatus;
         if (isActive !== undefined) {
             data.isActive = Boolean(isActive);
             if (Boolean(isActive) && !launchStatus) {
@@ -1918,7 +2157,7 @@ export const listLocalities = async (req: Request, res: Response) => {
 export const createLocality = async (req: Request, res: Response) => {
     try {
         const districtId = req.params.id as string;
-        const { name, displayName, cityTownId, aliases, postalCodes, isActive, latitude, longitude } = req.body;
+        const { name, displayName, subdivisionId, cityTownId, aliases, postalCodes, isActive, latitude, longitude, isVerified, verificationStatus, source, notes } = req.body;
         await assertRegionAccess((req as any).adminId, { districtId, townId: cityTownId || null }, "WRITE");
         if (!name?.trim()) {
             return res.status(400).json({ message: "Locality name is required" });
@@ -1947,6 +2186,7 @@ export const createLocality = async (req: Request, res: Response) => {
         const locality = await (prisma as any).locality.create({
             data: {
                 districtId,
+                subdivisionId: subdivisionId || null,
                 cityTownId: cityTownId || null,
                 name: cleanName,
                 normalizedName,
@@ -1954,8 +2194,12 @@ export const createLocality = async (req: Request, res: Response) => {
                 aliases: parsedAliases,
                 postalCodes: parsedPins,
                 isActive: isActive !== undefined ? Boolean(isActive) : false,
-                latitude: latitude !== undefined && latitude !== null ? Number(latitude) : null,
-                longitude: longitude !== undefined && longitude !== null ? Number(longitude) : null,
+                isVerified: isVerified !== undefined ? Boolean(isVerified) : true,
+                verificationStatus: verificationStatus || (isVerified === false ? "UNVERIFIED" : "ADMIN_APPROVED"),
+                source: source?.trim() || "ADMIN_MANUAL",
+                notes: notes?.trim() || null,
+                latitude: latitude !== undefined && latitude !== null && latitude !== "" ? Number(latitude) : null,
+                longitude: longitude !== undefined && longitude !== null && longitude !== "" ? Number(longitude) : null,
             },
         });
 
@@ -1978,7 +2222,7 @@ export const updateLocality = async (req: Request, res: Response) => {
     try {
         const { id, localityId } = req.params as { id: string; localityId: string };
         await assertRegionAccess((req as any).adminId, { districtId: id, localityId }, "WRITE");
-        const { name, displayName, cityTownId, aliases, postalCodes, isActive, bulkApplyToChildren, reason } = req.body;
+        const { name, displayName, subdivisionId, cityTownId, aliases, postalCodes, isActive, isVerified, verificationStatus, notes, latitude, longitude, bulkApplyToChildren, reason } = req.body;
 
         const existing = await (prisma as any).locality.findUnique({ where: { id: localityId } });
         if (!existing || existing.districtId !== id) {
@@ -1991,7 +2235,13 @@ export const updateLocality = async (req: Request, res: Response) => {
             data.normalizedName = normalizeTextKey(name.trim()) || name.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
         }
         if (displayName !== undefined) data.displayName = displayName?.trim() || null;
+        if (subdivisionId !== undefined) data.subdivisionId = subdivisionId || null;
         if (cityTownId !== undefined) data.cityTownId = cityTownId || null;
+        if (isVerified !== undefined) data.isVerified = Boolean(isVerified);
+        if (verificationStatus) data.verificationStatus = verificationStatus;
+        if (notes !== undefined) data.notes = notes?.trim() || null;
+        if (latitude !== undefined) data.latitude = latitude !== null && latitude !== "" ? Number(latitude) : null;
+        if (longitude !== undefined) data.longitude = longitude !== null && longitude !== "" ? Number(longitude) : null;
         if (aliases !== undefined) {
             data.aliases = Array.isArray(aliases)
                 ? aliases.map((a: any) => String(a).trim()).filter(Boolean)

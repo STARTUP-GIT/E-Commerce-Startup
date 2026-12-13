@@ -21,6 +21,10 @@ import {
     type RegionScopeLevel,
 } from "../services/regionScopeService.js";
 import { updateAccuracyPolicy } from "./districtDetailController.js";
+import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
+import { invalidatePublicCache } from "../../../middleware/cache.js";
+import { normalizeTextKey } from "../../../services/location/locationRequest.service.js";
+import { KarnatakaMasterDataImportService } from "../../../location-platform/master-data/KarnatakaMasterDataImportService.js";
 
 function handleError(res: Response, error: any) {
     if (error instanceof RegionPermissionError) {
@@ -1488,6 +1492,571 @@ export const revokeRegionPermission = async (req: Request, res: Response) => {
         );
 
         return res.status(200).json({ message: "Region permission revoked." });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+// ─── District-Wise Bifurcation Summary & Global Search ──────────────────────
+
+export const getDistrictsSummary = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        const stateFilter = String(req.query.state || "Karnataka").trim() || "Karnataka";
+        const search = String(req.query.search || "").trim().toLowerCase();
+        const coverageFilter = String(req.query.coverage || "ALL").toUpperCase();
+        const statusFilter = String(req.query.status || "ALL").toUpperCase();
+        const sortBy = String(req.query.sortBy || "name");
+        const sortDir = String(req.query.sortDir || "asc").toLowerCase() === "desc" ? -1 : 1;
+        const page = Math.max(1, Number(req.query.page || 1));
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
+
+        const [stateRec, districts] = await Promise.all([
+            prisma.state.findFirst({
+                where: { name: { equals: stateFilter, mode: "insensitive" } },
+            }),
+            prisma.city.findMany({
+                where: { state: { equals: stateFilter, mode: "insensitive" } },
+                include: {
+                    subdivisions: { select: { id: true, name: true, displayName: true, lgdCode: true, isActive: true } },
+                    cityTowns: {
+                        select: {
+                            id: true,
+                            name: true,
+                            displayName: true,
+                            subdivisionId: true,
+                            settlementType: true,
+                            isActive: true,
+                            launchStatus: true,
+                        },
+                    },
+                    localities: {
+                        select: {
+                            id: true,
+                            name: true,
+                            displayName: true,
+                            cityTownId: true,
+                            subdivisionId: true,
+                            postalCodes: true,
+                            isActive: true,
+                            isVerified: true,
+                            verificationStatus: true,
+                        },
+                    },
+                    serviceAreas: {
+                        include: {
+                            geometries: { select: { id: true, isDraft: true, isActive: true } },
+                        },
+                    },
+                },
+                orderBy: { name: "asc" },
+            }),
+        ]);
+
+        const scopedDistricts = districts.filter(
+            (d: any) =>
+                canAccessDistrictSync(access, { id: d.id, state: d.state }) ||
+                access.scopes.some((s) => s.districtId === d.id)
+        );
+
+        const isStateActive = stateRec ? Boolean(stateRec.isActive) : true;
+
+        const rows = scopedDistricts.map((d: any) => {
+            const subdivisions = d.subdivisions || [];
+            const settlements = d.cityTowns || [];
+            const towns = settlements.filter((t: any) => t.settlementType !== "VILLAGE");
+            const villages = settlements.filter((t: any) => t.settlementType === "VILLAGE");
+            const localities = d.localities || [];
+            const areas = d.serviceAreas || [];
+
+            let publishedCoverageAreasCount = 0;
+            let draftPolygonsCount = 0;
+            let activeServiceAreasCount = 0;
+
+            for (const area of areas) {
+                const geoms = Array.isArray(area.geometries) ? area.geometries : [];
+                const pub = geoms.filter((g: any) => !g.isDraft);
+                const draft = geoms.filter((g: any) => g.isDraft);
+                const hasLegacy = Boolean(area.polygonGeoJson || (area.boundaries as any)?.geoJson || (area.boundaries as any)?.polygon);
+                if (pub.length > 0 || hasLegacy) publishedCoverageAreasCount++;
+                if (draft.length > 0) draftPolygonsCount++;
+                if (area.isActive) activeServiceAreasCount++;
+            }
+
+            const effectiveEnabled = Boolean(
+                isStateActive && d.isActive && !d.maintenanceMode && d.launchStatus === "LAUNCHED"
+            );
+
+            const coverageState =
+                publishedCoverageAreasCount > 0 && effectiveEnabled
+                    ? "PUBLISHED_ACTIVE"
+                    : publishedCoverageAreasCount > 0
+                    ? "PUBLISHED_DISABLED"
+                    : draftPolygonsCount > 0
+                    ? "DRAFT_ONLY"
+                    : localities.length > 0
+                    ? "GEOGRAPHIC_ONLY"
+                    : "UNCONFIGURED";
+
+            const searchableBlob = [
+                d.name,
+                d.displayName,
+                d.lgdCode,
+                ...subdivisions.map((s: any) => s.name),
+                ...settlements.map((t: any) => t.name),
+                ...localities.flatMap((l: any) => [l.name, l.displayName, ...(l.postalCodes || [])]),
+            ]
+                .filter(Boolean)
+                .join(" ")
+                .toLowerCase();
+
+            return {
+                id: d.id,
+                name: d.displayName || d.name,
+                canonicalName: d.name,
+                state: d.state,
+                lgdCode: d.lgdCode || null,
+                isVerified: Boolean(d.isVerified),
+                verificationStatus: d.verificationStatus || "UNVERIFIED",
+                isActive: Boolean(d.isActive),
+                launchStatus: d.launchStatus,
+                maintenanceMode: Boolean(d.maintenanceMode),
+                effectiveEnabled,
+                subdivisionsCount: subdivisions.length,
+                townsCount: towns.length,
+                villagesCount: villages.length,
+                localitiesCount: localities.length,
+                verifiedLocalitiesCount: localities.filter((l: any) => l.isVerified).length,
+                serviceAreasCount: areas.length,
+                activeServiceAreasCount,
+                publishedCoverageAreasCount,
+                draftPolygonsCount,
+                coverageState,
+                coverageSummaryText:
+                    publishedCoverageAreasCount > 0
+                        ? `${publishedCoverageAreasCount} published area(s)`
+                        : localities.length > 0
+                        ? "Geographic master data added — coverage not configured"
+                        : "No geographic children yet",
+                updatedAt: d.updatedAt,
+                _searchableBlob: searchableBlob,
+            };
+        });
+
+        // Summary KPI totals across all scoped districts in state
+        const summary = {
+            state: stateFilter,
+            stateActive: isStateActive,
+            totalDistricts: rows.length,
+            configuredDistricts: rows.filter((r: any) => r.effectiveEnabled).length,
+            subdivisionsCount: rows.reduce((acc: number, r: any) => acc + r.subdivisionsCount, 0),
+            townsCount: rows.reduce((acc: number, r: any) => acc + r.townsCount, 0),
+            villagesCount: rows.reduce((acc: number, r: any) => acc + r.villagesCount, 0),
+            localitiesCount: rows.reduce((acc: number, r: any) => acc + r.localitiesCount, 0),
+            serviceAreasCount: rows.reduce((acc: number, r: any) => acc + r.serviceAreasCount, 0),
+            publishedCoverageAreasCount: rows.reduce((acc: number, r: any) => acc + r.publishedCoverageAreasCount, 0),
+        };
+
+        let filtered = rows.filter((r: any) => {
+            if (search && !r._searchableBlob.includes(search)) return false;
+            if (statusFilter === "ENABLED" && !r.effectiveEnabled) return false;
+            if (statusFilter === "DISABLED" && r.effectiveEnabled) return false;
+            if (coverageFilter === "COVERED" && r.publishedCoverageAreasCount === 0) return false;
+            if (coverageFilter === "UNCOVERED" && r.publishedCoverageAreasCount > 0) return false;
+            return true;
+        });
+
+        filtered.sort((a: any, b: any) => {
+            if (sortBy === "localitiesCount") return (a.localitiesCount - b.localitiesCount) * sortDir;
+            if (sortBy === "subdivisionsCount") return (a.subdivisionsCount - b.subdivisionsCount) * sortDir;
+            if (sortBy === "townsCount") return (a.townsCount - b.townsCount) * sortDir;
+            if (sortBy === "publishedCoverageAreasCount") {
+                return (a.publishedCoverageAreasCount - b.publishedCoverageAreasCount) * sortDir;
+            }
+            return String(a.name).localeCompare(String(b.name)) * sortDir;
+        });
+
+        const total = filtered.length;
+        const paged = filtered.slice((page - 1) * limit, page * limit).map(({ _searchableBlob, ...rest }: any) => rest);
+
+        return res.status(200).json({
+            summary,
+            items: paged,
+            pagination: {
+                page,
+                limit,
+                total,
+                totalPages: Math.max(1, Math.ceil(total / limit)),
+            },
+        });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const globalGeographySearch = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        const q = String(req.query.q || "").trim();
+        const stateFilter = String(req.query.state || "Karnataka").trim();
+        const limit = Math.min(60, Math.max(1, Number(req.query.limit || 25)));
+
+        if (!q) {
+            return res.status(200).json({ query: "", total: 0, results: [] });
+        }
+
+        const qLower = q.toLowerCase();
+        const isPinQuery = /^\d{3,6}$/.test(q);
+
+        const [districts, subdivisions, towns, localities, serviceAreas] = await Promise.all([
+            prisma.city.findMany({
+                where: {
+                    state: { equals: stateFilter, mode: "insensitive" },
+                    OR: [
+                        { name: { contains: q, mode: "insensitive" } },
+                        { displayName: { contains: q, mode: "insensitive" } },
+                        { lgdCode: { contains: q, mode: "insensitive" } },
+                    ],
+                },
+                take: limit,
+            }),
+            (prisma as any).subdivision.findMany({
+                where: {
+                    district: { state: { equals: stateFilter, mode: "insensitive" } },
+                    OR: [
+                        { name: { contains: q, mode: "insensitive" } },
+                        { displayName: { contains: q, mode: "insensitive" } },
+                        { lgdCode: { contains: q, mode: "insensitive" } },
+                    ],
+                },
+                include: { district: { select: { id: true, name: true, displayName: true, state: true, isActive: true } } },
+                take: limit,
+            }),
+            prisma.cityTown.findMany({
+                where: {
+                    district: { state: { equals: stateFilter, mode: "insensitive" } },
+                    OR: [
+                        { name: { contains: q, mode: "insensitive" } },
+                        { displayName: { contains: q, mode: "insensitive" } },
+                    ],
+                },
+                include: {
+                    district: { select: { id: true, name: true, displayName: true, state: true, isActive: true } },
+                    subdivision: { select: { id: true, name: true, displayName: true, isActive: true } },
+                },
+                take: limit,
+            }),
+            (prisma as any).locality.findMany({
+                where: {
+                    district: { state: { equals: stateFilter, mode: "insensitive" } },
+                    OR: [
+                        { name: { contains: q, mode: "insensitive" } },
+                        { displayName: { contains: q, mode: "insensitive" } },
+                        { aliases: { has: q } },
+                        ...(isPinQuery ? [{ postalCodes: { has: q } }] : []),
+                    ],
+                },
+                include: {
+                    district: { select: { id: true, name: true, displayName: true, state: true, isActive: true } },
+                    subdivision: { select: { id: true, name: true, displayName: true, isActive: true } },
+                    cityTown: {
+                        select: {
+                            id: true,
+                            name: true,
+                            displayName: true,
+                            isActive: true,
+                            subdivision: { select: { id: true, name: true, displayName: true } },
+                        },
+                    },
+                    serviceAreas: {
+                        include: { geometries: { select: { id: true, isDraft: true, isActive: true } } },
+                    },
+                },
+                take: limit,
+            }),
+            prisma.serviceArea.findMany({
+                where: {
+                    district: { state: { equals: stateFilter, mode: "insensitive" } },
+                    OR: [
+                        { name: { contains: q, mode: "insensitive" } },
+                        ...(isPinQuery ? [{ postalCodes: { has: q } }] : []),
+                    ],
+                },
+                include: {
+                    district: { select: { id: true, name: true, displayName: true, state: true, isActive: true } },
+                    cityTown: {
+                        select: {
+                            id: true,
+                            name: true,
+                            displayName: true,
+                            subdivision: { select: { id: true, name: true, displayName: true } },
+                        },
+                    },
+                    locality: {
+                        select: {
+                            id: true,
+                            name: true,
+                            displayName: true,
+                            subdivision: { select: { id: true, name: true, displayName: true } },
+                        },
+                    },
+                    geometries: { select: { id: true, isDraft: true, isActive: true } },
+                },
+                take: limit,
+            }),
+        ]);
+
+        // Also match localities whose aliases/postalCodes partially match case-insensitively if PIN prefix/alias
+        const results: any[] = [];
+
+        for (const d of districts) {
+            if (!canAccessDistrictSync(access, { id: d.id, state: d.state })) continue;
+            results.push({
+                id: d.id,
+                entityType: "DISTRICT",
+                name: d.displayName || d.name,
+                districtId: d.id,
+                districtName: d.displayName || d.name,
+                hierarchyPath: [d.displayName || d.name, d.state],
+                isActive: Boolean(d.isActive),
+                isVerified: Boolean(d.isVerified),
+                verificationStatus: d.verificationStatus,
+                coverageStatus: d.isActive ? "CONFIGURED_DISTRICT" : "GEOGRAPHIC_ONLY",
+                targetSection: "overview",
+            });
+        }
+
+        for (const s of subdivisions) {
+            if (!s.district || !canAccessDistrictSync(access, { id: s.district.id, state: s.district.state })) continue;
+            const dName = s.district.displayName || s.district.name;
+            results.push({
+                id: s.id,
+                entityType: "SUBDIVISION",
+                subType: "TALUK",
+                name: s.displayName || s.name,
+                districtId: s.district.id,
+                districtName: dName,
+                subdivisionId: s.id,
+                hierarchyPath: [s.displayName || s.name, `${dName} District`, s.district.state],
+                isActive: Boolean(s.isActive),
+                isVerified: Boolean(s.isVerified),
+                verificationStatus: s.verificationStatus,
+                coverageStatus: "GEOGRAPHIC_ONLY",
+                targetSection: "subdivisions",
+            });
+        }
+
+        for (const t of towns) {
+            if (!t.district || !canAccessTownSync(access, { id: t.id, districtId: t.district.id, stateName: t.district.state })) continue;
+            const dName = t.district.displayName || t.district.name;
+            const subName = t.subdivision?.displayName || t.subdivision?.name || null;
+            const path = [t.displayName || t.name, ...(subName ? [subName] : []), `${dName} District`, t.district.state];
+            results.push({
+                id: t.id,
+                entityType: t.settlementType === "VILLAGE" ? "VILLAGE" : "TOWN",
+                settlementType: t.settlementType,
+                name: t.displayName || t.name,
+                districtId: t.district.id,
+                districtName: dName,
+                townId: t.id,
+                subdivisionId: t.subdivisionId || null,
+                hierarchyPath: path,
+                isActive: Boolean(t.isActive),
+                isVerified: Boolean(t.isVerified),
+                verificationStatus: t.verificationStatus,
+                coverageStatus: t.isActive ? "TOWN_ENABLED" : "GEOGRAPHIC_ONLY",
+                targetSection: t.settlementType === "VILLAGE" ? "villages" : "towns",
+            });
+        }
+
+        for (const l of localities) {
+            if (!l.district || !canAccessLocalitySync(access, { id: l.id, cityTownId: l.cityTownId, districtId: l.district.id, stateName: l.district.state })) continue;
+            const dName = l.district.displayName || l.district.name;
+            const townName = l.cityTown?.displayName || l.cityTown?.name || null;
+            const subName = l.subdivision?.displayName || l.subdivision?.name || l.cityTown?.subdivision?.displayName || l.cityTown?.subdivision?.name || null;
+            const areas = l.serviceAreas || [];
+            const hasPubPoly = areas.some((a: any) =>
+                (Array.isArray(a.geometries) && a.geometries.some((g: any) => !g.isDraft && g.isActive !== false)) ||
+                Boolean(a.polygonGeoJson)
+            );
+            const path = [
+                l.displayName || l.name,
+                ...(townName ? [townName] : []),
+                ...(subName ? [subName] : []),
+                `${dName} District`,
+                l.district.state,
+            ];
+            results.push({
+                id: l.id,
+                entityType: "LOCALITY",
+                name: l.displayName || l.name,
+                districtId: l.district.id,
+                districtName: dName,
+                townId: l.cityTownId || null,
+                townName,
+                subdivisionId: l.subdivisionId || l.cityTown?.subdivision?.id || null,
+                subdivisionName: subName,
+                localityId: l.id,
+                postalCodes: l.postalCodes || [],
+                hierarchyPath: path,
+                isActive: Boolean(l.isActive),
+                isVerified: Boolean(l.isVerified),
+                verificationStatus: l.verificationStatus,
+                coverageStatus: hasPubPoly ? "PUBLISHED_ENABLED" : areas.length > 0 ? "GEOGRAPHIC_ONLY" : "NO_SERVICE_AREA",
+                coverageLabel: hasPubPoly
+                    ? "Delivery coverage published"
+                    : "Geographic area added — delivery coverage not configured.",
+                targetSection: "localities",
+            });
+        }
+
+        for (const a of serviceAreas) {
+            if (!a.district || !canAccessServiceAreaSync(access, { id: a.id, localityId: a.localityId, cityTownId: a.cityTownId, districtId: a.district.id, stateName: a.district.state })) continue;
+            const dName = a.district.displayName || a.district.name;
+            const locName = a.locality?.displayName || a.locality?.name || null;
+            const townName = a.cityTown?.displayName || a.cityTown?.name || null;
+            const subName = a.locality?.subdivision?.name || a.cityTown?.subdivision?.name || null;
+            const hasPubPoly =
+                (Array.isArray(a.geometries) && a.geometries.some((g: any) => !g.isDraft && g.isActive !== false)) ||
+                Boolean(a.polygonGeoJson);
+            const path = [
+                a.name,
+                ...(locName ? [locName] : []),
+                ...(townName ? [townName] : []),
+                ...(subName ? [subName] : []),
+                `${dName} District`,
+                a.district.state,
+            ];
+            results.push({
+                id: a.id,
+                entityType: "SERVICE_AREA",
+                name: a.name,
+                districtId: a.district.id,
+                districtName: dName,
+                townId: a.cityTownId || null,
+                localityId: a.localityId || null,
+                serviceAreaId: a.id,
+                postalCodes: a.postalCodes || [],
+                hierarchyPath: path,
+                isActive: Boolean(a.isActive),
+                coverageStatus: hasPubPoly ? (a.isActive ? "PUBLISHED_ENABLED" : "PUBLISHED_DISABLED") : "MISSING_POLYGON",
+                targetSection: "service-areas",
+            });
+        }
+
+        // Exact-match boost sorting
+        results.sort((a, b) => {
+            const aExact = String(a.name).toLowerCase() === qLower ? 0 : String(a.name).toLowerCase().startsWith(qLower) ? 1 : 2;
+            const bExact = String(b.name).toLowerCase() === qLower ? 0 : String(b.name).toLowerCase().startsWith(qLower) ? 1 : 2;
+            if (aExact !== bExact) return aExact - bExact;
+            const order: Record<string, number> = { LOCALITY: 0, DISTRICT: 1, TOWN: 2, VILLAGE: 3, SUBDIVISION: 4, SERVICE_AREA: 5 };
+            return (order[a.entityType] ?? 9) - (order[b.entityType] ?? 9);
+        });
+
+        return res.status(200).json({
+            query: q,
+            total: results.length,
+            results: results.slice(0, limit),
+        });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+// ─── Karnataka Master-Data Import Workflow ──────────────────────────────────
+
+export const getMasterDataImportSources = async (_req: Request, res: Response) => {
+    try {
+        return res.status(200).json({ sources: KarnatakaMasterDataImportService.getSupportedSources() });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const previewMasterDataImport = async (req: Request, res: Response) => {
+    try {
+        const stateName = String(req.body?.stateName || req.query.stateName || "Karnataka").trim();
+        await assertRegionAccess((req as any).adminId, { stateName }, "READ");
+        const preview = await KarnatakaMasterDataImportService.previewImport(stateName);
+        return res.status(200).json(preview);
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const commitMasterDataImport = async (req: Request, res: Response) => {
+    try {
+        const stateName = String(req.body?.stateName || "Karnataka").trim();
+        await assertRegionAccess((req as any).adminId, { stateName }, "WRITE");
+        const resolveParentMismatches = Boolean(req.body?.resolveParentMismatches);
+        const batch: any = await KarnatakaMasterDataImportService.commitImport({
+            stateName,
+            adminId: (req as any).adminId,
+            adminEmail: (req as any).adminEmail,
+            resolveParentMismatches,
+        });
+
+        const stats: any = batch?.summaryJson || {};
+        const importedCount =
+            Number(stats.importedDistricts || 0) +
+            Number(stats.importedSubdivisions || 0) +
+            Number(stats.importedTowns || 0) +
+            Number(stats.importedLocalities || 0);
+        const updatedCount =
+            Number(stats.updatedDistricts || 0) +
+            Number(stats.updatedSubdivisions || 0) +
+            Number(stats.updatedTowns || 0) +
+            Number(stats.updatedLocalities || 0);
+        const summary = {
+            ...stats,
+            importedCount,
+            updatedCount,
+            parentMismatchesCount: Number(stats.parentMismatches || 0),
+            manualReviewCount: Number(stats.needsReviewCount || 0),
+            missingGeoIdsCount: Number(stats.missingGeoIds || 0),
+        };
+
+        await recordGeographyAudit(
+            req,
+            "GEO_IMPORT_BATCH",
+            batch.id,
+            "IMPORT_MASTER_GEOGRAPHY",
+            null,
+            summary,
+            `${stateName} Master Import`
+        );
+        invalidatePublicCache();
+        await LocationConfigService.bumpVersion({
+            entityType: "SYSTEM",
+            entityId: batch.id,
+            stateName,
+            reason: `${stateName} geographic master data import committed`,
+        });
+
+        return res.status(200).json({ batchId: batch.id, ...batch, summary });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const listMasterDataImportBatches = async (req: Request, res: Response) => {
+    try {
+        const limit = Math.min(50, Math.max(1, Number(req.query.limit || 20)));
+        const batches = await KarnatakaMasterDataImportService.listBatches(limit);
+        return res.status(200).json({ batches });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const getMasterDataImportBatch = async (req: Request, res: Response) => {
+    try {
+        const batchId = String(req.params.batchId);
+        const batch = await KarnatakaMasterDataImportService.getBatch(batchId);
+        if (!batch) {
+            return res.status(404).json({ message: "Import batch not found" });
+        }
+        return res.status(200).json({ batch });
     } catch (error: any) {
         return handleError(res, error);
     }

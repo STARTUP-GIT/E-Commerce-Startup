@@ -21,9 +21,17 @@ model City {
   allowShopCreation       Boolean   @default(false)
   customerNoticeMessage   String?
   sellerNoticeMessage     String?
+  lgdCode                 String?   @db.VarChar(32)
+  censusCode              String?   @db.VarChar(32)
+  verificationStatus      String    @default("ADMIN_APPROVED") @db.VarChar(30) // MASTER_IMPORTED, ADMIN_APPROVED, NEEDS_REVIEW
+  isVerified              Boolean   @default(true)
+  source                  String?   @db.VarChar(120)
+  sourceUrl               String?   @db.VarChar(500)
+  importedAt              DateTime?
   createdAt               DateTime  @default(now())
   updatedAt               DateTime  @updatedAt
 
+  subdivisions Subdivision[]
   cityTowns    CityTown[]
   localities   Locality[]
   serviceAreas ServiceArea[]
@@ -32,5 +40,6 @@ model City {
   @@index([state])
   @@index([isActive])
   @@index([launchStatus])
+  @@index([lgdCode])
   @@map("cities")
 }

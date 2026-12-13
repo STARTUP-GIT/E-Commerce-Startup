@@ -118,6 +118,7 @@ export interface HierarchyEvaluationResult {
     isDeliveryEnabled?: boolean;
   };
   town: { id?: string; name?: string; isActive: boolean | null; launchStatus?: string };
+  subdivision?: { id?: string; name?: string; isActive: boolean | null };
   locality: { id?: string; name?: string; isActive: boolean | null };
   serviceArea: { id?: string; name?: string; isActive: boolean | null; deliveryEligible?: boolean | null };
 }
@@ -145,6 +146,17 @@ export interface ServiceabilityResponse {
   address: StructuredAddress | null;
   addressResolutionStatus: AddressResolutionStatus;
   matchedArea: MatchedServiceAreaInfo | null;
+  matchedGeographicLocality?: {
+    id: string;
+    name: string;
+    subdivisionName?: string | null;
+    townName?: string | null;
+    postalCodes?: string[];
+    verificationStatus?: string;
+    isVerified?: boolean;
+    hasPolygon: boolean;
+    coverageMessage?: string;
+  } | null;
   overlappingAreas: MatchedServiceAreaInfo[];
   hierarchy: HierarchyEvaluationResult;
   configVersion: number;

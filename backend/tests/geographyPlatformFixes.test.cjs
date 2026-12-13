@@ -374,6 +374,92 @@ async function run() {
       assert.ok(comingSoonSrc.includes('Area Disabled'), 'ComingSoonScreen must distinguish Area Disabled from Coming Soon');
       assert.ok(comingSoonSrc.includes('serviceabilityDetails?.message'), 'ComingSoonScreen must render backend message instead of raw enum');
     });
+
+    await test('7. Karnataka master dataset has all 31 districts, Vivekananda Nagar (Mysuru) and Bagalkote hierarchy', async () => {
+      const { KARNATAKA_DISTRICTS_MASTER } = await import(
+        pathToFileURL(path.join(distSrc, 'location-platform/master-data/karnatakaMasterDataset.js')).href
+      );
+      const { KarnatakaMasterDataImportService } = await import(
+        pathToFileURL(path.join(distSrc, 'location-platform/master-data/KarnatakaMasterDataImportService.js')).href
+      );
+      assert.strictEqual(KARNATAKA_DISTRICTS_MASTER.length, 31, 'Karnataka dataset must cover all 31 official districts');
+      const sourcesInfo = KarnatakaMasterDataImportService.getSupportedSources();
+      assert.ok(Array.isArray(sourcesInfo) && sourcesInfo.length >= 1, 'Authoritative source citations required');
+
+      const mysuru = KARNATAKA_DISTRICTS_MASTER.find((d) => d.name === 'Mysuru');
+      assert.ok(mysuru, 'Mysuru district must exist');
+      const mysuruSub = mysuru.subdivisions.find((s) => s.name === 'Mysuru');
+      assert.ok(mysuruSub, 'Mysuru Taluk/Subdivision must exist under Mysuru district');
+      const mysuruCity = mysuru.towns.find((t) => t.name === 'Mysuru' && t.settlementType === 'CITY');
+      assert.ok(mysuruCity, 'Mysuru City must exist under Mysuru district');
+      const vivekananda = mysuru.localities.find((l) => l.name === 'Vivekananda Nagar');
+      assert.ok(vivekananda, 'Vivekananda Nagar must exist under Mysuru district');
+      assert.strictEqual(vivekananda.subdivision, 'Mysuru');
+      assert.strictEqual(vivekananda.town, 'Mysuru');
+      assert.ok(vivekananda.postalCodes.includes('570023'));
+
+      const bagalkote = KARNATAKA_DISTRICTS_MASTER.find((d) => d.name === 'Bagalkote');
+      assert.ok(bagalkote, 'Bagalkote district must exist');
+      assert.ok(bagalkote.subdivisions.length >= 9, 'Bagalkote must include its official taluks');
+      assert.ok(bagalkote.towns.length >= 5, 'Bagalkote must include its towns/cities');
+      assert.ok(bagalkote.localities.length >= 4, 'Bagalkote must not have an empty locality list');
+    });
+
+    await test('8. Subdivision hierarchy & active CityTown with stale COMING_SOON default returns AVAILABLE; disabled Subdivision blocks cleanly', async () => {
+      resetDb();
+      let activeSub = { id: 'sub-mys', districtId: 'dist-mys', name: 'Mysuru Taluk', isActive: true };
+      townsDb[0] = {
+        ...townsDb[0],
+        isActive: true,
+        launchStatus: 'COMING_SOON',
+        subdivisionId: 'sub-mys',
+        subdivision: activeSub,
+      };
+      areasDb[0] = { ...areasDb[0], cityTownId: 'town-mys' };
+      const origSub = prisma.subdivision;
+      prisma.subdivision = { findUnique: async () => activeSub, findMany: async () => [activeSub] };
+      try {
+        const res1 = await RegionalServiceabilityEngine.check({ latitude: 12.31, longitude: 76.62, locationSource: 'MAP_PIN' });
+        assert.strictEqual(res1.status, 'AVAILABLE', 'Active town with stale COMING_SOON default must still be AVAILABLE');
+        assert.strictEqual(res1.hierarchy.subdivision.isActive, true);
+
+        // Now disable the parent Subdivision
+        activeSub.isActive = false;
+        townsDb[0].subdivision = { ...activeSub };
+        const res2 = await RegionalServiceabilityEngine.check({
+          latitude: 12.31,
+          longitude: 76.62,
+          locationSource: 'MAP_PIN',
+          accuracyMeters: 15,
+        });
+        assert.strictEqual(res2.status, 'DISABLED');
+        assert.strictEqual(res2.reason, 'DISABLED_BY_SUBDIVISION');
+      } finally {
+        prisma.subdivision = origSub;
+      }
+    });
+
+    await test('9. Admin UI District Bifurcation, 9-section District Detail Panel, Simple/Advanced Map & Import Panel present', async () => {
+      const uiRoot = path.join(ROOT, 'admin/src/features/geography/ui');
+      const dashSrc = fs.readFileSync(path.join(uiRoot, 'DistrictBifurcationDashboard.tsx'), 'utf8');
+      assert.ok(dashSrc.includes('Karnataka Geography Management'));
+      assert.ok(dashSrc.includes('Global Hierarchy Search'));
+      assert.ok(dashSrc.includes('Subdivisions'));
+
+      const detailSrc = fs.readFileSync(path.join(uiRoot, 'DistrictDetailPanel.tsx'), 'utf8');
+      assert.ok(detailSrc.includes('2. Subdivisions / Taluks'));
+      assert.ok(detailSrc.includes('3. Towns & Cities'));
+      assert.ok(detailSrc.includes('4. Villages'));
+      assert.ok(detailSrc.includes('5. Localities'));
+
+      const importSrc = fs.readFileSync(path.join(uiRoot, 'KarnatakaImportPanel.tsx'), 'utf8');
+      assert.ok(importSrc.includes('Preview Karnataka Data'));
+      assert.ok(importSrc.includes('Geographical') || importSrc.includes('Geographic Existence vs Delivery Coverage'));
+
+      const mapSrc = fs.readFileSync(path.join(uiRoot, 'CoverageMapWorkspace.tsx'), 'utf8');
+      assert.ok(mapSrc.includes('Simple Mode'));
+      assert.ok(mapSrc.includes('Advanced Mode'));
+    });
   } finally {
     prisma.state = origState;
     prisma.city = origCity;

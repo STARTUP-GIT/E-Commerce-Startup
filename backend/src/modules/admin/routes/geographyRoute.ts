@@ -18,6 +18,13 @@ import {
     updateRegionPermission,
     upsertPincode,
     validatePolygonPayload,
+    getDistrictsSummary,
+    globalGeographySearch,
+    getMasterDataImportSources,
+    previewMasterDataImport,
+    commitMasterDataImport,
+    listMasterDataImportBatches,
+    getMasterDataImportBatch,
 } from "../controllers/geographyController.js";
 
 const router = express.Router();
@@ -37,6 +44,13 @@ const MANAGE_PERMS = [
 
 router.get("/overview", requirePermission(...VIEW_PERMS), getGeographyOverview);
 router.get("/master-table", requirePermission(...VIEW_PERMS), getMasterGeographyTable);
+router.get("/districts-summary", requirePermission(...VIEW_PERMS), getDistrictsSummary);
+router.get("/search", requirePermission(...VIEW_PERMS), globalGeographySearch);
+router.get("/import/sources", requirePermission(...VIEW_PERMS), getMasterDataImportSources);
+router.post("/import/preview", requirePermission(...VIEW_PERMS), previewMasterDataImport);
+router.post("/import/commit", requirePermission("locations.districts.manage", "locations.settings.manage", "catalog.manage"), commitMasterDataImport);
+router.get("/import/batches", requirePermission(...VIEW_PERMS), listMasterDataImportBatches);
+router.get("/import/batches/:batchId", requirePermission(...VIEW_PERMS), getMasterDataImportBatch);
 router.post("/preview-impact", requirePermission(...VIEW_PERMS), previewConfigurationImpact);
 router.post("/polygons/validate", requirePermission(...VIEW_PERMS), validatePolygonPayload);
 

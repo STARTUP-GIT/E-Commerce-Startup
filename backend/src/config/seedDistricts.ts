@@ -90,29 +90,37 @@ export async function seedKarnatakaDistricts() {
 
         console.log("Checking district data in database...");
         
-        // Find if there are any cities associated with Karnataka
-        const existingKarnataka = await prisma.city.findFirst({
+        // Find all existing cities associated with Karnataka (preserving enabled ones untouched)
+        const existingKarnatakaRows = await prisma.city.findMany({
             where: {
                 state: { equals: "Karnataka", mode: "insensitive" }
-            }
+            },
+            select: { id: true, name: true }
         });
+        const existingLower = new Set(existingKarnatakaRows.map((r) => r.name.trim().toLowerCase()));
+        const missingDistricts = KARNATAKA_DISTRICTS.filter((d) => !existingLower.has(d.toLowerCase()));
 
-        if (!existingKarnataka) {
-            console.log("No Karnataka districts found. Seeding 31 districts...");
-            for (const name of KARNATAKA_DISTRICTS) {
-                await prisma.city.upsert({
-                    where: { name },
-                    update: { state: "Karnataka" },
-                    create: {
+        if (missingDistricts.length > 0) {
+            console.log(`Seeding ${missingDistricts.length} missing Karnataka districts...`);
+            for (const name of missingDistricts) {
+                const existingAnyState = await prisma.city.findFirst({
+                    where: { name: { equals: name, mode: "insensitive" } },
+                    select: { id: true }
+                });
+                if (existingAnyState) continue;
+                await prisma.city.create({
+                    data: {
                         name,
+                        displayName: name,
                         state: "Karnataka",
-                        isActive: true
+                        isActive: false,
+                        launchStatus: "COMING_SOON",
                     }
                 });
             }
-            console.log("Successfully seeded 31 Karnataka districts.");
+            console.log(`Successfully seeded ${missingDistricts.length} missing Karnataka districts.`);
         } else {
-            console.log("Karnataka districts already present in database.");
+            console.log("All 31 Karnataka districts already present in database.");
         }
 
         // Seed Default Categories

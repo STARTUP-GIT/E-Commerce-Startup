@@ -48,6 +48,26 @@ export const cityApi = {
     return response.data;
   },
 
+  // Child Subdivisions / Taluks / Tehsils
+  listSubdivisions: async (id: string) => {
+    const response = await axiosInstance.get(`/api/admin/cities/${id}/subdivisions`);
+    return response.data;
+  },
+  createSubdivision: async (id: string, payload: any) => {
+    const response = await axiosInstance.post(`/api/admin/cities/${id}/subdivisions`, payload);
+    return response.data;
+  },
+  updateSubdivision: async (id: string, subdivisionId: string, payload: any) => {
+    const response = await axiosInstance.put(`/api/admin/cities/${id}/subdivisions/${subdivisionId}`, payload);
+    return response.data;
+  },
+  deleteSubdivision: async (id: string, subdivisionId: string, detachChildren = false) => {
+    const response = await axiosInstance.delete(`/api/admin/cities/${id}/subdivisions/${subdivisionId}`, {
+      params: { detachChildren },
+    });
+    return response.data;
+  },
+
   // Child Towns / Cities
   listCityTowns: async (id: string) => {
     const response = await axiosInstance.get(`/api/admin/cities/${id}/towns`);

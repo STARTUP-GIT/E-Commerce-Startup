@@ -102,6 +102,7 @@ export function CoverageMapWorkspace({
 
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
+  const [mapMode, setMapMode] = useState<'simple' | 'advanced'>('simple');
 
   // 5-Step Guided Hierarchy Selector: State -> District -> Town -> Locality -> Service Area
   const [selectedState, setSelectedState] = useState('');
@@ -563,9 +564,31 @@ export function CoverageMapWorkspace({
                     {draftCount} Draft Polygon(s) Pending Publish
                   </Badge>
                 )}
+                <div className="inline-flex rounded-lg border border-white/10 bg-black/40 p-0.5 ml-auto sm:ml-2">
+                  <button
+                    type="button"
+                    onClick={() => setMapMode('simple')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                      mapMode === 'simple' ? 'bg-purple-500/30 text-purple-100' : 'text-white/55 hover:text-white'
+                    }`}
+                  >
+                    Simple Mode
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMapMode('advanced')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                      mapMode === 'advanced' ? 'bg-purple-500/30 text-purple-100' : 'text-white/55 hover:text-white'
+                    }`}
+                  >
+                    Advanced Mode
+                  </button>
+                </div>
               </div>
               <p className="text-xs text-white/50">
-                Follow steps 1 → 5 to ensure every polygon is saved under the exact intended Locality & Service Area.
+                {mapMode === 'simple'
+                  ? 'Select locality & service area, draw its boundary on the map, validate, and publish.'
+                  : 'Advanced mode: edit raw GeoJSON, polygon priorities, multiple geometries & overlap diagnostics.'}
               </p>
             </div>
             {canPublishInScope && (
@@ -792,11 +815,13 @@ export function CoverageMapWorkspace({
                     <Undo2 className="h-3.5 w-3.5 mr-1" /> Undo Point
                   </Button>
                 )}
-                <label className="h-9 px-3 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.06] text-xs text-white flex items-center justify-center gap-1.5 cursor-pointer">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Import GeoJSON</span>
-                  <input type="file" accept=".json,.geojson" onChange={handleFileUpload} className="hidden" />
-                </label>
+                {mapMode === 'advanced' && (
+                  <label className="h-9 px-3 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.06] text-xs text-white flex items-center justify-center gap-1.5 cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Import GeoJSON</span>
+                    <input type="file" accept=".json,.geojson" onChange={handleFileUpload} className="hidden" />
+                  </label>
+                )}
               </div>
             )}
           </div>
@@ -850,41 +875,54 @@ export function CoverageMapWorkspace({
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div className="space-y-1">
-                  <label className="text-[10px] text-white/45 uppercase block">Polygon Label</label>
-                  <Input value={polyName} onChange={(e) => setPolyName(e.target.value)} placeholder={activeArea?.name || 'Zone Polygon'} />
+                  <label className="text-[10px] text-white/45 uppercase block">Coverage Boundary Name</label>
+                  <Input value={polyName} onChange={(e) => setPolyName(e.target.value)} placeholder={activeArea?.name || 'Zone Boundary'} />
                 </div>
-                <div className="space-y-1">
-                  <label className="text-[10px] text-white/45 uppercase block">Priority</label>
-                  <Input type="number" value={priority} onChange={(e) => setPriority(e.target.value)} />
-                </div>
+                {mapMode === 'advanced' && (
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-white/45 uppercase block">Priority</label>
+                    <Input type="number" value={priority} onChange={(e) => setPriority(e.target.value)} />
+                  </div>
+                )}
               </div>
 
-              <div className="space-y-1">
-                <label className="text-[10px] text-white/45 uppercase block">
-                  GeoJSON (lng, lat order • Polygon / MultiPolygon)
-                </label>
-                <textarea
-                  rows={5}
-                  value={geoJsonText}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setGeoJsonText(val);
-                    setValidationResult(null);
-                    setImpactPreviewText(null);
-                    try {
-                      const parsed = JSON.parse(val);
-                      const verts = geoJsonToVertices(parsed);
-                      if (verts.length >= 3) setDraftVertices(verts);
-                    } catch {
-                      // allow intermediate typing
-                    }
-                  }}
-                  placeholder='{"type":"Polygon","coordinates":[[[76.61,12.29],[76.64,12.29],[76.64,12.31],[76.61,12.31],[76.61,12.29]]]}'
-                  className="w-full rounded-xl bg-black/40 border border-white/10 p-2.5 font-mono text-[11px] text-white/90 outline-none focus:border-white/30"
-                />
-              </div>
+              {mapMode === 'simple' ? (
+                <div className="p-2.5 rounded-xl bg-black/30 border border-white/10 text-[11px] text-white/65 space-y-1">
+                  <p>
+                    <strong className="text-white">Boundary Points Drawn:</strong> {draftVertices.length}
+                  </p>
+                  <p className="text-white/45">
+                    Click &ldquo;Draw Polygon&rdquo; above and click corners around {activeArea?.name || 'the locality'} on the map. Switch to Advanced Mode for GeoJSON import/export.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <label className="text-[10px] text-white/45 uppercase block">
+                    GeoJSON (lng, lat order • Polygon / MultiPolygon)
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={geoJsonText}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setGeoJsonText(val);
+                      setValidationResult(null);
+                      setImpactPreviewText(null);
+                      try {
+                        const parsed = JSON.parse(val);
+                        const verts = geoJsonToVertices(parsed);
+                        if (verts.length >= 3) setDraftVertices(verts);
+                      } catch {
+                        // allow intermediate typing
+                      }
+                    }}
+                    placeholder='{"type":"Polygon","coordinates":[[[76.61,12.29],[76.64,12.29],[76.64,12.31],[76.61,12.31],[76.61,12.29]]]}'
+                    className="w-full rounded-xl bg-black/40 border border-white/10 p-2.5 font-mono text-[11px] text-white/90 outline-none focus:border-white/30"
+                  />
+                </div>
+              )}
 
               {validationResult && (
                 <div
@@ -900,7 +938,11 @@ export function CoverageMapWorkspace({
                     ) : (
                       <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
                     )}
-                    <span>{validationResult.valid ? 'Valid Polygon' : 'Invalid Polygon'}</span>
+                    <span>
+                      {validationResult.valid
+                        ? 'Polygon is valid and ready to save or publish.'
+                        : 'Polygon is invalid and cannot be published.'}
+                    </span>
                   </div>
                   {(validationResult.errors || []).map((err, i) => (
                     <p key={i}>• {err}</p>
@@ -908,6 +950,9 @@ export function CoverageMapWorkspace({
                   {(validationResult.warnings || []).map((w, i) => (
                     <p key={i} className="text-amber-300">⚠ {w}</p>
                   ))}
+                  {Array.isArray(validationResult.overlaps) && validationResult.overlaps.length > 0 && (
+                    <p className="text-amber-300">⚠ Your polygon overlaps another service area.</p>
+                  )}
                 </div>
               )}
 

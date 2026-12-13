@@ -110,9 +110,11 @@ function evaluateAreaHierarchy(
   const district = area.district || null;
   const town = area.cityTown || null;
   const locality = area.locality || null;
+  const subdivision = area.subdivision || town?.subdivision || locality?.subdivision || null;
 
   const stateActive = stateRecord ? Boolean(stateRecord.isActive) : true;
   const districtActive = district ? Boolean(district.isActive) : false;
+  const subdivisionActive = subdivision ? Boolean(subdivision.isActive) : null;
   const townActive = town ? Boolean(town.isActive) : null;
   const localityActive = locality ? Boolean(locality.isActive) : null;
   const areaActive = Boolean(area.isActive) && geometryActive;
@@ -128,6 +130,11 @@ function evaluateAreaHierarchy(
       isCustomerEnabled: district?.isCustomerEnabled,
       isSellerEnabled: district?.isSellerEnabled,
       isDeliveryEnabled: district?.isDeliveryEnabled,
+    },
+    subdivision: {
+      id: subdivision?.id,
+      name: subdivision?.displayName || subdivision?.name,
+      isActive: subdivisionActive,
     },
     town: {
       id: town?.id,
@@ -169,13 +176,16 @@ function evaluateAreaHierarchy(
   if (role === "CUSTOMER" && !district.isCustomerEnabled) {
     return { effectiveActive: false, blockedReason: "CUSTOMER_DISABLED_BY_DISTRICT", blockedStatus: "DISABLED", hierarchy };
   }
+  if (subdivision && !subdivision.isActive) {
+    return { effectiveActive: false, blockedReason: "DISABLED_BY_SUBDIVISION", blockedStatus: "DISABLED", hierarchy };
+  }
   if (town && !town.isActive) {
     return { effectiveActive: false, blockedReason: "DISABLED_BY_CITY_TOWN", blockedStatus: "DISABLED", hierarchy };
   }
   if (town && town.launchStatus === "MAINTENANCE") {
     return { effectiveActive: false, blockedReason: "TOWN_MAINTENANCE", blockedStatus: "DISABLED", hierarchy };
   }
-  if (town && (town.launchStatus === "COMING_SOON" || town.launchStatus === "PLANNED")) {
+  if (town && town.launchStatus === "PLANNED") {
     return { effectiveActive: false, blockedReason: "TOWN_COMING_SOON", blockedStatus: "DISABLED", hierarchy };
   }
   if (locality && !locality.isActive) {
@@ -934,17 +944,70 @@ export class RegionalServiceabilityEngine {
           }
         }
 
+        // Distinguish geographic existence from delivery coverage when outside all configured polygons
+        let matchedGeographicLocality: ServiceabilityResponse["matchedGeographicLocality"] = null;
+        if (resolvedDistrictRow && (prisma as any).locality?.findMany) {
+          try {
+            const locLookup = (input.locality || resolvedAddress?.locality || resolvedAddress?.neighborhood || "").trim().toLowerCase();
+            const pinLookup = (input.pincode || input.postalCode || resolvedAddress?.pincode || "").trim();
+            if (locLookup || pinLookup) {
+              const distLocalities = await (prisma as any).locality.findMany({
+                where: { districtId: resolvedDistrictRow.id },
+                include: { cityTown: true, subdivision: true },
+              });
+              const byExactName = locLookup
+                ? (distLocalities || []).find(
+                    (l: any) =>
+                      String(l.name || "").toLowerCase() === locLookup ||
+                      String(l.displayName || "").toLowerCase() === locLookup
+                  )
+                : null;
+              const byAlias = !byExactName && locLookup
+                ? (distLocalities || []).find(
+                    (l: any) =>
+                      Array.isArray(l.aliases) &&
+                      l.aliases.some((al: string) => String(al).toLowerCase() === locLookup)
+                  )
+                : null;
+              const byPin = !byExactName && !byAlias && pinLookup
+                ? (distLocalities || []).find(
+                    (l: any) => Array.isArray(l.postalCodes) && l.postalCodes.includes(pinLookup)
+                  )
+                : null;
+              const geoLoc = byExactName || byAlias || byPin;
+              if (geoLoc) {
+                matchedGeographicLocality = {
+                  id: geoLoc.id,
+                  name: geoLoc.displayName || geoLoc.name,
+                  subdivisionName: geoLoc.subdivision?.displayName || geoLoc.subdivision?.name || null,
+                  townName: geoLoc.cityTown?.displayName || geoLoc.cityTown?.name || null,
+                  postalCodes: Array.isArray(geoLoc.postalCodes) ? geoLoc.postalCodes : [],
+                  verificationStatus: geoLoc.verificationStatus || undefined,
+                  isVerified: Boolean(geoLoc.isVerified),
+                  hasPolygon: false,
+                  coverageMessage: "Geographic area added — delivery coverage not configured.",
+                };
+              }
+            }
+          } catch {
+            // Ignore in minimal mock
+          }
+        }
+
         const resp: ServiceabilityResponse = {
           success: true,
           serviceable: false,
           status: "UNCONFIGURED",
           reason: "OUTSIDE_CONFIGURED_POLYGONS",
-          message: "The selected location is outside all configured service areas.",
+          message: matchedGeographicLocality
+            ? `${matchedGeographicLocality.name} exists in geographic master data, but delivery coverage is not configured at these exact coordinates.`
+            : "The selected location is outside all configured service areas.",
           requestId,
           location: baseLocation,
           address: resolvedAddress,
           addressResolutionStatus,
           matchedArea: null,
+          matchedGeographicLocality,
           overlappingAreas: [],
           hierarchy: {
             ...emptyHierarchy(),
@@ -1190,7 +1253,6 @@ export class RegionalServiceabilityEngine {
           if (
             matchedTown &&
             (!matchedTown.isActive ||
-              matchedTown.launchStatus === "COMING_SOON" ||
               matchedTown.launchStatus === "PLANNED" ||
               matchedTown.launchStatus === "MAINTENANCE")
           ) {

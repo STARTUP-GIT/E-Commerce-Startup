@@ -139,4 +139,50 @@ export const geographyApi = {
     const res = await axiosInstance.delete(`/api/admin/geography/permissions/${id}`);
     return res.data;
   },
+
+  // District-Wise Bifurcation Summary & Global Hierarchy Search
+  getDistrictsSummary: async (params?: {
+    state?: string;
+    search?: string;
+    coverage?: string;
+    status?: string;
+    sortBy?: string;
+    sortDir?: 'asc' | 'desc';
+    page?: number;
+    limit?: number;
+  }) => {
+    const res = await axiosInstance.get('/api/admin/geography/districts-summary', { params });
+    return res.data;
+  },
+  globalSearch: async (q: string, state = 'Karnataka', limit = 25) => {
+    const res = await axiosInstance.get('/api/admin/geography/search', {
+      params: { q, state, limit },
+    });
+    return res.data;
+  },
+
+  // Karnataka Master-Data Import Workflow
+  getImportSources: async () => {
+    const res = await axiosInstance.get('/api/admin/geography/import/sources');
+    return res.data;
+  },
+  previewMasterImport: async (stateName = 'Karnataka') => {
+    const res = await axiosInstance.post('/api/admin/geography/import/preview', { stateName });
+    return res.data;
+  },
+  commitMasterImport: async (payload?: { stateName?: string; resolveParentMismatches?: boolean }) => {
+    const res = await axiosInstance.post('/api/admin/geography/import/commit', {
+      stateName: payload?.stateName || 'Karnataka',
+      resolveParentMismatches: Boolean(payload?.resolveParentMismatches),
+    });
+    return res.data;
+  },
+  listImportBatches: async (limit = 20) => {
+    const res = await axiosInstance.get('/api/admin/geography/import/batches', { params: { limit } });
+    return res.data;
+  },
+  getImportBatch: async (batchId: string) => {
+    const res = await axiosInstance.get(`/api/admin/geography/import/batches/${batchId}`);
+    return res.data;
+  },
 };

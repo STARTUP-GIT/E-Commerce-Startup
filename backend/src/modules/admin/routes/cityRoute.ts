@@ -8,6 +8,10 @@ import {
     updateDistrictSellerSettings,
     updateDistrictDeliverySettings,
     updateDistrictLaunchConfig,
+    listSubdivisions,
+    createSubdivision,
+    updateSubdivision,
+    deleteSubdivision,
     listCityTowns,
     createCityTown,
     updateCityTown,
@@ -74,6 +78,12 @@ router.put("/:id/customer-settings", requirePermission(...DISTRICT_MANAGE_PERMS,
 router.put("/:id/seller-settings", requirePermission(...DISTRICT_MANAGE_PERMS, "locations.availability.manage"), updateDistrictSellerSettings);
 router.put("/:id/delivery-settings", requirePermission(...DISTRICT_MANAGE_PERMS, "locations.availability.manage"), updateDistrictDeliverySettings);
 router.put("/:id/launch-config", requirePermission(...DISTRICT_MANAGE_PERMS), updateDistrictLaunchConfig);
+
+// Child Subdivisions / Taluks / Tehsils
+router.get("/:id/subdivisions", requirePermission(...VIEW_PERMS), listSubdivisions);
+router.post("/:id/subdivisions", requirePermission(...TOWN_MANAGE_PERMS), createSubdivision);
+router.put("/:id/subdivisions/:subdivisionId", requirePermission(...TOWN_MANAGE_PERMS), updateSubdivision);
+router.delete("/:id/subdivisions/:subdivisionId", requirePermission(...TOWN_MANAGE_PERMS), deleteSubdivision);
 
 // Child Cities / Towns
 router.get("/:id/towns", requirePermission(...VIEW_PERMS), listCityTowns);

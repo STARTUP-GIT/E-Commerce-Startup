@@ -25,6 +25,7 @@ export const AUTHORITATIVE_LOCATION_CATALOGUE: CatalogueEntry[] = [
     { state: "Karnataka", district: "Mysuru", cityTown: "Mysuru", serviceArea: "Jayalakshmipuram", postalCode: "570012" },
     { state: "Karnataka", district: "Mysuru", cityTown: "Mysuru", serviceArea: "Saraswathipuram", postalCode: "570009" },
     { state: "Karnataka", district: "Mysuru", cityTown: "Mysuru", serviceArea: "Kuvempunagar", postalCode: "570023" },
+    { state: "Karnataka", district: "Mysuru", cityTown: "Mysuru", serviceArea: "Vivekananda Nagar", postalCode: "570023" },
     { state: "Karnataka", district: "Mysuru", cityTown: "Mysuru", serviceArea: "JP Nagar", postalCode: "570008" },
     { state: "Karnataka", district: "Mysuru", cityTown: "Mysuru", serviceArea: "Hebbal Industrial Area", postalCode: "570016" },
     { state: "Karnataka", district: "Mysuru", cityTown: "Mysuru", serviceArea: "Bannimantap", postalCode: "570015" },
@@ -166,5 +167,14 @@ export const AUTHORITATIVE_LOCATION_CATALOGUE: CatalogueEntry[] = [
     // --- KALABURAGI DISTRICT ---
     { state: "Karnataka", district: "Kalaburagi", cityTown: "Kalaburagi", serviceArea: "Kalaburagi City", postalCode: "585101" },
     { state: "Karnataka", district: "Kalaburagi", cityTown: "Kalaburagi", serviceArea: "Super Market", postalCode: "585101" },
-    { state: "Karnataka", district: "Kalaburagi", cityTown: "Sedam", serviceArea: "Sedam Town", postalCode: "585222" }
+    { state: "Karnataka", district: "Kalaburagi", cityTown: "Sedam", serviceArea: "Sedam Town", postalCode: "585222" },
+
+    // --- BAGALKOTE DISTRICT ---
+    { state: "Karnataka", district: "Bagalkote", cityTown: "Bagalkote", serviceArea: "Bagalkot Old Town", postalCode: "587101" },
+    { state: "Karnataka", district: "Bagalkote", cityTown: "Bagalkote", serviceArea: "Navanagar", postalCode: "587103" },
+    { state: "Karnataka", district: "Bagalkote", cityTown: "Bagalkote", serviceArea: "Vidyagiri", postalCode: "587102" },
+    { state: "Karnataka", district: "Bagalkote", cityTown: "Badami", serviceArea: "Badami Town", postalCode: "587201" },
+    { state: "Karnataka", district: "Bagalkote", cityTown: "Jamkhandi", serviceArea: "Jamkhandi Town", postalCode: "587301" },
+    { state: "Karnataka", district: "Bagalkote", cityTown: "Mudhol", serviceArea: "Mudhol Town", postalCode: "587313" },
+    { state: "Karnataka", district: "Bagalkote", cityTown: "Ilkal", serviceArea: "Ilkal Town", postalCode: "587125" },
 ];
