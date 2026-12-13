@@ -38,6 +38,7 @@ export function ComingSoonScreen() {
     selectedDistrict,
     selectedLocality,
     selectedTown,
+    availabilityStatus,
     serviceabilityDetails,
     setAddressSelectorOpen,
     setRequestModalOpen,
@@ -68,6 +69,37 @@ export function ComingSoonScreen() {
   const handleCitySelect = async (city: AvailableCity) => {
     await setLocation(null, city.state, city.canonicalName || city.name, true, city.id);
   };
+
+  const reasonCode = String(serviceabilityDetails?.reason || '');
+  const isComingSoonReason =
+    availabilityStatus === 'COMING_SOON' ||
+    reasonCode === 'DISTRICT_COMING_SOON' ||
+    reasonCode === 'TOWN_COMING_SOON';
+  const isExplicitlyDisabled = availabilityStatus === 'DISABLED' && !isComingSoonReason;
+  const isUnconfigured = availabilityStatus === 'UNCONFIGURED';
+
+  const statusBadgeText = isExplicitlyDisabled
+    ? reasonCode === 'DISTRICT_MAINTENANCE' || reasonCode === 'TOWN_MAINTENANCE'
+      ? 'Maintenance Mode'
+      : 'Area Disabled'
+    : isUnconfigured
+    ? 'Outside Coverage Area'
+    : 'Expanding Soon';
+
+  const headingText = isExplicitlyDisabled
+    ? 'Delivery is currently disabled here'
+    : isUnconfigured
+    ? 'Location not serviceable yet'
+    : 'Coming soon to your city';
+
+  const descriptionText =
+    serviceabilityDetails?.comingSoonMessage ||
+    serviceabilityDetails?.message ||
+    (isExplicitlyDisabled
+      ? `Service is currently paused in ${fullLocationLabel || 'this area'}. Please choose another delivery location or check back shortly.`
+      : isUnconfigured
+      ? `${fullLocationLabel || 'This exact location'} is currently outside our active delivery zones. You can request coverage here or select an operational area below.`
+      : `AtlasBasket is not yet available in ${currentCityDisplay}, ${currentStateDisplay}. We are actively expanding to bring neighborhood craft makers, 3D printing artisans, and lightning-fast local delivery to your door.`);
 
   return (
     <div className="relative min-h-[calc(100vh-64px)] w-full flex flex-col justify-between overflow-hidden bg-background text-foreground">
@@ -138,7 +170,7 @@ export function ComingSoonScreen() {
           className="mb-3"
         >
           <Badge variant="secondary" className="px-3 py-1 text-xs font-semibold uppercase tracking-wider bg-primary/10 text-primary border border-primary/20">
-            Expanding Soon
+            {statusBadgeText}
           </Badge>
         </motion.div>
 
@@ -149,7 +181,7 @@ export function ComingSoonScreen() {
           transition={{ delay: 0.15 }}
           className="text-2xl sm:text-4xl md:text-5xl font-black tracking-tight text-foreground mb-4"
         >
-          Coming soon to your city
+          {headingText}
         </motion.h1>
 
         {/* Supporting description */}
@@ -159,9 +191,7 @@ export function ComingSoonScreen() {
           transition={{ delay: 0.2 }}
           className="text-sm sm:text-base text-muted-foreground max-w-xl mx-auto mb-6 leading-relaxed"
         >
-          {serviceabilityDetails?.comingSoonMessage ||
-            serviceabilityDetails?.reason ||
-            `AtlasBasket is not yet available in ${currentCityDisplay}, ${currentStateDisplay}. We are actively expanding to bring neighborhood craft makers, 3D printing artisans, and lightning-fast local delivery to your door.`}
+          {descriptionText}
         </motion.p>
 
         {/* Notice Message if configured in admin */}

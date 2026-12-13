@@ -151,7 +151,7 @@ export const resolveLocation = async (req: Request, res: Response) => {
             geocodeError,
           }
         : null,
-      serviceability,
+      serviceability: enrichServiceabilityShape(serviceability),
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error?.message || "Internal Server Error" });
@@ -249,12 +249,76 @@ export const getPlaceDetails = async (req: Request, res: Response) => {
         pincode: place.address.pincode,
         country: place.address.country || "",
       },
-      serviceability,
+      serviceability: enrichServiceabilityShape(serviceability),
     });
   } catch (error: any) {
     return res.status(500).json({ message: error?.message || "Failed to fetch place details" });
   }
 };
+
+function enrichServiceabilityShape(result: any) {
+  return {
+    ...result,
+    // Canonical top-level compatibility accessors
+    isServiceable: result.serviceable,
+    availabilityStatus: result.status,
+    detailStatus:
+      result.reason === "DISABLED_BY_STATE"
+        ? "STATE_DISABLED"
+        : [
+            "DISABLED_BY_DISTRICT",
+            "DISTRICT_MAINTENANCE",
+            "DISTRICT_COMING_SOON",
+            "CUSTOMER_DISABLED_BY_DISTRICT",
+            "SELLER_DISABLED_BY_DISTRICT",
+            "DELIVERY_DISABLED_BY_DISTRICT",
+          ].includes(result.reason)
+        ? "DISTRICT_DISABLED"
+        : ["DISABLED_BY_CITY_TOWN", "TOWN_COMING_SOON", "TOWN_MAINTENANCE"].includes(result.reason)
+        ? "TOWN_DISABLED"
+        : result.reason === "DISABLED_BY_LOCALITY"
+        ? "LOCALITY_DISABLED"
+        : ["DISABLED_BY_SERVICE_AREA", "DISABLED_BY_POLYGON_GEOMETRY", "DELIVERY_DISABLED_BY_SERVICE_AREA"].includes(
+            result.reason
+          )
+        ? "SERVICE_AREA_DISABLED"
+        : result.status,
+    inheritedStatus:
+      result.reason === "DISABLED_BY_CITY_TOWN" || result.reason === "TOWN_COMING_SOON" || result.reason === "TOWN_MAINTENANCE"
+        ? "DISABLED_BY_CITY"
+        : result.status === "DISABLED"
+        ? result.reason
+        : result.status === "AVAILABLE"
+        ? "ACTIVE"
+        : result.status,
+    coordinates:
+      result.location?.selectedLatitude !== null && result.location?.selectedLongitude !== null
+        ? { lat: result.location.selectedLatitude, lng: result.location.selectedLongitude }
+        : null,
+    configurationVersion: result.configVersion,
+    matchedServiceArea: result.matchedArea,
+    overlappingServiceAreas: result.overlappingAreas,
+    latitude: result.location?.selectedLatitude ?? null,
+    longitude: result.location?.selectedLongitude ?? null,
+    state: result.address?.state,
+    district: result.hierarchy?.district?.name || result.address?.district,
+    city: result.address?.city || result.hierarchy?.town?.name,
+    town: result.hierarchy?.town?.name,
+    locality: result.hierarchy?.locality?.name || result.address?.locality,
+    serviceArea: result.matchedArea?.name,
+    serviceAreaId: result.matchedArea?.id,
+    districtId: result.hierarchy?.district?.id,
+    townId: result.hierarchy?.town?.id,
+    localityId: result.hierarchy?.locality?.id,
+    pincode: result.address?.pincode,
+    postalCode: result.address?.pincode,
+    allowCustomerBrowsing: result.capabilities?.allowCustomerBrowsing,
+    allowCustomerOrdering: result.capabilities?.allowCustomerOrdering,
+    allowSellerRegistration: result.capabilities?.allowSellerRegistration,
+    allowShopCreation: result.capabilities?.allowShopCreation,
+    deliveryEnabled: result.capabilities?.deliveryEnabled,
+  };
+}
 
 /**
  * GET|POST /api/serviceability/check & /api/locations/check-serviceability
@@ -301,67 +365,7 @@ export const checkCanonicalServiceability = async (req: Request, res: Response) 
     });
 
     res.setHeader("Cache-Control", "no-store, max-age=0");
-    return res.status(200).json({
-      ...result,
-      // Canonical top-level compatibility accessors
-      isServiceable: result.serviceable,
-      availabilityStatus: result.status,
-      detailStatus:
-        result.reason === "DISABLED_BY_STATE"
-          ? "STATE_DISABLED"
-          : [
-              "DISABLED_BY_DISTRICT",
-              "DISTRICT_MAINTENANCE",
-              "DISTRICT_COMING_SOON",
-              "CUSTOMER_DISABLED_BY_DISTRICT",
-              "SELLER_DISABLED_BY_DISTRICT",
-              "DELIVERY_DISABLED_BY_DISTRICT",
-            ].includes(result.reason)
-          ? "DISTRICT_DISABLED"
-          : ["DISABLED_BY_CITY_TOWN", "TOWN_COMING_SOON"].includes(result.reason)
-          ? "TOWN_DISABLED"
-          : result.reason === "DISABLED_BY_LOCALITY"
-          ? "LOCALITY_DISABLED"
-          : ["DISABLED_BY_SERVICE_AREA", "DISABLED_BY_POLYGON_GEOMETRY", "DELIVERY_DISABLED_BY_SERVICE_AREA"].includes(
-              result.reason
-            )
-          ? "SERVICE_AREA_DISABLED"
-          : result.status,
-      inheritedStatus:
-        result.reason === "DISABLED_BY_CITY_TOWN" || result.reason === "TOWN_COMING_SOON"
-          ? "DISABLED_BY_CITY"
-          : result.status === "DISABLED"
-          ? result.reason
-          : result.status === "AVAILABLE"
-          ? "ACTIVE"
-          : result.status,
-      coordinates:
-        result.location.selectedLatitude !== null && result.location.selectedLongitude !== null
-          ? { lat: result.location.selectedLatitude, lng: result.location.selectedLongitude }
-          : null,
-      configurationVersion: result.configVersion,
-      matchedServiceArea: result.matchedArea,
-      overlappingServiceAreas: result.overlappingAreas,
-      latitude: result.location.selectedLatitude,
-      longitude: result.location.selectedLongitude,
-      state: result.address?.state,
-      district: result.hierarchy.district.name || result.address?.district,
-      city: result.address?.city || result.hierarchy.town.name,
-      town: result.hierarchy.town.name,
-      locality: result.hierarchy.locality.name || result.address?.locality,
-      serviceArea: result.matchedArea?.name,
-      serviceAreaId: result.matchedArea?.id,
-      districtId: result.hierarchy.district.id,
-      townId: result.hierarchy.town.id,
-      localityId: result.hierarchy.locality.id,
-      pincode: result.address?.pincode,
-      postalCode: result.address?.pincode,
-      allowCustomerBrowsing: result.capabilities.allowCustomerBrowsing,
-      allowCustomerOrdering: result.capabilities.allowCustomerOrdering,
-      allowSellerRegistration: result.capabilities.allowSellerRegistration,
-      allowShopCreation: result.capabilities.allowShopCreation,
-      deliveryEnabled: result.capabilities.deliveryEnabled,
-    });
+    return res.status(200).json(enrichServiceabilityShape(result));
   } catch (error: any) {
     return res.status(500).json({
       success: false,
@@ -563,10 +567,21 @@ export const getDistrictsList = async (req: Request, res: Response) => {
     if (!stateName) {
       return res.status(400).json({ message: "state query parameter is required" });
     }
+    const stateRow = await prisma.state.findFirst({
+      where: { name: { equals: stateName.trim(), mode: "insensitive" } },
+      select: { id: true, name: true, isActive: true },
+    });
+    if (stateRow && !stateRow.isActive) {
+      const configurationVersion = await ConfigurationVersionService.getVersion();
+      res.setHeader("Cache-Control", "no-store, max-age=0");
+      return res.status(200).json({ districts: [], configurationVersion });
+    }
     const districts = await prisma.city.findMany({
       where: {
         state: { equals: stateName.trim(), mode: "insensitive" },
         isActive: true,
+        maintenanceMode: false,
+        launchStatus: "LAUNCHED",
       },
       select: { id: true, name: true, displayName: true, state: true },
       orderBy: [{ displayOrder: "asc" }, { name: "asc" }],

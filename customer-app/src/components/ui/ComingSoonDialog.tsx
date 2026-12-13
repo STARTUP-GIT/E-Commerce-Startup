@@ -9,7 +9,16 @@ import { Rocket, Bell, X, Check, Loader2 } from 'lucide-react';
 import axiosInstance from '@/lib/axios/axiosInstance';
 
 export function ComingSoonDialog() {
-  const { comingSoonOpen, comingSoonState, comingSoonDistrict, setComingSoon, onChooseAnotherState, onClose } = useLocationStore();
+  const {
+    comingSoonOpen,
+    comingSoonState,
+    comingSoonDistrict,
+    availabilityStatus,
+    serviceabilityDetails,
+    setComingSoon,
+    onChooseAnotherState,
+    onClose,
+  } = useLocationStore();
   const [notified, setNotified] = useState(false);
   const [isSubscribing, setIsSubscribing] = useState(false);
   const [subscribeError, setSubscribeError] = useState<string | null>(null);
@@ -101,12 +110,18 @@ export function ComingSoonDialog() {
                     </motion.div>
 
                     <Dialog.Title className="text-2xl font-extrabold tracking-tight text-white mb-2">
-                      🚀 Service Not Available Yet
+                      {availabilityStatus === 'DISABLED'
+                        ? 'Delivery Currently Disabled Here'
+                        : availabilityStatus === 'UNCONFIGURED'
+                        ? 'Outside Service Area'
+                        : '🚀 Service Not Available Yet'}
                     </Dialog.Title>
 
                     <Dialog.Description asChild>
                       <div className="text-sm text-white/60 leading-relaxed mb-6 px-2">
-                        {comingSoonDistrict ? (
+                        {serviceabilityDetails?.message ? (
+                          <p>{serviceabilityDetails.message}</p>
+                        ) : comingSoonDistrict ? (
                           <p>
                             We&apos;re already available in <span className="font-bold text-purple-300">{comingSoonState}</span>, but service has not yet started in <span className="font-bold text-purple-300">{comingSoonDistrict}</span>.
                             <br />

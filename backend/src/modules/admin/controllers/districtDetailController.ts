@@ -539,20 +539,34 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
             canAccessTownSync(access, { id: t.id, districtId: id, stateName: district.state }) ||
             access.scopes.some((s) => (s.scopeLevel === "LOCALITY" || s.scopeLevel === "SERVICE_AREA") && s.townId === t.id)
         );
+        const isTownOperational = (t: any) =>
+            Boolean(t && t.isActive && t.launchStatus !== "COMING_SOON" && t.launchStatus !== "PLANNED" && t.launchStatus !== "MAINTENANCE");
+
+        const districtBlockReason = () => {
+            if (!isParentStateActive) return "DISABLED_BY_STATE";
+            if (!district.isActive) return "DISABLED_BY_DISTRICT";
+            if (district.maintenanceMode || district.launchStatus === "MAINTENANCE") return "MAINTENANCE";
+            if (district.launchStatus === "COMING_SOON" || district.launchStatus === "PLANNED") return "DISTRICT_COMING_SOON";
+            return null;
+        };
+
         const annotatedTowns = scopedTowns.map((t: any) => {
             const townAreas = district.serviceAreas.filter((a: any) => a.cityTownId === t.id);
-            const effectiveIsActive = Boolean(isDistrictLive && t.isActive);
-            let effectiveReason = "ENABLED";
-            if (!isParentStateActive) effectiveReason = "DISABLED_BY_STATE";
-            else if (!district.isActive) effectiveReason = "DISABLED_BY_DISTRICT";
-            else if (district.maintenanceMode) effectiveReason = "MAINTENANCE";
-            else if (!t.isActive) effectiveReason = "DISABLED_BY_TOWN";
+            const townOperational = isTownOperational(t);
+            const effectiveIsActive = Boolean(isDistrictLive && townOperational);
+            let effectiveReason = districtBlockReason() || "ENABLED";
+            if (effectiveReason === "ENABLED") {
+                if (!t.isActive) effectiveReason = "DISABLED_BY_TOWN";
+                else if (t.launchStatus === "MAINTENANCE") effectiveReason = "TOWN_MAINTENANCE";
+                else if (t.launchStatus === "COMING_SOON" || t.launchStatus === "PLANNED") effectiveReason = "TOWN_COMING_SOON";
+            }
 
             return {
                 ...t,
                 effectiveIsActive,
                 effectiveReason,
-                localitiesCount: townAreas.length,
+                localitiesCount: localities.filter((l: any) => l.cityTownId === t.id).length,
+                serviceAreasCount: townAreas.length,
                 enabledLocalitiesCount: townAreas.filter((a: any) => a.isActive).length,
                 disabledLocalitiesCount: townAreas.filter((a: any) => !a.isActive).length,
             };
@@ -564,14 +578,15 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
         );
         const annotatedLocalities = scopedLocalities.map((loc: any) => {
             const parentTown: any = loc.cityTownId ? townMap.get(loc.cityTownId) : null;
-            const parentTownActive = parentTown ? Boolean(parentTown.isActive) : true;
+            const parentTownActive = parentTown ? isTownOperational(parentTown) : true;
             const effectiveIsActive = Boolean(isDistrictLive && parentTownActive && loc.isActive);
-            let effectiveReason = "ENABLED";
-            if (!isParentStateActive) effectiveReason = "DISABLED_BY_STATE";
-            else if (!district.isActive) effectiveReason = "DISABLED_BY_DISTRICT";
-            else if (district.maintenanceMode) effectiveReason = "MAINTENANCE";
-            else if (!parentTownActive) effectiveReason = "DISABLED_BY_TOWN";
-            else if (!loc.isActive) effectiveReason = "DISABLED_BY_LOCALITY";
+            let effectiveReason = districtBlockReason() || "ENABLED";
+            if (effectiveReason === "ENABLED") {
+                if (parentTown && !parentTown.isActive) effectiveReason = "DISABLED_BY_TOWN";
+                else if (parentTown && parentTown.launchStatus === "MAINTENANCE") effectiveReason = "TOWN_MAINTENANCE";
+                else if (parentTown && (parentTown.launchStatus === "COMING_SOON" || parentTown.launchStatus === "PLANNED")) effectiveReason = "TOWN_COMING_SOON";
+                else if (!loc.isActive) effectiveReason = "DISABLED_BY_LOCALITY";
+            }
 
             return {
                 ...loc,
@@ -605,28 +620,54 @@ export const getDistrictDetails = async (req: Request, res: Response) => {
                     pinToAreaNames.set(clean, arr);
                 }
             }
-            const hasGeoms = Array.isArray(a.geometries) && a.geometries.length > 0;
-            if (!a.boundaries && !a.polygonGeoJson && !hasGeoms) {
+            const geoms: any[] = Array.isArray(a.geometries) ? a.geometries : [];
+            const publishedGeoms = geoms.filter((g: any) => !g.isDraft);
+            const draftGeoms = geoms.filter((g: any) => g.isDraft);
+            const hasLegacyPoly = Boolean(a.polygonGeoJson || (a.boundaries as any)?.geoJson || (a.boundaries as any)?.polygon);
+            const hasAnyPolygon = publishedGeoms.length > 0 || draftGeoms.length > 0 || hasLegacyPoly;
+            const hasPublishedPolygon = publishedGeoms.length > 0 || hasLegacyPoly;
+            const hasActivePublishedPolygon =
+                publishedGeoms.length > 0 ? publishedGeoms.some((g: any) => g.isActive !== false) : hasLegacyPoly;
+
+            if (!hasPublishedPolygon) {
                 missingBoundariesCount++;
             }
+
+            const polygonStatus = !hasAnyPolygon
+                ? "MISSING"
+                : publishedGeoms.length === 0 && !hasLegacyPoly
+                ? "DRAFT"
+                : hasActivePublishedPolygon
+                ? "PUBLISHED_ENABLED"
+                : "PUBLISHED_DISABLED";
+
             const parentTown: any = a.cityTownId ? townMap.get(a.cityTownId) : null;
-            const parentTownActive = parentTown ? Boolean(parentTown.isActive) : true;
+            const parentTownActive = parentTown ? isTownOperational(parentTown) : true;
             const parentLocality: any = a.localityId ? localityMap.get(a.localityId) : null;
             const parentLocalityActive = parentLocality ? Boolean(parentLocality.isActive) : true;
-            const effectiveIsActive = Boolean(isDistrictLive && parentTownActive && parentLocalityActive && a.isActive);
+            const effectiveIsActive = Boolean(
+                isDistrictLive && parentTownActive && parentLocalityActive && a.isActive && hasActivePublishedPolygon
+            );
 
-            let effectiveReason = "ENABLED";
-            if (!isParentStateActive) effectiveReason = "DISABLED_BY_STATE";
-            else if (!district.isActive) effectiveReason = "DISABLED_BY_DISTRICT";
-            else if (district.maintenanceMode) effectiveReason = "MAINTENANCE";
-            else if (!parentTownActive) effectiveReason = "DISABLED_BY_TOWN";
-            else if (!parentLocalityActive) effectiveReason = "DISABLED_BY_LOCALITY";
-            else if (!a.isActive) effectiveReason = "DISABLED_BY_SERVICE_AREA";
+            let effectiveReason = districtBlockReason() || "ENABLED";
+            if (effectiveReason === "ENABLED") {
+                if (parentTown && !parentTown.isActive) effectiveReason = "DISABLED_BY_TOWN";
+                else if (parentTown && parentTown.launchStatus === "MAINTENANCE") effectiveReason = "TOWN_MAINTENANCE";
+                else if (parentTown && (parentTown.launchStatus === "COMING_SOON" || parentTown.launchStatus === "PLANNED")) effectiveReason = "TOWN_COMING_SOON";
+                else if (!parentLocalityActive) effectiveReason = "DISABLED_BY_LOCALITY";
+                else if (!a.isActive) effectiveReason = "DISABLED_BY_SERVICE_AREA";
+                else if (!hasAnyPolygon) effectiveReason = "MISSING_POLYGON";
+                else if (!hasPublishedPolygon) effectiveReason = "DRAFT_POLYGON_UNPUBLISHED";
+                else if (!hasActivePublishedPolygon) effectiveReason = "DISABLED_BY_POLYGON_GEOMETRY";
+            }
 
             return {
                 ...a,
                 effectiveIsActive,
                 effectiveReason,
+                polygonStatus,
+                publishedPolygonCount: publishedGeoms.length,
+                draftPolygonCount: draftGeoms.length,
                 parentTownName: parentTown ? (parentTown.displayName || parentTown.name) : null,
                 parentTownIsActive: parentTownActive,
                 parentLocalityName: parentLocality ? (parentLocality.displayName || parentLocality.name) : null,
@@ -1033,7 +1074,10 @@ export const updateDistrictLaunchConfig = async (req: Request, res: Response) =>
             data: {
                 comingSoonMessage: comingSoonMessage !== undefined ? comingSoonMessage?.trim() || null : existing.comingSoonMessage,
                 launchAnnouncement: launchAnnouncement !== undefined ? launchAnnouncement?.trim() || null : existing.launchAnnouncement,
-                expectedLaunchDate: expectedLaunchDate ? new Date(expectedLaunchDate) : null,
+                expectedLaunchDate:
+                    expectedLaunchDate !== undefined
+                        ? (expectedLaunchDate ? new Date(expectedLaunchDate) : null)
+                        : existing.expectedLaunchDate,
                 bannerUrl: bannerUrl !== undefined ? bannerUrl?.trim() || null : existing.bannerUrl,
                 displayOrder: displayOrder !== undefined ? Number(displayOrder) : existing.displayOrder,
             }
@@ -1478,51 +1522,58 @@ export const updateServiceArea = async (req: Request, res: Response) => {
             data
         });
 
-        // Keep ServiceAreaGeometry synchronized when polygon boundaries are edited via updateServiceArea
-        if (boundaries !== undefined && (data.geometryType === "POLYGON" || data.geometryType === "MULTIPOLYGON") && data.polygonGeoJson && data.polygonGeoJson !== Prisma.JsonNull) {
+        // Keep ServiceAreaGeometry synchronized when boundaries are edited, switched to CIRCLE, or cleared
+        if (boundaries !== undefined) {
             try {
-                const polyNorm = normalizePolygonInput(data.polygonGeoJson);
                 const sagModel = (prisma as any).serviceAreaGeometry;
                 if (sagModel) {
-                    const existingGeom = await sagModel.findFirst({ where: { serviceAreaId: areaId, isDraft: false }, orderBy: { createdAt: "asc" } });
-                    if (existingGeom) {
-                        const updatedGeom = await sagModel.update({
-                            where: { id: existingGeom.id },
-                            data: {
-                                geometryType: polyNorm.geometryType,
-                                geoJson: polyNorm.geoJson as any,
-                                minLat: polyNorm.minLat,
-                                maxLat: polyNorm.maxLat,
-                                minLng: polyNorm.minLng,
-                                maxLng: polyNorm.maxLng,
-                                centerLat: polyNorm.centerLat,
-                                centerLng: polyNorm.centerLng,
-                                areaSqMeters: polyNorm.areaSqMeters,
-                                priority: updated.priority,
-                                isActive: updated.isActive,
-                            },
+                    if ((data.geometryType === "POLYGON" || data.geometryType === "MULTIPOLYGON") && data.polygonGeoJson && data.polygonGeoJson !== Prisma.JsonNull) {
+                        const polyNorm = normalizePolygonInput(data.polygonGeoJson);
+                        const existingGeom = await sagModel.findFirst({ where: { serviceAreaId: areaId, isDraft: false }, orderBy: { createdAt: "asc" } });
+                        if (existingGeom) {
+                            const updatedGeom = await sagModel.update({
+                                where: { id: existingGeom.id },
+                                data: {
+                                    geometryType: polyNorm.geometryType,
+                                    geoJson: polyNorm.geoJson as any,
+                                    minLat: polyNorm.minLat,
+                                    maxLat: polyNorm.maxLat,
+                                    minLng: polyNorm.minLng,
+                                    maxLng: polyNorm.maxLng,
+                                    centerLat: polyNorm.centerLat,
+                                    centerLng: polyNorm.centerLng,
+                                    areaSqMeters: polyNorm.areaSqMeters,
+                                    priority: updated.priority,
+                                    isActive: updated.isActive,
+                                },
+                            });
+                            await syncPostGisGeomForRow(updatedGeom.id, polyNorm.geoJson);
+                        } else {
+                            const createdGeom = await sagModel.create({
+                                data: {
+                                    serviceAreaId: areaId,
+                                    name: updated.name,
+                                    geometryType: polyNorm.geometryType,
+                                    geoJson: polyNorm.geoJson as any,
+                                    minLat: polyNorm.minLat,
+                                    maxLat: polyNorm.maxLat,
+                                    minLng: polyNorm.minLng,
+                                    maxLng: polyNorm.maxLng,
+                                    centerLat: polyNorm.centerLat,
+                                    centerLng: polyNorm.centerLng,
+                                    areaSqMeters: polyNorm.areaSqMeters,
+                                    priority: updated.priority,
+                                    isActive: updated.isActive,
+                                    isDraft: false,
+                                },
+                            });
+                            await syncPostGisGeomForRow(createdGeom.id, polyNorm.geoJson);
+                        }
+                    } else if (data.geometryType === "NONE" || data.geometryType === "CIRCLE") {
+                        await sagModel.updateMany({
+                            where: { serviceAreaId: areaId, isDraft: false },
+                            data: { isActive: false },
                         });
-                        await syncPostGisGeomForRow(updatedGeom.id, polyNorm.geoJson);
-                    } else {
-                        const createdGeom = await sagModel.create({
-                            data: {
-                                serviceAreaId: areaId,
-                                name: updated.name,
-                                geometryType: polyNorm.geometryType,
-                                geoJson: polyNorm.geoJson as any,
-                                minLat: polyNorm.minLat,
-                                maxLat: polyNorm.maxLat,
-                                minLng: polyNorm.minLng,
-                                maxLng: polyNorm.maxLng,
-                                centerLat: polyNorm.centerLat,
-                                centerLng: polyNorm.centerLng,
-                                areaSqMeters: polyNorm.areaSqMeters,
-                                priority: updated.priority,
-                                isActive: updated.isActive,
-                                isDraft: false,
-                            },
-                        });
-                        await syncPostGisGeomForRow(createdGeom.id, polyNorm.geoJson);
                     }
                 }
             } catch {
@@ -2298,8 +2349,32 @@ export const getHierarchyTree = async (req: Request, res: Response) => {
                         stateName: d.state,
                     })
                 );
+                const districtEffective = Boolean(
+                    s.isActive && d.isActive && !d.maintenanceMode && d.launchStatus === "LAUNCHED"
+                );
+                const townActiveById = new Map(
+                    (d.cityTowns || []).map((t: any) => [
+                        t.id,
+                        Boolean(t.isActive && t.launchStatus !== "COMING_SOON" && t.launchStatus !== "PLANNED" && t.launchStatus !== "MAINTENANCE"),
+                    ])
+                );
+                const locActiveById = new Map((d.localities || []).map((l: any) => [l.id, Boolean(l.isActive)]));
+                const isAreaEffective = (a: any) => {
+                    const geoms = geomByArea.get(a.id) || [];
+                    const pubGeoms = geoms.filter((g: any) => !g.isDraft);
+                    const hasPoly = pubGeoms.length > 0 ? pubGeoms.some((g: any) => g.isActive !== false) : Boolean(a.polygonGeoJson);
+                    return Boolean(
+                        districtEffective &&
+                        (!a.cityTownId || townActiveById.get(a.cityTownId)) &&
+                        (!a.localityId || locActiveById.get(a.localityId)) &&
+                        a.isActive &&
+                        hasPoly
+                    );
+                };
                 const enabledAreas = areas.filter((a: any) => a.isActive).length;
                 const disabledAreas = areas.length - enabledAreas;
+                const effectiveEnabledAreas = areas.filter(isAreaEffective).length;
+                const effectiveDisabledAreas = areas.length - effectiveEnabledAreas;
                 const visibleTowns = (d.cityTowns || []).filter((t: any) =>
                     canAccessTownSync(access, { id: t.id, districtId: d.id, stateName: d.state }) ||
                     access.scopes.some((sc) => (sc.scopeLevel === "LOCALITY" || sc.scopeLevel === "SERVICE_AREA") && sc.townId === t.id)
@@ -2314,6 +2389,7 @@ export const getHierarchyTree = async (req: Request, res: Response) => {
                     displayName: d.displayName || d.name,
                     state: d.state,
                     isActive: d.isActive,
+                    effectiveIsActive: districtEffective,
                     maintenanceMode: d.maintenanceMode,
                     launchStatus: d.launchStatus,
                     isCustomerEnabled: d.isCustomerEnabled,
@@ -2321,21 +2397,29 @@ export const getHierarchyTree = async (req: Request, res: Response) => {
                     isDeliveryEnabled: d.isDeliveryEnabled,
                     updatedAt: d.updatedAt,
                     childCount: visibleTowns.length,
+                    localitiesCount: visibleLocalities.length,
+                    serviceAreasCount: areas.length,
                     enabledServiceAreas: enabledAreas,
                     disabledServiceAreas: disabledAreas,
+                    effectiveEnabledServiceAreas: effectiveEnabledAreas,
+                    effectiveDisabledServiceAreas: effectiveDisabledAreas,
                     towns: visibleTowns.map((t: any) => {
                         const townAreas = areas.filter((a: any) => a.cityTownId === t.id);
                         const townLocalities = visibleLocalities.filter((l: any) => l.cityTownId === t.id);
+                        const townEffective = Boolean(districtEffective && townActiveById.get(t.id));
                         return {
                             id: t.id,
                             name: t.name,
                             displayName: t.displayName || t.name,
                             isActive: t.isActive,
+                            effectiveIsActive: townEffective,
                             launchStatus: t.launchStatus,
                             updatedAt: t.updatedAt,
                             childCount: townLocalities.length,
                             enabledServiceAreas: townAreas.filter((a: any) => a.isActive).length,
                             disabledServiceAreas: townAreas.filter((a: any) => !a.isActive).length,
+                            effectiveEnabledServiceAreas: townAreas.filter(isAreaEffective).length,
+                            effectiveDisabledServiceAreas: townAreas.filter((a: any) => !isAreaEffective(a)).length,
                             localities: townLocalities.map((l: any) => {
                                 const locAreas = townAreas.filter((a: any) => a.localityId === l.id);
                                 return {
@@ -2343,13 +2427,17 @@ export const getHierarchyTree = async (req: Request, res: Response) => {
                                     name: l.name,
                                     displayName: l.displayName || l.name,
                                     isActive: l.isActive,
+                                    effectiveIsActive: Boolean(townEffective && l.isActive),
                                     postalCodes: l.postalCodes || [],
                                     updatedAt: l.updatedAt,
                                     childCount: locAreas.length,
                                     enabledServiceAreas: locAreas.filter((a: any) => a.isActive).length,
                                     disabledServiceAreas: locAreas.filter((a: any) => !a.isActive).length,
+                                    effectiveEnabledServiceAreas: locAreas.filter(isAreaEffective).length,
+                                    effectiveDisabledServiceAreas: locAreas.filter((a: any) => !isAreaEffective(a)).length,
                                     serviceAreas: locAreas.map((a: any) => ({
                                         ...a,
+                                        effectiveIsActive: isAreaEffective(a),
                                         geometries: geomByArea.get(a.id) || [],
                                     })),
                                 };
@@ -2358,6 +2446,7 @@ export const getHierarchyTree = async (req: Request, res: Response) => {
                                 .filter((a: any) => !a.localityId)
                                 .map((a: any) => ({
                                     ...a,
+                                    effectiveIsActive: isAreaEffective(a),
                                     geometries: geomByArea.get(a.id) || [],
                                 })),
                         };
@@ -2366,6 +2455,7 @@ export const getHierarchyTree = async (req: Request, res: Response) => {
                         .filter((a: any) => !a.cityTownId)
                         .map((a: any) => ({
                             ...a,
+                            effectiveIsActive: isAreaEffective(a),
                             geometries: geomByArea.get(a.id) || [],
                         })),
                 };
@@ -2379,6 +2469,8 @@ export const getHierarchyTree = async (req: Request, res: Response) => {
                 childCount: formattedDistricts.length,
                 enabledServiceAreas: formattedDistricts.reduce((sum, d) => sum + d.enabledServiceAreas, 0),
                 disabledServiceAreas: formattedDistricts.reduce((sum, d) => sum + d.disabledServiceAreas, 0),
+                effectiveEnabledServiceAreas: formattedDistricts.reduce((sum, d) => sum + d.effectiveEnabledServiceAreas, 0),
+                effectiveDisabledServiceAreas: formattedDistricts.reduce((sum, d) => sum + d.effectiveDisabledServiceAreas, 0),
                 districts: formattedDistricts,
             };
         });
@@ -2571,15 +2663,14 @@ export const updateAreaGeometry = async (req: Request, res: Response) => {
             await syncPostGisGeomForRow(updated.id, norm.geoJson);
         }
 
-        if (!updated.isDraft) {
-            await syncServiceAreaFromGeometries(areaId);
-            await ConfigurationVersionService.bumpVersion({
-                entityType: "GEOMETRY",
-                entityId: updated.id,
-                districtId: id,
-                reason: req.body?.reason || `Updated polygon geometry ${updated.name || updated.id}`,
-            });
-        }
+        // Always sync ServiceArea and bump configurationVersion (including unpublishing isDraft: true or disabling)
+        await syncServiceAreaFromGeometries(areaId);
+        await ConfigurationVersionService.bumpVersion({
+            entityType: "GEOMETRY",
+            entityId: updated.id,
+            districtId: id,
+            reason: req.body?.reason || `Updated polygon geometry ${updated.name || updated.id}`,
+        });
 
         await logAudit(req, "GEOMETRY", geomId, "UPDATE", existing, updated);
         return res.status(200).json({ message: "Polygon geometry updated", geometry: updated, overlapWarnings });

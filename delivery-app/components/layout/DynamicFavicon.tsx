@@ -8,10 +8,11 @@ export function DynamicFavicon() {
     let isMounted = true;
     const fetchFavicon = async () => {
       try {
-        const backendUrl =
+        const backendUrl = (
           process.env.NEXT_PUBLIC_API_URL ||
           process.env.NEXT_PUBLIC_DELIVERY_BACKEND_URL ||
-          "http://localhost:8004";
+          ""
+        ).replace(/\/$/, "");
 
         const res = await axios.get(`${backendUrl}/api/delivery/settings/public`);
         const faviconUrl = res.data?.settings?.brandFaviconUrl;

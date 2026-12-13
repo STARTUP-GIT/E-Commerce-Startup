@@ -8,6 +8,8 @@ import http from 'http';
 import express from 'express';
 import { configureMiddlewares, configureErrorHandlers } from './src/app.js';
 import { prisma } from './src/config/prisma.js';
+import { initRedis, closeRedis } from './src/config/redis.js';
+import { subscribeToRedisChatEvents } from './src/services/chat/chat.service.js';
 import { createHealthHandler } from './src/config/healthCheck.js';
 
 // Payment routes
@@ -28,6 +30,10 @@ const PORT = Number(process.env.PAYMENT_PORT || process.env.PORT || 3005);
 const HOST = process.env.HOST || '0.0.0.0';
 const server = http.createServer(app);
 
+initRedis()
+    .then(() => subscribeToRedisChatEvents())
+    .catch((err) => console.warn('[PaymentServer] Redis initialization failed (continuing in fallback mode):', err?.message || err));
+
 server.listen(PORT, HOST, () => {
     console.log(`Payment server is running on ${HOST}:${PORT}`);
 });
@@ -37,6 +43,12 @@ const gracefulShutdown = (signal: string) => {
     console.log(`Received ${signal}. Starting graceful shutdown...`);
     server.close(async () => {
         console.log("HTTP server closed.");
+        try {
+            await closeRedis();
+            console.log("Redis closed.");
+        } catch (err) {
+            console.error("Error during Redis close:", err);
+        }
         try {
             await prisma.$disconnect();
             console.log("Prisma disconnected.");

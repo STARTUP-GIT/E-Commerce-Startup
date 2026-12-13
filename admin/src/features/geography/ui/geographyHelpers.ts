@@ -2,6 +2,7 @@ import { QueryClient } from '@tanstack/react-query';
 
 export function invalidateGeographyQueries(qc: QueryClient) {
   qc.invalidateQueries({ queryKey: ['geography-overview'] });
+  qc.invalidateQueries({ queryKey: ['geography-master-table'] });
   qc.invalidateQueries({ queryKey: ['states'] });
   qc.invalidateQueries({ queryKey: ['states-data'] });
   qc.invalidateQueries({ queryKey: ['cities'] });

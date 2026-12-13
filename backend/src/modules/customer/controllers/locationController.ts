@@ -30,17 +30,17 @@ export const getEnabledDistricts = async (req: Request, res: Response) => {
             return res.status(400).json({ message: "stateId or state query parameter is required" });
         }
 
-        let state: { id: string; name: string } | null = null;
+        let state: { id: string; name: string; isActive: boolean } | null = null;
 
         if (stateId) {
             state = await prisma.state.findUnique({
                 where: { id: stateId },
-                select: { id: true, name: true },
+                select: { id: true, name: true, isActive: true },
             });
         } else if (stateName) {
             state = await prisma.state.findFirst({
                 where: { name: { equals: stateName.trim(), mode: "insensitive" } },
-                select: { id: true, name: true },
+                select: { id: true, name: true, isActive: true },
             });
         }
 
@@ -48,19 +48,28 @@ export const getEnabledDistricts = async (req: Request, res: Response) => {
             return res.status(404).json({ message: "State not found" });
         }
 
+        if (!state.isActive) {
+            return res.status(200).json([]);
+        }
+
         const districts = await prisma.city.findMany({
             where: {
                 state: { equals: state.name, mode: "insensitive" },
                 isActive: true,
+                maintenanceMode: false,
+                launchStatus: "LAUNCHED",
+                isCustomerEnabled: true,
             },
-            select: { id: true, name: true },
+            select: { id: true, name: true, displayName: true },
             orderBy: { name: "asc" },
         });
 
         return res.status(200).json(districts.map(d => ({
             id: d.id,
             name: d.name,
+            displayName: d.displayName || d.name,
             stateId: state!.id,
+            isEnabled: true,
         })));
     } catch (error: any) {
         console.error("GET ENABLED DISTRICTS ERROR:", error);

@@ -5,7 +5,9 @@ import CredentialsProvider from "next-auth/providers/credentials";
 const BACKEND_URL =
   process.env.BACKEND_API_URL?.replace(/\/$/, "") ||
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ||
-  "http://localhost:5000";
+  (process.env.NODE_ENV === "production"
+    ? "https://delivery-api.atlasbasket.com"
+    : "http://localhost:3004");
 
 export const authOptions: NextAuthOptions = {
   providers: [

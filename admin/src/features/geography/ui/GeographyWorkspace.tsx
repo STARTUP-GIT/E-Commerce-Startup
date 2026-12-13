@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { usePermissions, useRegionPermissions } from '@/lib/hooks/usePermissions';
 import { GeographyOverviewSection } from './GeographyOverviewSection';
+import { MasterGeographyTable } from './MasterGeographyTable';
 import { StatesDistrictsSection } from './StatesDistrictsSection';
 import { TownsLocalitiesAreasSection } from './TownsLocalitiesAreasSection';
 import { CoverageMapWorkspace } from './CoverageMapWorkspace';
@@ -28,11 +29,13 @@ import {
   Pin,
   Settings,
   Shield,
+  Table2,
   X,
 } from 'lucide-react';
 
 export type GeographySectionId =
   | 'overview'
+  | 'master'
   | 'districts'
   | 'towns'
   | 'localities'
@@ -47,15 +50,16 @@ export type GeographySectionId =
 
 const NAV_SECTIONS: Array<{ id: GeographySectionId; label: string; icon: any }> = [
   { id: 'overview', label: 'Geography Overview', icon: Activity },
-  { id: 'districts', label: 'States and Districts', icon: Globe },
+  { id: 'master', label: 'Master Geography Table', icon: Table2 },
+  { id: 'districts', label: 'District Management', icon: Globe },
   { id: 'towns', label: 'Cities and Towns', icon: Building2 },
   { id: 'localities', label: 'Localities', icon: Layers },
   { id: 'areas', label: 'Service Areas', icon: MapPin },
   { id: 'map', label: 'Coverage Map', icon: MapIcon },
   { id: 'diagnostics', label: 'Location Diagnostics', icon: Compass },
-  { id: 'permissions', label: 'Region Permissions', icon: Shield },
   { id: 'pincodes', label: 'PIN Code Management', icon: Pin },
   { id: 'requests', label: 'Unconfigured Requests', icon: AlertTriangle },
+  { id: 'permissions', label: 'Region Permissions', icon: Shield },
   { id: 'audit', label: 'Audit History', icon: History },
   { id: 'settings', label: 'Geography Settings', icon: Settings },
 ];
@@ -75,6 +79,8 @@ export function GeographyWorkspace({
   const [selectedDistrictId, setSelectedDistrictId] = useState<string | null>(null);
   const [mapDistrictId, setMapDistrictId] = useState<string>('');
   const [mapAreaId, setMapAreaId] = useState<string>('');
+  const [mapTownId, setMapTownId] = useState<string>('');
+  const [mapLocalityId, setMapLocalityId] = useState<string>('');
 
   const canViewGeography = canAny('locations.districts.view', 'catalog.view');
   if (!canViewGeography) {
@@ -90,9 +96,17 @@ export function GeographyWorkspace({
     setMobileNavOpen(false);
   };
 
-  const openMap = (districtId: string, areaId = '') => {
+  const openDistrict = (districtId: string) => {
+    setSelectedDistrictId(districtId);
+    setActiveSection('districts');
+    setMobileNavOpen(false);
+  };
+
+  const openMap = (districtId: string, areaId = '', townId = '', localityId = '') => {
     setMapDistrictId(districtId);
     setMapAreaId(areaId);
+    setMapTownId(townId);
+    setMapLocalityId(localityId);
     setActiveSection('map');
     setMobileNavOpen(false);
   };
@@ -118,7 +132,7 @@ export function GeographyWorkspace({
             )}
           </div>
           <p className="text-xs text-white/45">
-            {currentNav.label} — Polygon-first serviceability, GPS uncertainty control & region RBAC
+            {currentNav.label} — State → District → Town → Locality → Service Area & Polygon Control
           </p>
         </div>
 
@@ -189,12 +203,19 @@ export function GeographyWorkspace({
           {activeSection === 'overview' && (
             <GeographyOverviewSection onNavigate={navigateSection} />
           )}
+          {activeSection === 'master' && (
+            <MasterGeographyTable
+              initialState={initialStateFilter}
+              onOpenDistrict={openDistrict}
+              onOpenMap={openMap}
+            />
+          )}
           {activeSection === 'districts' && (
             <StatesDistrictsSection
               initialStateFilter={initialStateFilter}
               selectedDistrictId={selectedDistrictId}
               onSelectDistrict={setSelectedDistrictId}
-              onOpenMapForDistrict={(distId) => openMap(distId)}
+              onOpenMapForDistrict={(distId, areaId) => openMap(distId, areaId || '')}
               onNavigate={navigateSection}
             />
           )}
@@ -220,6 +241,8 @@ export function GeographyWorkspace({
             <CoverageMapWorkspace
               initialDistrictId={mapDistrictId}
               initialAreaId={mapAreaId}
+              initialTownId={mapTownId}
+              initialLocalityId={mapLocalityId}
             />
           )}
           {activeSection === 'diagnostics' && <LocationDiagnosticsSection />}

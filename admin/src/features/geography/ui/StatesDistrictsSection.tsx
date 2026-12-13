@@ -19,14 +19,18 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
+  Compass,
+  Edit3,
   Globe,
   History,
   Layers,
   Map as MapIcon,
   MapPin,
   Plus,
+  Power,
   Search,
   Shield,
+  Table2,
   Trash2,
 } from 'lucide-react';
 
@@ -40,7 +44,7 @@ export function StatesDistrictsSection({
   initialStateFilter?: string;
   selectedDistrictId: string | null;
   onSelectDistrict: (id: string | null) => void;
-  onOpenMapForDistrict: (districtId: string) => void;
+  onOpenMapForDistrict: (districtId: string, areaId?: string) => void;
   onNavigate: (section: string) => void;
 }) {
   const qc = useQueryClient();
@@ -53,7 +57,8 @@ export function StatesDistrictsSection({
   const [search, setSearch] = useState('');
   const [stateFilter, setStateFilter] = useState(initialStateFilter);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ENABLED' | 'DISABLED'>('ALL');
-  const [viewLayout, setViewLayout] = useState<'hierarchy' | 'districts'>('hierarchy');
+  const [viewLayout, setViewLayout] = useState<'districts' | 'hierarchy'>('districts');
+  const [showEmptyStates, setShowEmptyStates] = useState(false);
   const [expandedStates, setExpandedStates] = useState<Record<string, boolean>>({});
   const [expandedDistricts, setExpandedDistricts] = useState<Record<string, boolean>>({});
   const [expandedTowns, setExpandedTowns] = useState<Record<string, boolean>>({});
@@ -69,7 +74,8 @@ export function StatesDistrictsSection({
   const [previewData, setPreviewData] = useState<ImpactPreviewData | null>(null);
   const [previewReason, setPreviewReason] = useState('');
   const [pendingToggle, setPendingToggle] = useState<{
-    entityType: 'STATE' | 'DISTRICT';
+    entityType: 'STATE' | 'DISTRICT' | 'TOWN' | 'LOCALITY' | 'SERVICE_AREA';
+    districtId?: string;
     entityId: string;
     targetIsActive: boolean;
   } | null>(null);
@@ -94,12 +100,12 @@ export function StatesDistrictsSection({
   const hierarchy: any[] = hierarchyData?.hierarchy ?? [];
 
   const createStateMutation = useMutation({
-    mutationFn: (name: string) => stateApi.createState({ name, isActive: true }),
+    mutationFn: (name: string) => stateApi.createState({ name, isActive: false }),
     onSuccess: () => {
       invalidateGeographyQueries(qc);
       setNewStateName('');
       setShowAddState(false);
-      showToast('State created successfully.', 'success');
+      showToast('State record created (disabled by default until configured).', 'success');
     },
     onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
   });
@@ -110,7 +116,7 @@ export function StatesDistrictsSection({
       invalidateGeographyQueries(qc);
       setNewDistrictName('');
       setShowAddDistrict(false);
-      showToast('District added (defaults to disabled).', 'success');
+      showToast('District added (defaults to disabled until configured).', 'success');
     },
     onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
   });
@@ -137,33 +143,39 @@ export function StatesDistrictsSection({
   const toggleCommitMutation = useMutation({
     mutationFn: async () => {
       if (!pendingToggle) return;
+      const reason = previewReason.trim() || undefined;
       if (pendingToggle.entityType === 'STATE') {
-        return stateApi.updateState(pendingToggle.entityId, {
-          isActive: pendingToggle.targetIsActive,
-          reason: previewReason.trim() || undefined,
-        } as any);
+        return stateApi.updateState(pendingToggle.entityId, { isActive: pendingToggle.targetIsActive, reason } as any);
       }
-      return cityApi.toggleDistrictMaster(pendingToggle.entityId, {
-        isActive: pendingToggle.targetIsActive,
-        reason: previewReason.trim() || undefined,
-      } as any);
+      if (pendingToggle.entityType === 'DISTRICT') {
+        return cityApi.toggleDistrictMaster(pendingToggle.entityId, { isActive: pendingToggle.targetIsActive, reason } as any);
+      }
+      if (!pendingToggle.districtId) throw new Error('District ID missing');
+      if (pendingToggle.entityType === 'TOWN') {
+        return cityApi.updateCityTown(pendingToggle.districtId, pendingToggle.entityId, { isActive: pendingToggle.targetIsActive, reason });
+      }
+      if (pendingToggle.entityType === 'LOCALITY') {
+        return cityApi.updateLocality(pendingToggle.districtId, pendingToggle.entityId, { isActive: pendingToggle.targetIsActive, reason });
+      }
+      return cityApi.updateServiceArea(pendingToggle.districtId, pendingToggle.entityId, { isActive: pendingToggle.targetIsActive, reason });
     },
     onSuccess: (res: any) => {
       invalidateGeographyQueries(qc);
       setPreviewOpen(false);
       setPendingToggle(null);
       setPreviewReason('');
-      showToast(res?.message || 'Configuration updated (child preferences preserved).', 'success');
+      showToast(res?.message || 'Configuration saved (child preferences preserved).', 'success');
     },
-    onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
+    onError: (e: any) => showToast(e?.response?.data?.message || e.message || 'Backend update failed.', 'error'),
   });
 
   const initiateImpactToggle = async (
-    entityType: 'STATE' | 'DISTRICT',
+    entityType: 'STATE' | 'DISTRICT' | 'TOWN' | 'LOCALITY' | 'SERVICE_AREA',
     entityId: string,
-    targetIsActive: boolean
+    targetIsActive: boolean,
+    districtId?: string
   ) => {
-    setPendingToggle({ entityType, entityId, targetIsActive });
+    setPendingToggle({ entityType, districtId, entityId, targetIsActive });
     setPreviewReason('');
     setPreviewData(null);
     setPreviewOpen(true);
@@ -174,6 +186,7 @@ export function StatesDistrictsSection({
     } catch (e: any) {
       showToast(e?.response?.data?.message || e.message || 'Failed to compute impact', 'error');
       setPreviewOpen(false);
+      setPendingToggle(null);
     } finally {
       setPreviewLoading(false);
     }
@@ -181,45 +194,84 @@ export function StatesDistrictsSection({
 
   if (selectedDistrictId) {
     return (
-      <DistrictDetailView
-        districtId={selectedDistrictId}
-        onBack={() => onSelectDistrict(null)}
-        onOpenMap={() => onOpenMapForDistrict(selectedDistrictId)}
-        onNavigate={onNavigate}
-        onInitiateToggle={(isActive) => initiateImpactToggle('DISTRICT', selectedDistrictId, isActive)}
-      />
+      <>
+        <DistrictDetailView
+          districtId={selectedDistrictId}
+          onBack={() => onSelectDistrict(null)}
+          onOpenMap={(areaId) => onOpenMapForDistrict(selectedDistrictId, areaId)}
+          onNavigate={onNavigate}
+          onInitiateToggle={(entityType, entityId, isActive) =>
+            initiateImpactToggle(entityType, entityId, isActive, selectedDistrictId)
+          }
+        />
+        <ImpactPreviewDialog
+          open={previewOpen}
+          preview={previewData}
+          loading={previewLoading}
+          submitting={toggleCommitMutation.isPending}
+          reason={previewReason}
+          onReasonChange={setPreviewReason}
+          onClose={() => {
+            setPreviewOpen(false);
+            setPendingToggle(null);
+          }}
+          onConfirm={() => toggleCommitMutation.mutate()}
+        />
+      </>
     );
   }
 
   const q = search.trim().toLowerCase();
-  const filteredHierarchy = hierarchy.filter((st) => {
-    if (stateFilter && st.name.toLowerCase() !== stateFilter.toLowerCase()) return false;
-    if (!q && statusFilter === 'ALL') return true;
-    const stateMatches = st.name.toLowerCase().includes(q);
-    const matchingDistricts = (st.districts || []).filter((d: any) => {
-      const statusOk =
-        statusFilter === 'ALL' ||
-        (statusFilter === 'ENABLED' && d.isActive && st.isActive) ||
-        (statusFilter === 'DISABLED' && (!d.isActive || !st.isActive));
-      if (!statusOk) return false;
-      if (!q || stateMatches) return true;
-      return (
-        d.name.toLowerCase().includes(q) ||
-        (d.displayName || '').toLowerCase().includes(q) ||
-        (d.towns || []).some(
-          (t: any) =>
-            t.name.toLowerCase().includes(q) ||
-            (t.localities || []).some((l: any) => l.name.toLowerCase().includes(q))
-        )
-      );
-    });
-    return stateMatches || matchingDistricts.length > 0;
-  });
+  const emptyStatesCount = hierarchy.filter((st) => (st.districts || []).length === 0).length;
+
+  const filteredHierarchy = hierarchy
+    .map((st) => {
+      if (stateFilter && st.name.toLowerCase() !== stateFilter.toLowerCase()) return null;
+      const allDistricts: any[] = st.districts || [];
+      if (!showEmptyStates && allDistricts.length === 0 && !q) return null;
+
+      const stateNameMatches = Boolean(q) && st.name.toLowerCase().includes(q);
+      const matchingDistricts = allDistricts.filter((d: any) => {
+        const effOk = Boolean(d.effectiveIsActive ?? (st.isActive && d.isActive && !d.maintenanceMode && d.launchStatus === 'LAUNCHED'));
+        const statusOk =
+          statusFilter === 'ALL' ||
+          (statusFilter === 'ENABLED' && effOk) ||
+          (statusFilter === 'DISABLED' && !effOk);
+        if (!statusOk) return false;
+        if (!q || stateNameMatches) return true;
+        return (
+          d.name.toLowerCase().includes(q) ||
+          (d.displayName || '').toLowerCase().includes(q) ||
+          (d.towns || []).some(
+            (t: any) =>
+              t.name.toLowerCase().includes(q) ||
+              (t.localities || []).some((l: any) => l.name.toLowerCase().includes(q)) ||
+              (t.unlinkedServiceAreas || []).some((a: any) => a.name.toLowerCase().includes(q))
+          ) ||
+          (d.unassignedServiceAreas || []).some((a: any) => a.name.toLowerCase().includes(q))
+        );
+      });
+
+      if (q && !stateNameMatches && matchingDistricts.length === 0) return null;
+      if (statusFilter !== 'ALL' && matchingDistricts.length === 0) {
+        if (allDistricts.length === 0) {
+          if (statusFilter === 'ENABLED' && !st.isActive) return null;
+          if (statusFilter === 'DISABLED' && st.isActive) return null;
+          if (!showEmptyStates && !q) return null;
+        } else {
+          return null;
+        }
+      }
+
+      return { ...st, districts: matchingDistricts };
+    })
+    .filter(Boolean) as any[];
 
   const filteredDistrictCards = cities.filter((d) => {
     if (stateFilter && String(d.state || '').toLowerCase() !== stateFilter.toLowerCase()) return false;
-    if (statusFilter === 'ENABLED' && !(d.isActive && d.parentStateActive)) return false;
-    if (statusFilter === 'DISABLED' && d.isActive && d.parentStateActive) return false;
+    const effOk = Boolean(d.effectiveIsActive ?? (d.isActive && d.parentStateActive && !d.maintenanceMode && d.launchStatus === 'LAUNCHED'));
+    if (statusFilter === 'ENABLED' && !effOk) return false;
+    if (statusFilter === 'DISABLED' && effOk) return false;
     if (q) {
       return (
         d.name.toLowerCase().includes(q) ||
@@ -230,6 +282,10 @@ export function StatesDistrictsSection({
     return true;
   });
 
+  const populatedStates = states.filter((s) =>
+    cities.some((c) => String(c.state || '').toLowerCase() === String(s.name || '').toLowerCase())
+  );
+
   return (
     <div className="space-y-4 min-w-0">
       {/* Toolbar */}
@@ -239,6 +295,13 @@ export function StatesDistrictsSection({
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
+                variant={viewLayout === 'districts' ? 'default' : 'outline'}
+                onClick={() => setViewLayout('districts')}
+              >
+                <MapPin className="h-3.5 w-3.5 mr-1.5" /> Districts ({filteredDistrictCards.length})
+              </Button>
+              <Button
+                size="sm"
                 variant={viewLayout === 'hierarchy' ? 'default' : 'outline'}
                 onClick={() => setViewLayout('hierarchy')}
               >
@@ -246,10 +309,10 @@ export function StatesDistrictsSection({
               </Button>
               <Button
                 size="sm"
-                variant={viewLayout === 'districts' ? 'default' : 'outline'}
-                onClick={() => setViewLayout('districts')}
+                variant="ghost"
+                onClick={() => onNavigate('master')}
               >
-                <MapPin className="h-3.5 w-3.5 mr-1.5" /> District Cards ({filteredDistrictCards.length})
+                <Table2 className="h-3.5 w-3.5 mr-1.5" /> Master Table
               </Button>
             </div>
             {canManage && (
@@ -271,17 +334,17 @@ export function StatesDistrictsSection({
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search state, district, town, or locality..."
+                placeholder="Search Mysuru, district, town, locality, or state..."
                 className="pl-8 text-xs"
               />
             </div>
             <select
               value={stateFilter}
               onChange={(e) => setStateFilter(e.target.value)}
-              className="h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
             >
-              <option value="">All States ({states.length})</option>
-              {states.map((s) => (
+              <option value="">All Configured States ({populatedStates.length})</option>
+              {(showEmptyStates ? states : populatedStates).map((s) => (
                 <option key={s.id} value={s.name}>
                   {s.name} ({s.isActive ? 'Enabled' : 'Disabled'})
                 </option>
@@ -290,13 +353,25 @@ export function StatesDistrictsSection({
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as any)}
-              className="h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
             >
               <option value="ALL">All Effective Statuses</option>
-              <option value="ENABLED">Effectively Enabled</option>
-              <option value="DISABLED">Disabled / Suspended</option>
+              <option value="ENABLED">Effectively Active</option>
+              <option value="DISABLED">Disabled / Not Launched</option>
             </select>
           </div>
+
+          {viewLayout === 'hierarchy' && emptyStatesCount > 0 && (
+            <label className="inline-flex items-center gap-2 text-xs text-white/60 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showEmptyStates}
+                onChange={(e) => setShowEmptyStates(e.target.checked)}
+                className="rounded border-white/20"
+              />
+              <span>Show {emptyStatesCount} unconfigured master-data state(s) with 0 districts</span>
+            </label>
+          )}
         </CardContent>
       </Card>
 
@@ -335,7 +410,7 @@ export function StatesDistrictsSection({
               <select
                 value={newDistrictState}
                 onChange={(e) => setNewDistrictState(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
               >
                 {states.map((s) => (
                   <option key={s.id} value={s.name}>{s.name}</option>
@@ -364,20 +439,27 @@ export function StatesDistrictsSection({
         </Card>
       )}
 
-      {/* Hierarchy View */}
+      {/* Hierarchy Tree or District Cards */}
       {viewLayout === 'hierarchy' ? (
         hierarchyLoading ? (
           <Skeleton className="h-64 rounded-2xl" />
         ) : filteredHierarchy.length === 0 ? (
           <Card className="border-white/10 bg-white/[0.02]">
-            <CardContent className="p-10 text-center text-xs text-white/45">
-              No states or districts match the current search/filter criteria.
+            <CardContent className="p-10 text-center text-xs text-white/45 space-y-2">
+              <p>No states or districts match the current search/filter criteria.</p>
+              {!showEmptyStates && emptyStatesCount > 0 && (
+                <p className="text-white/35">
+                  ({emptyStatesCount} unconfigured states with 0 districts are hidden. Enable the checkbox above to view them.)
+                </p>
+              )}
             </CardContent>
           </Card>
         ) : (
           <div className="space-y-3">
             {filteredHierarchy.map((st) => {
               const isStOpen = Boolean(expandedStates[st.id] ?? (Boolean(q) || filteredHierarchy.length <= 2));
+              const effEnabled = st.effectiveEnabledServiceAreas ?? 0;
+              const effDisabled = st.effectiveDisabledServiceAreas ?? 0;
               return (
                 <div key={st.id} className="rounded-2xl border border-white/10 bg-white/[0.02] overflow-hidden">
                   <div className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -398,9 +480,12 @@ export function StatesDistrictsSection({
                           <Badge variant={st.isActive ? 'success' : 'secondary'} className="text-[9px]">
                             {st.isActive ? 'ENABLED' : 'DISABLED'}
                           </Badge>
+                          {st.childCount === 0 && (
+                            <Badge variant="outline" className="text-[9px]">No Districts Configured</Badge>
+                          )}
                         </div>
                         <p className="text-[11px] text-white/45">
-                          {st.childCount} district(s) • {st.enabledServiceAreas} enabled / {st.disabledServiceAreas} disabled service areas
+                          {st.childCount} district(s) • {effEnabled} effectively active / {effDisabled} inactive service areas
                         </p>
                       </div>
                     </button>
@@ -439,8 +524,10 @@ export function StatesDistrictsSection({
                         <p className="text-xs text-white/40 py-2">No districts configured in {st.name}.</p>
                       ) : (
                         st.districts.map((d: any) => {
-                          const isDistOpen = Boolean(expandedDistricts[d.id]);
-                          const distEffective = Boolean(st.isActive && d.isActive && !d.maintenanceMode);
+                          const isDistOpen = Boolean(expandedDistricts[d.id] ?? Boolean(q));
+                          const distEffective = Boolean(
+                            d.effectiveIsActive ?? (st.isActive && d.isActive && !d.maintenanceMode && d.launchStatus === 'LAUNCHED')
+                          );
                           return (
                             <div key={d.id} className="rounded-xl border border-white/10 bg-white/[0.02]">
                               <div className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -461,17 +548,17 @@ export function StatesDistrictsSection({
                                         Config: {d.isActive ? 'ON' : 'OFF'}
                                       </Badge>
                                       <Badge variant={distEffective ? 'success' : 'warning'} className="text-[9px]">
-                                        Effective: {distEffective ? 'ACTIVE' : !st.isActive ? 'BLOCKED BY STATE' : 'INACTIVE'}
+                                        Effective: {distEffective ? 'ACTIVE' : !st.isActive ? 'BLOCKED BY STATE' : d.launchStatus !== 'LAUNCHED' ? d.launchStatus : 'INACTIVE'}
                                       </Badge>
                                     </div>
                                     <p className="text-[11px] text-white/45">
-                                      {d.childCount} towns • {d.enabledServiceAreas} ON / {d.disabledServiceAreas} OFF zones
+                                      {d.childCount} towns • {d.localitiesCount ?? 0} localities • {d.effectiveEnabledServiceAreas ?? d.enabledServiceAreas} live / {d.effectiveDisabledServiceAreas ?? d.disabledServiceAreas} inactive zones
                                     </p>
                                   </div>
                                 </button>
                                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                                   <Button size="sm" variant="outline" onClick={() => onSelectDistrict(d.id)}>
-                                    Open District
+                                    Manage District
                                   </Button>
                                   <Button size="sm" variant="ghost" onClick={() => onOpenMapForDistrict(d.id)}>
                                     <MapIcon className="h-3.5 w-3.5 mr-1" /> Map
@@ -491,7 +578,7 @@ export function StatesDistrictsSection({
                               {isDistOpen && (
                                 <div className="border-t border-white/5 p-3 space-y-2 bg-black/25">
                                   {(d.towns || []).map((t: any) => {
-                                    const isTownOpen = Boolean(expandedTowns[t.id]);
+                                    const isTownOpen = Boolean(expandedTowns[t.id] ?? Boolean(q));
                                     return (
                                       <div key={t.id} className="rounded-lg border border-white/5 bg-white/[0.02] p-2.5 space-y-2">
                                         <button
@@ -505,11 +592,11 @@ export function StatesDistrictsSection({
                                             <ChevronRight className="h-3 w-3 text-white/40 shrink-0" />
                                           )}
                                           <span className="text-xs font-semibold text-white/90">{t.displayName || t.name}</span>
-                                          <Badge variant={t.isActive && distEffective ? 'success' : 'secondary'} className="text-[8px]">
-                                            {t.isActive ? (distEffective ? 'Town Effective ON' : 'Town Config ON (Parent OFF)') : 'Town OFF'}
+                                          <Badge variant={t.effectiveIsActive ? 'success' : 'secondary'} className="text-[8px]">
+                                            {t.effectiveIsActive ? 'Effective ON' : t.isActive ? `Config ON (${t.launchStatus !== 'LAUNCHED' ? t.launchStatus : 'Parent OFF'})` : 'Town OFF'}
                                           </Badge>
                                           <span className="text-[10px] text-white/40">
-                                            {t.childCount} localities • {t.enabledServiceAreas} ON / {t.disabledServiceAreas} OFF
+                                            {t.childCount} localities • {t.effectiveEnabledServiceAreas ?? t.enabledServiceAreas} live / {t.effectiveDisabledServiceAreas ?? t.disabledServiceAreas} inactive
                                           </span>
                                         </button>
 
@@ -520,8 +607,8 @@ export function StatesDistrictsSection({
                                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                                   <div className="flex flex-wrap items-center gap-1.5">
                                                     <span className="text-xs text-white/85 font-medium">{loc.displayName || loc.name}</span>
-                                                    <Badge variant={loc.isActive ? 'success' : 'secondary'} className="text-[8px]">
-                                                      {loc.isActive ? 'Locality ON' : 'Locality OFF'}
+                                                    <Badge variant={loc.effectiveIsActive ? 'success' : 'secondary'} className="text-[8px]">
+                                                      {loc.effectiveIsActive ? 'Locality Effective ON' : loc.isActive ? 'Locality Config ON (Parent OFF)' : 'Locality OFF'}
                                                     </Badge>
                                                   </div>
                                                   <span className="text-[10px] text-white/40">
@@ -533,10 +620,10 @@ export function StatesDistrictsSection({
                                                     {loc.serviceAreas.map((sa: any) => (
                                                       <Badge
                                                         key={sa.id}
-                                                        variant={sa.isActive ? 'success' : 'secondary'}
+                                                        variant={sa.effectiveIsActive ? 'success' : sa.isActive ? 'warning' : 'secondary'}
                                                         className="text-[9px]"
                                                       >
-                                                        {sa.name} ({(sa.geometries || []).length} poly)
+                                                        {sa.name} ({(sa.geometries || []).filter((g: any) => !g.isDraft).length} pub / {(sa.geometries || []).filter((g: any) => g.isDraft).length} draft)
                                                       </Badge>
                                                     ))}
                                                   </div>
@@ -546,7 +633,7 @@ export function StatesDistrictsSection({
                                             {(t.unlinkedServiceAreas || []).length > 0 && (
                                               <div className="flex flex-wrap gap-1.5 pt-1">
                                                 {t.unlinkedServiceAreas.map((sa: any) => (
-                                                  <Badge key={sa.id} variant={sa.isActive ? 'success' : 'secondary'} className="text-[9px]">
+                                                  <Badge key={sa.id} variant={sa.effectiveIsActive ? 'success' : 'secondary'} className="text-[9px]">
                                                     {sa.name} ({(sa.geometries || []).length} poly)
                                                   </Badge>
                                                 ))}
@@ -561,7 +648,7 @@ export function StatesDistrictsSection({
                                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                                       <span className="text-[10px] text-white/40">Unassigned town areas:</span>
                                       {d.unassignedServiceAreas.map((sa: any) => (
-                                        <Badge key={sa.id} variant={sa.isActive ? 'success' : 'secondary'} className="text-[9px]">
+                                        <Badge key={sa.id} variant={sa.effectiveIsActive ? 'success' : 'secondary'} className="text-[9px]">
                                           {sa.name} ({(sa.geometries || []).length} poly)
                                         </Badge>
                                       ))}
@@ -582,68 +669,81 @@ export function StatesDistrictsSection({
         )
       ) : citiesLoading ? (
         <Skeleton className="h-64 rounded-2xl" />
+      ) : filteredDistrictCards.length === 0 ? (
+        <Card className="border-white/10 bg-white/[0.02]">
+          <CardContent className="p-10 text-center text-xs text-white/45">
+            No districts match your current search or filter criteria.
+          </CardContent>
+        </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-          {filteredDistrictCards.map((d: any) => (
-            <Card key={d.id} className="border-white/10 bg-white/[0.02]">
-              <CardContent className="p-4 space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-bold text-white truncate">{d.displayName || d.name}</h3>
-                    <p className="text-[11px] text-white/45">{d.state}</p>
+          {filteredDistrictCards.map((d: any) => {
+            const effOk = Boolean(d.effectiveIsActive ?? (d.isActive && d.parentStateActive && !d.maintenanceMode && d.launchStatus === 'LAUNCHED'));
+            return (
+              <Card key={d.id} className="border-white/10 bg-white/[0.02]">
+                <CardContent className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-white truncate">{d.displayName || d.name}</h3>
+                      <p className="text-[11px] text-white/45">{d.state} • {d.launchStatus}</p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <Badge variant={d.isActive ? 'success' : 'secondary'} className="text-[9px]">
+                        Config: {d.isActive ? 'ON' : 'OFF'}
+                      </Badge>
+                      <Badge variant={effOk ? 'success' : 'warning'} className="text-[9px]">
+                        Effective: {effOk ? 'ACTIVE' : !d.parentStateActive ? 'STATE OFF' : d.maintenanceMode ? 'MAINTENANCE' : 'OFF'}
+                      </Badge>
+                    </div>
                   </div>
-                  <div className="flex flex-col items-end gap-1 shrink-0">
-                    <Badge variant={d.isActive ? 'success' : 'secondary'} className="text-[9px]">
-                      Config: {d.isActive ? 'ON' : 'OFF'}
-                    </Badge>
-                    <Badge variant={d.isActive && d.parentStateActive ? 'success' : 'warning'} className="text-[9px]">
-                      Effective: {d.isActive && d.parentStateActive ? 'ACTIVE' : 'OFF'}
-                    </Badge>
+                  <div className="grid grid-cols-4 gap-2 text-center bg-black/25 rounded-xl p-2">
+                    <div>
+                      <p className="text-[10px] text-white/40">Towns</p>
+                      <p className="text-xs font-bold text-white">{d.townsCount ?? 0}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-white/40">Localities</p>
+                      <p className="text-xs font-bold text-white">{d.realLocalitiesCount ?? 0}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-white/40">Areas</p>
+                      <p className="text-xs font-bold text-white">{d.effectiveActiveLocalitiesCount ?? 0}/{d.serviceAreasCount ?? d.localitiesCount ?? 0}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-white/40">PINs</p>
+                      <p className="text-xs font-bold text-white">{d.postalCodesCount ?? 0}</p>
+                    </div>
                   </div>
-                </div>
-                <div className="grid grid-cols-3 gap-2 text-center bg-black/25 rounded-xl p-2">
-                  <div>
-                    <p className="text-[10px] text-white/40">Towns</p>
-                    <p className="text-xs font-bold text-white">{d.townsCount ?? 0}</p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] text-white/40">Areas</p>
-                    <p className="text-xs font-bold text-white">{d.localitiesCount ?? 0}</p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] text-white/40">PINs</p>
-                    <p className="text-xs font-bold text-white">{d.postalCodesCount ?? 0}</p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button size="sm" className="flex-1" onClick={() => onSelectDistrict(d.id)}>
-                    Manage District
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => onOpenMapForDistrict(d.id)}>
-                    Map
-                  </Button>
-                  {canManage && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        showConfirm({
-                          title: `Delete District "${d.name}"?`,
-                          message: 'Deleting a district removes its towns and service areas.',
-                          confirmText: 'Delete',
-                          onConfirm: () => {
-                            deleteDistrictMutation.mutate(d.id);
-                          },
-                        })
-                      }
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-rose-400" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" className="flex-1" onClick={() => onSelectDistrict(d.id)}>
+                      Manage District
                     </Button>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+                    <Button size="sm" variant="outline" onClick={() => onOpenMapForDistrict(d.id)}>
+                      Map
+                    </Button>
+                    {canManage && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          showConfirm({
+                            title: `Delete District "${d.name}"?`,
+                            message: 'Deleting a district removes its towns and service areas.',
+                            confirmText: 'Delete',
+                            onConfirm: () => {
+                              deleteDistrictMutation.mutate(d.id);
+                            },
+                          })
+                        }
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-rose-400" />
+                      </Button>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
       )}
 
@@ -654,7 +754,10 @@ export function StatesDistrictsSection({
         submitting={toggleCommitMutation.isPending}
         reason={previewReason}
         onReasonChange={setPreviewReason}
-        onClose={() => setPreviewOpen(false)}
+        onClose={() => {
+          setPreviewOpen(false);
+          setPendingToggle(null);
+        }}
         onConfirm={() => toggleCommitMutation.mutate()}
       />
     </div>
@@ -670,15 +773,32 @@ function DistrictDetailView({
 }: {
   districtId: string;
   onBack: () => void;
-  onOpenMap: () => void;
+  onOpenMap: (areaId?: string) => void;
   onNavigate: (section: string) => void;
-  onInitiateToggle: (targetIsActive: boolean) => void;
+  onInitiateToggle: (entityType: 'DISTRICT' | 'TOWN' | 'LOCALITY' | 'SERVICE_AREA', entityId: string, targetIsActive: boolean) => void;
 }) {
   const qc = useQueryClient();
   const { showToast } = useUIStore();
   const { can } = usePermissions();
   const { canWriteInScope, isReadOnly } = useRegionPermissions();
   const canManage = can('locations.districts.manage') && canWriteInScope && !isReadOnly;
+
+  const [activeActionPanel, setActiveActionPanel] = useState<'none' | 'town' | 'locality' | 'area' | 'edit'>('none');
+  const [townName, setTownName] = useState('');
+  const [localityName, setLocalityName] = useState('');
+  const [localityTownId, setLocalityTownId] = useState('');
+  const [localityPins, setLocalityPins] = useState('');
+  const [areaName, setAreaName] = useState('');
+  const [areaTownId, setAreaTownId] = useState('');
+  const [areaLocalityId, setAreaLocalityId] = useState('');
+  const [areaPins, setAreaPins] = useState('');
+  const [areaPriority, setAreaPriority] = useState('0');
+
+  // District Edit form
+  const [editDisplayName, setEditDisplayName] = useState('');
+  const [editLaunchStatus, setEditLaunchStatus] = useState('LAUNCHED');
+  const [editMaintenance, setEditMaintenance] = useState(false);
+  const [editComingSoonMsg, setEditComingSoonMsg] = useState('');
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['district-details', districtId],
@@ -698,7 +818,76 @@ function DistrictDetailView({
     },
     onSuccess: () => {
       invalidateGeographyQueries(qc);
-      showToast('Role availability updated.', 'success');
+      showToast('Channel availability updated.', 'success');
+    },
+    onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
+  });
+
+  const addTownMutation = useMutation({
+    mutationFn: () => cityApi.createCityTown(districtId, { name: townName.trim(), isActive: false }),
+    onSuccess: () => {
+      invalidateGeographyQueries(qc);
+      setTownName('');
+      setActiveActionPanel('none');
+      showToast('Town created (disabled until enabled by admin).', 'success');
+    },
+    onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
+  });
+
+  const addLocalityMutation = useMutation({
+    mutationFn: () =>
+      cityApi.createLocality(districtId, {
+        name: localityName.trim(),
+        cityTownId: localityTownId || null,
+        postalCodes: localityPins,
+        isActive: false,
+      }),
+    onSuccess: () => {
+      invalidateGeographyQueries(qc);
+      setLocalityName('');
+      setLocalityPins('');
+      setActiveActionPanel('none');
+      showToast('Locality created (disabled until enabled by admin).', 'success');
+    },
+    onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
+  });
+
+  const addAreaMutation = useMutation({
+    mutationFn: () =>
+      cityApi.createServiceArea(districtId, {
+        name: areaName.trim(),
+        cityTownId: areaTownId || null,
+        localityId: areaLocalityId || null,
+        postalCodes: areaPins,
+        priority: Number(areaPriority) || 0,
+        isActive: false,
+      }),
+    onSuccess: () => {
+      invalidateGeographyQueries(qc);
+      setAreaName('');
+      setAreaPins('');
+      setAreaPriority('0');
+      setActiveActionPanel('none');
+      showToast('Service area created. Draw and publish its polygon on Coverage Map to activate.', 'success');
+    },
+    onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
+  });
+
+  const updateDistrictSettingsMutation = useMutation({
+    mutationFn: async () => {
+      await cityApi.updateGeneralSettings(districtId, {
+        displayName: editDisplayName.trim() || undefined,
+        launchStatus: editLaunchStatus,
+        maintenanceMode: editMaintenance,
+      });
+      await cityApi.updateLaunchConfig(districtId, {
+        comingSoonMessage: editComingSoonMsg.trim() || null,
+      });
+    },
+    onSuccess: () => {
+      invalidateGeographyQueries(qc);
+      setActiveActionPanel('none');
+      showToast('District configuration saved.', 'success');
     },
     onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
   });
@@ -709,7 +898,7 @@ function DistrictDetailView({
       <Card className="border-rose-500/20 bg-rose-500/5">
         <CardContent className="p-6 space-y-3">
           <Button size="sm" variant="outline" onClick={onBack}>
-            <ArrowLeft className="h-3.5 w-3.5 mr-1.5" /> Back to States & Districts
+            <ArrowLeft className="h-3.5 w-3.5 mr-1.5" /> Back to Districts
           </Button>
           <p className="text-xs text-rose-300">Unable to load district details.</p>
         </CardContent>
@@ -722,71 +911,298 @@ function DistrictDetailView({
   const coverage = data.coverageAnalysis || {};
   const assignedAdmins: any[] = data.assignedAdmins || [];
   const auditLogs: any[] = auditData?.logs || [];
+  const towns: any[] = d.cityTowns || [];
+  const localities: any[] = d.localities || [];
+  const serviceAreas: any[] = d.serviceAreas || [];
+
+  const openEditPanel = () => {
+    setEditDisplayName(d.displayName || d.name || '');
+    setEditLaunchStatus(d.launchStatus || 'LAUNCHED');
+    setEditMaintenance(Boolean(d.maintenanceMode));
+    setEditComingSoonMsg(d.comingSoonMessage || '');
+    setActiveActionPanel((p) => (p === 'edit' ? 'none' : 'edit'));
+  };
 
   return (
     <div className="space-y-4 min-w-0">
-      {/* Header Bar */}
+      {/* Header & Straightforward Actions */}
       <Card className="border-white/10 bg-white/[0.02]">
-        <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="ghost" onClick={onBack}>
-                <ArrowLeft className="h-3.5 w-3.5 mr-1" /> Back
-              </Button>
-              <h2 className="text-lg font-bold text-white">{overview.districtName || d.name}</h2>
-              <Badge variant="outline" className="text-[10px]">{d.state}</Badge>
-              <Badge variant={d.isActive ? 'success' : 'secondary'} className="text-[10px]">
-                Config: {d.isActive ? 'ENABLED' : 'DISABLED'}
-              </Badge>
-              <Badge
-                variant={overview.effectiveStatus === 'LAUNCHED' ? 'success' : 'warning'}
-                className="text-[10px]"
-              >
-                Effective: {overview.effectiveStatus}
-              </Badge>
+        <CardContent className="p-4 space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="ghost" onClick={onBack}>
+                  <ArrowLeft className="h-3.5 w-3.5 mr-1" /> All Districts
+                </Button>
+                <h2 className="text-lg font-bold text-white">{overview.districtName || d.name}</h2>
+                <Badge variant="outline" className="text-[10px]">State: {d.state}</Badge>
+                <Badge variant={d.isActive ? 'success' : 'secondary'} className="text-[10px]">
+                  Configured: {d.isActive ? 'ENABLED' : 'DISABLED'}
+                </Badge>
+                <Badge
+                  variant={overview.effectiveStatus === 'LAUNCHED' ? 'success' : 'warning'}
+                  className="text-[10px]"
+                >
+                  Effective: {overview.effectiveStatus}
+                </Badge>
+              </div>
+              <p className="text-xs text-white/50">
+                {!data.isParentStateActive
+                  ? `Blocked because parent state ${d.state} is disabled.`
+                  : !d.isActive
+                  ? 'District master toggle is OFF — all child towns, localities, and service areas are suspended.'
+                  : d.maintenanceMode
+                  ? 'District is in Maintenance Mode.'
+                  : d.launchStatus !== 'LAUNCHED'
+                  ? `Launch status is ${d.launchStatus} (must be LAUNCHED to serve customers).`
+                  : 'District is live. Serviceability requires an enabled Town, Locality, Service Area, and Published Polygon.'}
+              </p>
             </div>
-            <p className="text-xs text-white/50">
-              {overview.townsCount ?? 0} towns • {(d.localities || []).length} localities • {overview.serviceAreasCount ?? 0} service areas ({overview.effectivelyActiveServiceAreasCount ?? 0} effective active) • {overview.uniquePostalCodesCount ?? 0} PIN codes
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <Button size="sm" variant="outline" onClick={onOpenMap}>
-              <MapIcon className="h-3.5 w-3.5 mr-1.5" /> Open Coverage Map
-            </Button>
-            {canManage && (
-              <Button
-                size="sm"
-                variant={d.isActive ? 'destructive' : 'default'}
-                onClick={() => onInitiateToggle(!d.isActive)}
-              >
-                {d.isActive ? 'Disable District' : 'Enable District'}
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button size="sm" variant="outline" onClick={() => onOpenMap()} title="View and edit service-area polygons on map">
+                <MapIcon className="h-3.5 w-3.5 mr-1.5" /> View Coverage
               </Button>
-            )}
+              <Button size="sm" variant="outline" onClick={() => onNavigate('diagnostics')} title="Test exact coordinates for this district">
+                <Compass className="h-3.5 w-3.5 mr-1.5" /> View Diagnostics
+              </Button>
+              {canManage && (
+                <Button
+                  size="sm"
+                  variant={d.isActive ? 'destructive' : 'default'}
+                  onClick={() => onInitiateToggle('DISTRICT', d.id, !d.isActive)}
+                >
+                  <Power className="h-3.5 w-3.5 mr-1.5" /> {d.isActive ? 'Disable District' : 'Enable District'}
+                </Button>
+              )}
+            </div>
           </div>
+
+          {/* Direct Action Bar with Clear Explanations */}
+          {canManage && (
+            <div className="pt-2 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveActionPanel((p) => (p === 'town' ? 'none' : 'town'))}
+                className="text-left p-2.5 rounded-xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <Plus className="h-3.5 w-3.5 text-sky-400" /> Add Town
+                </div>
+                <p className="text-[10px] text-white/45 mt-0.5">Create a city or town under {d.displayName || d.name}.</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveActionPanel((p) => (p === 'locality' ? 'none' : 'locality'))}
+                className="text-left p-2.5 rounded-xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <Plus className="h-3.5 w-3.5 text-cyan-400" /> Add Locality
+                </div>
+                <p className="text-[10px] text-white/45 mt-0.5">Add a named neighborhood linked to a town & PINs.</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveActionPanel((p) => (p === 'area' ? 'none' : 'area'))}
+                className="text-left p-2.5 rounded-xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <Plus className="h-3.5 w-3.5 text-emerald-400" /> Add Service Area
+                </div>
+                <p className="text-[10px] text-white/45 mt-0.5">Create a polygon-backed delivery zone under a locality.</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={openEditPanel}
+                className="text-left p-2.5 rounded-xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.05] cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                  <Edit3 className="h-3.5 w-3.5 text-purple-400" /> Edit District
+                </div>
+                <p className="text-[10px] text-white/45 mt-0.5">Update display name, launch status, or maintenance.</p>
+              </button>
+            </div>
+          )}
         </CardContent>
       </Card>
 
-      {/* Overview Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5">
+      {/* Inline Action Panels */}
+      {activeActionPanel === 'town' && canManage && (
+        <Card className="border-sky-500/30 bg-sky-500/5">
+          <CardContent className="p-4 flex flex-col sm:flex-row sm:items-end gap-3 text-xs">
+            <div className="flex-1 space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">New Town / City Name</label>
+              <Input value={townName} onChange={(e) => setTownName(e.target.value)} placeholder="e.g. Nanjangud" />
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setActiveActionPanel('none')}>Cancel</Button>
+              <Button size="sm" isLoading={addTownMutation.isPending} disabled={!townName.trim()} onClick={() => addTownMutation.mutate()}>
+                Save Town
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {activeActionPanel === 'locality' && canManage && (
+        <Card className="border-cyan-500/30 bg-cyan-500/5">
+          <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end text-xs">
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">Parent Town</label>
+              <select
+                value={localityTownId}
+                onChange={(e) => setLocalityTownId(e.target.value)}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              >
+                <option value="">District-wide</option>
+                {towns.map((t: any) => (
+                  <option key={t.id} value={t.id}>{t.displayName || t.name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">Locality Name</label>
+              <Input value={localityName} onChange={(e) => setLocalityName(e.target.value)} placeholder="e.g. Vijayanagar" />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">PIN Codes (comma-separated)</label>
+              <div className="flex gap-2">
+                <Input value={localityPins} onChange={(e) => setLocalityPins(e.target.value)} placeholder="570017" />
+                <Button size="sm" isLoading={addLocalityMutation.isPending} disabled={!localityName.trim()} onClick={() => addLocalityMutation.mutate()}>
+                  Save
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setActiveActionPanel('none')}>Cancel</Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {activeActionPanel === 'area' && canManage && (
+        <Card className="border-emerald-500/30 bg-emerald-500/5">
+          <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end text-xs">
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">Parent Town</label>
+              <select
+                value={areaTownId}
+                onChange={(e) => {
+                  setAreaTownId(e.target.value);
+                  setAreaLocalityId('');
+                }}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              >
+                <option value="">District-wide</option>
+                {towns.map((t: any) => (
+                  <option key={t.id} value={t.id}>{t.displayName || t.name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">Parent Locality</label>
+              <select
+                value={areaLocalityId}
+                onChange={(e) => setAreaLocalityId(e.target.value)}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              >
+                <option value="">Select locality...</option>
+                {localities
+                  .filter((l: any) => !areaTownId || l.cityTownId === areaTownId)
+                  .map((l: any) => (
+                    <option key={l.id} value={l.id}>{l.displayName || l.name}</option>
+                  ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">Service Area Name</label>
+              <Input value={areaName} onChange={(e) => setAreaName(e.target.value)} placeholder="e.g. Vijayanagar Stage 2" />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">PINs & Priority</label>
+              <div className="flex gap-1.5">
+                <Input value={areaPins} onChange={(e) => setAreaPins(e.target.value)} placeholder="570017" />
+                <Input type="number" value={areaPriority} onChange={(e) => setAreaPriority(e.target.value)} className="w-20" />
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setActiveActionPanel('none')}>Cancel</Button>
+              <Button size="sm" isLoading={addAreaMutation.isPending} disabled={!areaName.trim()} onClick={() => addAreaMutation.mutate()}>
+                Create Zone
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {activeActionPanel === 'edit' && canManage && (
+        <Card className="border-purple-500/30 bg-purple-500/5">
+          <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end text-xs">
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">Display Name</label>
+              <Input value={editDisplayName} onChange={(e) => setEditDisplayName(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">Launch Status</label>
+              <select
+                value={editLaunchStatus}
+                onChange={(e) => setEditLaunchStatus(e.target.value)}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              >
+                <option value="LAUNCHED">LAUNCHED (Operational)</option>
+                <option value="COMING_SOON">COMING_SOON</option>
+                <option value="PLANNED">PLANNED</option>
+                <option value="MAINTENANCE">MAINTENANCE</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] uppercase font-bold text-white/50 block">Customer Notice</label>
+              <Input value={editComingSoonMsg} onChange={(e) => setEditComingSoonMsg(e.target.value)} placeholder="Optional message..." />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-white/75 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editMaintenance}
+                  onChange={(e) => setEditMaintenance(e.target.checked)}
+                />
+                <span>Maintenance</span>
+              </label>
+              <div className="flex gap-2">
+                <Button size="sm" variant="ghost" onClick={() => setActiveActionPanel('none')}>Cancel</Button>
+                <Button size="sm" isLoading={updateDistrictSettingsMutation.isPending} onClick={() => updateDistrictSettingsMutation.mutate()}>
+                  Save Changes
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Coverage Summary Stats */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02]">
           <p className="text-[10px] text-white/45 uppercase">Towns</p>
-          <p className="text-lg font-bold text-white">{overview.townsCount ?? 0}</p>
+          <p className="text-lg font-bold text-white">{towns.length}</p>
         </div>
         <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02]">
           <p className="text-[10px] text-white/45 uppercase">Localities</p>
-          <p className="text-lg font-bold text-white">{(d.localities || []).length}</p>
+          <p className="text-lg font-bold text-white">{localities.length}</p>
         </div>
         <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02]">
           <p className="text-[10px] text-white/45 uppercase">Service Areas</p>
-          <p className="text-lg font-bold text-white">{overview.serviceAreasCount ?? 0}</p>
+          <p className="text-lg font-bold text-white">
+            {serviceAreas.filter((a) => a.effectiveIsActive).length}/{serviceAreas.length}
+          </p>
         </div>
         <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02]">
           <p className="text-[10px] text-white/45 uppercase">Missing Polygons</p>
           <p className="text-lg font-bold text-amber-300">{coverage.missingBoundariesCount ?? 0}</p>
         </div>
         <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02]">
-          <p className="text-[10px] text-white/45 uppercase">Customers</p>
-          <p className="text-lg font-bold text-white">{overview.customerCount ?? 0}</p>
+          <p className="text-[10px] text-white/45 uppercase">PIN Codes</p>
+          <p className="text-lg font-bold text-white">{overview.uniquePostalCodesCount ?? 0}</p>
         </div>
         <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02]">
           <p className="text-[10px] text-white/45 uppercase">Active Shops</p>
@@ -794,9 +1210,8 @@ function DistrictDetailView({
         </div>
       </div>
 
-      {/* Stacked Responsive Detail Sections (NO horizontal tabs!) */}
+      {/* Channel Availability + Assigned Admins & PINs */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Channel Enablement */}
         <Card className="border-white/10 bg-white/[0.02]">
           <CardHeader className="pb-2">
             <CardTitle className="text-xs font-bold uppercase tracking-wider text-white/75">
@@ -804,12 +1219,12 @@ function DistrictDetailView({
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-2.5 text-xs">
-            <div className="flex items-center justify-between p-2.5 rounded-xl bg-black/25 border border-white/5">
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-black/25 border border-white/5">
               <span>Customer Ordering & Browsing</span>
               <Button
                 size="sm"
                 variant={d.isCustomerEnabled ? 'default' : 'outline'}
-                disabled={!canManage}
+                disabled={!canManage || roleToggleMutation.isPending}
                 onClick={() =>
                   roleToggleMutation.mutate({
                     type: 'customer',
@@ -820,12 +1235,12 @@ function DistrictDetailView({
                 {d.isCustomerEnabled ? 'Enabled' : 'Disabled'}
               </Button>
             </div>
-            <div className="flex items-center justify-between p-2.5 rounded-xl bg-black/25 border border-white/5">
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-black/25 border border-white/5">
               <span>Seller Registration & Shops</span>
               <Button
                 size="sm"
                 variant={d.isSellerEnabled ? 'default' : 'outline'}
-                disabled={!canManage}
+                disabled={!canManage || roleToggleMutation.isPending}
                 onClick={() =>
                   roleToggleMutation.mutate({
                     type: 'seller',
@@ -836,12 +1251,12 @@ function DistrictDetailView({
                 {d.isSellerEnabled ? 'Enabled' : 'Disabled'}
               </Button>
             </div>
-            <div className="flex items-center justify-between p-2.5 rounded-xl bg-black/25 border border-white/5">
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-black/25 border border-white/5">
               <span>Delivery Fleet Operations</span>
               <Button
                 size="sm"
                 variant={d.isDeliveryEnabled ? 'default' : 'outline'}
-                disabled={!canManage}
+                disabled={!canManage || roleToggleMutation.isPending}
                 onClick={() =>
                   roleToggleMutation.mutate({
                     type: 'delivery',
@@ -855,7 +1270,6 @@ function DistrictDetailView({
           </CardContent>
         </Card>
 
-        {/* Assigned Administrators & PIN Codes */}
         <Card className="border-white/10 bg-white/[0.02]">
           <CardHeader className="pb-2 flex flex-row items-center justify-between">
             <CardTitle className="text-xs font-bold uppercase tracking-wider text-white/75 flex items-center gap-1.5">
@@ -897,47 +1311,127 @@ function DistrictDetailView({
         </Card>
       </div>
 
-      {/* Child Management Quick Navigation */}
-      <Card className="border-white/10 bg-white/[0.02]">
-        <CardHeader className="pb-2 flex flex-row flex-wrap items-center justify-between gap-2">
-          <CardTitle className="text-xs font-bold uppercase tracking-wider text-white/75">
-            Child Towns, Localities & Service Areas
-          </CardTitle>
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={() => onNavigate('towns')}>Manage Towns</Button>
-            <Button size="sm" variant="outline" onClick={() => onNavigate('localities')}>Manage Localities</Button>
-            <Button size="sm" variant="outline" onClick={() => onNavigate('areas')}>Manage Service Areas</Button>
-          </div>
-        </CardHeader>
-        <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-          <div className="space-y-1.5">
-            <p className="text-[10px] uppercase text-white/45 font-bold">Cities / Towns ({(d.cityTowns || []).length})</p>
-            <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
-              {(d.cityTowns || []).map((t: any) => (
-                <div key={t.id} className="flex items-center justify-between p-2 rounded-lg bg-black/25">
-                  <span className="text-white/90 truncate">{t.displayName || t.name}</span>
-                  <Badge variant={t.effectiveIsActive ? 'success' : 'secondary'} className="text-[9px] shrink-0">
-                    {t.effectiveIsActive ? 'Effective ON' : t.effectiveReason}
-                  </Badge>
+      {/* Towns, Localities, and Service Areas with Direct Controls */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Towns */}
+        <Card className="border-white/10 bg-white/[0.02]">
+          <CardHeader className="pb-2 flex flex-row items-center justify-between">
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-white/75">
+              Cities / Towns ({towns.length})
+            </CardTitle>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate('towns')} className="text-[11px]">
+              Open All
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-1.5 text-xs max-h-72 overflow-y-auto">
+            {towns.length === 0 ? (
+              <p className="text-white/40">No towns added yet.</p>
+            ) : (
+              towns.map((t: any) => (
+                <div key={t.id} className="p-2 rounded-lg bg-black/25 border border-white/5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-white/90 font-medium truncate">{t.displayName || t.name}</p>
+                    <p className="text-[10px] text-white/45 truncate">
+                      {t.effectiveIsActive ? 'Effective: LIVE' : t.effectiveReason}
+                    </p>
+                  </div>
+                  {canManage && (
+                    <Button
+                      size="sm"
+                      variant={t.isActive ? 'outline' : 'default'}
+                      onClick={() => onInitiateToggle('TOWN', t.id, !t.isActive)}
+                      className="h-7 px-2 text-[11px] shrink-0"
+                    >
+                      {t.isActive ? 'Disable' : 'Enable'}
+                    </Button>
+                  )}
                 </div>
-              ))}
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-[10px] uppercase text-white/45 font-bold">Service Areas ({(d.serviceAreas || []).length})</p>
-            <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
-              {(d.serviceAreas || []).map((sa: any) => (
-                <div key={sa.id} className="flex items-center justify-between gap-2 p-2 rounded-lg bg-black/25">
-                  <span className="text-white/90 truncate">{sa.name} ({(sa.geometries || []).length} poly)</span>
-                  <Badge variant={sa.effectiveIsActive ? 'success' : 'secondary'} className="text-[9px] shrink-0">
-                    {sa.effectiveIsActive ? 'Effective ON' : sa.effectiveReason}
-                  </Badge>
+              ))
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Localities */}
+        <Card className="border-white/10 bg-white/[0.02]">
+          <CardHeader className="pb-2 flex flex-row items-center justify-between">
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-white/75">
+              Localities ({localities.length})
+            </CardTitle>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate('localities')} className="text-[11px]">
+              Open All
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-1.5 text-xs max-h-72 overflow-y-auto">
+            {localities.length === 0 ? (
+              <p className="text-white/40">No localities added yet.</p>
+            ) : (
+              localities.map((loc: any) => (
+                <div key={loc.id} className="p-2 rounded-lg bg-black/25 border border-white/5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-white/90 font-medium truncate">{loc.displayName || loc.name}</p>
+                    <p className="text-[10px] text-white/45 truncate">
+                      {loc.parentTownName ? `${loc.parentTownName} • ` : ''}{loc.effectiveIsActive ? 'Effective: LIVE' : loc.effectiveReason}
+                    </p>
+                  </div>
+                  {canManage && (
+                    <Button
+                      size="sm"
+                      variant={loc.isActive ? 'outline' : 'default'}
+                      onClick={() => onInitiateToggle('LOCALITY', loc.id, !loc.isActive)}
+                      className="h-7 px-2 text-[11px] shrink-0"
+                    >
+                      {loc.isActive ? 'Disable' : 'Enable'}
+                    </Button>
+                  )}
                 </div>
-              ))}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+              ))
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Service Areas */}
+        <Card className="border-white/10 bg-white/[0.02]">
+          <CardHeader className="pb-2 flex flex-row items-center justify-between">
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-white/75">
+              Service Areas ({serviceAreas.length})
+            </CardTitle>
+            <Button size="sm" variant="ghost" onClick={() => onNavigate('areas')} className="text-[11px]">
+              Open All
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-1.5 text-xs max-h-72 overflow-y-auto">
+            {serviceAreas.length === 0 ? (
+              <p className="text-white/40">No service areas configured yet.</p>
+            ) : (
+              serviceAreas.map((sa: any) => (
+                <div key={sa.id} className="p-2 rounded-lg bg-black/25 border border-white/5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-white/90 font-medium truncate">{sa.name}</p>
+                    <p className="text-[10px] text-white/45 truncate">
+                      {sa.polygonStatus || 'MISSING'} • {sa.effectiveIsActive ? 'LIVE' : sa.effectiveReason}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button size="sm" variant="ghost" onClick={() => onOpenMap(sa.id)} className="h-7 px-2 text-[11px]">
+                      Map
+                    </Button>
+                    {canManage && (
+                      <Button
+                        size="sm"
+                        variant={sa.isActive ? 'outline' : 'default'}
+                        onClick={() => onInitiateToggle('SERVICE_AREA', sa.id, !sa.isActive)}
+                        className="h-7 px-2 text-[11px]"
+                      >
+                        {sa.isActive ? 'Disable' : 'Enable'}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       {/* Recent District Changes */}
       <Card className="border-white/10 bg-white/[0.02]">

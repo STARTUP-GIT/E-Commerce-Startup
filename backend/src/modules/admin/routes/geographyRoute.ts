@@ -6,6 +6,7 @@ import {
     deletePincode,
     getGeographyOverview,
     getGeographySettings,
+    getMasterGeographyTable,
     getMyRegionPermissions,
     listAssignableAdmins,
     listGeographyAuditLogs,
@@ -35,6 +36,7 @@ const MANAGE_PERMS = [
 ] as const;
 
 router.get("/overview", requirePermission(...VIEW_PERMS), getGeographyOverview);
+router.get("/master-table", requirePermission(...VIEW_PERMS), getMasterGeographyTable);
 router.post("/preview-impact", requirePermission(...VIEW_PERMS), previewConfigurationImpact);
 router.post("/polygons/validate", requirePermission(...VIEW_PERMS), validatePolygonPayload);
 

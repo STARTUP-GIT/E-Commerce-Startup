@@ -130,7 +130,15 @@ function LocationChip({ profile, short }: { profile: ProfileResponse | undefined
           ? 'Verify pin'
           : availabilityStatus === 'LOCATION_REQUIRED'
             ? 'Select location'
-            : 'Coming soon';
+            : availabilityStatus === 'DISABLED'
+              ? 'Area disabled'
+              : availabilityStatus === 'UNCONFIGURED'
+                ? 'Outside coverage'
+                : availabilityStatus === 'SERVICEABILITY_CHECK_FAILED' ||
+                    availabilityStatus === 'LOCATION_UNAVAILABLE' ||
+                    availabilityStatus === 'ADDRESS_RESOLUTION_FAILED'
+                  ? 'Check failed'
+                  : 'Coming soon';
 
   const statusDotClass = !hasLocation
     ? 'bg-white/40'

@@ -28,17 +28,17 @@ export const getEnabledDistricts = async (req: Request, res: Response) => {
             return res.status(400).json({ message: "stateId or state query parameter is required" });
         }
 
-        let state: { id: string; name: string } | null = null;
+        let state: { id: string; name: string; isActive: boolean } | null = null;
 
         if (stateId) {
             state = await prisma.state.findUnique({
                 where: { id: stateId },
-                select: { id: true, name: true },
+                select: { id: true, name: true, isActive: true },
             });
         } else if (stateName) {
             state = await prisma.state.findFirst({
                 where: { name: { equals: stateName.trim(), mode: "insensitive" } },
-                select: { id: true, name: true },
+                select: { id: true, name: true, isActive: true },
             });
         }
 
@@ -46,10 +46,17 @@ export const getEnabledDistricts = async (req: Request, res: Response) => {
             return res.status(404).json({ message: "State not found" });
         }
 
+        if (!state.isActive) {
+            return res.status(200).json([]);
+        }
+
         const districts = await prisma.city.findMany({
             where: {
                 state: { equals: state.name, mode: "insensitive" },
                 isActive: true,
+                maintenanceMode: false,
+                launchStatus: "LAUNCHED",
+                isSellerEnabled: true,
             },
             select: { id: true, name: true },
             orderBy: { name: "asc" },

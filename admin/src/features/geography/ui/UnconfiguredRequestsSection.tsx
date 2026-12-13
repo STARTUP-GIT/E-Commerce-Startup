@@ -86,7 +86,7 @@ export function UnconfiguredRequestsSection({
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+            className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
           >
             <option value="">All Statuses</option>
             <option value="PENDING">PENDING</option>
@@ -105,7 +105,7 @@ export function UnconfiguredRequestsSection({
               <select
                 value={promoteDistrictId}
                 onChange={(e) => setPromoteDistrictId(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
               >
                 <option value="">Select district...</option>
                 {districts.map((d) => (
@@ -195,8 +195,17 @@ export function UnconfiguredRequestsSection({
                     >
                       Dismiss
                     </Button>
-                    {districts[0]?.id && (
-                      <Button size="sm" variant="ghost" onClick={() => onOpenMapForDistrict(districts[0].id)}>
+                    {(districts.find((d) => d.name.toLowerCase() === String(r.district || '').toLowerCase())?.id || districts[0]?.id) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          const targetDist =
+                            districts.find((d) => d.name.toLowerCase() === String(r.district || '').toLowerCase())?.id ||
+                            districts[0]?.id;
+                          if (targetDist) onOpenMapForDistrict(targetDist);
+                        }}
+                      >
                         Open Map
                       </Button>
                     )}

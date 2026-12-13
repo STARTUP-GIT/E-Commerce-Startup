@@ -82,8 +82,9 @@ export const getCities = async (req: Request, res: Response) => {
         const [cities, states, configurationVersion] = await Promise.all([
             prisma.city.findMany({
                 include: {
-                    cityTowns: { select: { id: true, isActive: true } },
-                    serviceAreas: { select: { id: true, isActive: true, cityTownId: true, postalCodes: true } },
+                    cityTowns: { select: { id: true, isActive: true, launchStatus: true } },
+                    localities: { select: { id: true, isActive: true } },
+                    serviceAreas: { select: { id: true, isActive: true, cityTownId: true, localityId: true, postalCodes: true } },
                 },
                 orderBy: { name: "asc" },
             }),
@@ -100,10 +101,17 @@ export const getCities = async (req: Request, res: Response) => {
 
         const enrichedCities = visibleCities.map((c: any) => {
             const towns = c.cityTowns || [];
+            const realLocalities = c.localities || [];
             const areas = c.serviceAreas || [];
-            const townActiveMap = new Map(towns.map((t: any) => [t.id, t.isActive]));
+            const townActiveMap = new Map(
+                towns.map((t: any) => [
+                    t.id,
+                    Boolean(t.isActive && t.launchStatus !== "COMING_SOON" && t.launchStatus !== "PLANNED" && t.launchStatus !== "MAINTENANCE"),
+                ])
+            );
+            const locActiveMap = new Map(realLocalities.map((l: any) => [l.id, Boolean(l.isActive)]));
             const parentStateActive = stateActiveMap.has(c.state.toLowerCase()) ? stateActiveMap.get(c.state.toLowerCase()) : true;
-            const districtOperational = Boolean(parentStateActive && c.isActive && !c.maintenanceMode);
+            const districtOperational = Boolean(parentStateActive && c.isActive && !c.maintenanceMode && c.launchStatus === "LAUNCHED");
 
             const uniquePins = new Set<string>();
             let effectiveActiveAreasCount = 0;
@@ -112,17 +120,22 @@ export const getCities = async (req: Request, res: Response) => {
                     if (pin) uniquePins.add(String(pin));
                 }
                 const parentTownActive = a.cityTownId ? (townActiveMap.get(a.cityTownId) ?? true) : true;
-                if (districtOperational && parentTownActive && a.isActive) {
+                const parentLocActive = a.localityId ? (locActiveMap.get(a.localityId) ?? true) : true;
+                if (districtOperational && parentTownActive && parentLocActive && a.isActive) {
                     effectiveActiveAreasCount++;
                 }
             }
 
-            const { cityTowns: _ct, serviceAreas: _sa, ...rest } = c;
+            const { cityTowns: _ct, localities: _loc, serviceAreas: _sa, ...rest } = c;
             return {
                 ...rest,
                 parentStateActive,
+                effectiveIsActive: districtOperational,
                 townsCount: towns.length,
                 activeTownsCount: towns.filter((t: any) => t.isActive).length,
+                realLocalitiesCount: realLocalities.length,
+                activeRealLocalitiesCount: realLocalities.filter((l: any) => l.isActive).length,
+                serviceAreasCount: areas.length,
                 localitiesCount: areas.length,
                 activeLocalitiesCount: areas.filter((a: any) => a.isActive).length,
                 disabledLocalitiesCount: areas.filter((a: any) => !a.isActive).length,

@@ -50,8 +50,23 @@ export interface ServiceabilityDetails {
     name: string;
     slug?: string;
     locality?: string | null;
+    localityName?: string | null;
     geometryType?: string | null;
     priority?: number;
+  } | null;
+  matchedArea?: {
+    id: string;
+    name: string;
+    localityName?: string | null;
+    priority?: number;
+  } | null;
+  address?: {
+    formattedAddress?: string;
+    locality?: string;
+    city?: string;
+    district?: string;
+    state?: string;
+    pincode?: string;
   } | null;
   resolvedAddress?: {
     formattedAddress?: string;
@@ -68,6 +83,7 @@ export interface ServiceabilityDetails {
   unknownRequestRecorded?: boolean;
   unknownRequestId?: string | null;
   configurationVersion?: number;
+  configVersion?: number;
   message?: string;
 }
 
@@ -325,10 +341,17 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         const updatedState = data.state || state || '';
         const updatedDistrict = data.district || district || '';
         const updatedTown = data.town || town || '';
-        const updatedLocality = data.locality || data.matchedServiceArea?.locality || data.serviceArea || locality || '';
+        const updatedLocality =
+          data.locality ||
+          data.matchedServiceArea?.localityName ||
+          data.matchedServiceArea?.locality ||
+          data.matchedArea?.localityName ||
+          data.serviceArea ||
+          locality ||
+          '';
         const updatedPostalCode = data.postalCode || data.pincode || postalCode || '';
-        const updatedConfigVersion = data.configurationVersion ?? get().configurationVersion;
-        const updatedFormattedAddress = data.resolvedAddress?.formattedAddress || cur.formattedAddress;
+        const updatedConfigVersion = data.configurationVersion ?? data.configVersion ?? get().configurationVersion;
+        const updatedFormattedAddress = data.address?.formattedAddress || data.resolvedAddress?.formattedAddress || cur.formattedAddress;
 
         set({
           isServiceable: serviceable,
@@ -547,9 +570,15 @@ export const useLocationStore = create<LocationState>((set, get) => ({
     const finalState = details?.state || sanitizedState;
     const finalDistrict = details?.district || sanitizedDistrict;
     const finalTown = details?.town || sanitizedTown;
-    const finalLocality = details?.locality || details?.matchedServiceArea?.locality || details?.serviceArea || sanitizedLocality;
+    const finalLocality =
+      details?.locality ||
+      details?.matchedServiceArea?.localityName ||
+      details?.matchedServiceArea?.locality ||
+      details?.matchedArea?.localityName ||
+      details?.serviceArea ||
+      sanitizedLocality;
     const finalPostalCode = details?.postalCode || details?.pincode || sanitizedPostalCode;
-    const finalFormattedAddress = details?.resolvedAddress?.formattedAddress || extra?.formattedAddress;
+    const finalFormattedAddress = details?.address?.formattedAddress || details?.resolvedAddress?.formattedAddress || extra?.formattedAddress;
     // Never misclassify a backend/network error as Coming Soon (UNCONFIGURED)
     const availabilityStatus: AvailabilityStatus = checkSucceeded
       ? normalizeAvailabilityStatus(details?.status, serviceable)
@@ -720,19 +749,45 @@ export const useLocationStore = create<LocationState>((set, get) => ({
         const resolved = data.resolvedLocation || data.place;
         const serviceability = data.serviceability;
 
-        if (resolved || serviceability?.district || serviceability?.matchedServiceArea) {
-          const district = resolved?.district || serviceability?.district || resolved?.city || '';
-          const state = resolved?.state || serviceability?.state || '';
-          const town = resolved?.town || serviceability?.town || '';
+        if (resolved || serviceability?.district || serviceability?.hierarchy?.district?.name || serviceability?.matchedServiceArea || serviceability?.matchedArea) {
+          const district =
+            resolved?.district ||
+            serviceability?.district ||
+            serviceability?.hierarchy?.district?.name ||
+            resolved?.city ||
+            '';
+          const state =
+            resolved?.state ||
+            serviceability?.state ||
+            serviceability?.address?.state ||
+            '';
+          const town =
+            resolved?.town ||
+            serviceability?.town ||
+            serviceability?.hierarchy?.town?.name ||
+            '';
           const locality =
             serviceability?.locality ||
+            serviceability?.hierarchy?.locality?.name ||
+            serviceability?.matchedServiceArea?.localityName ||
+            serviceability?.matchedArea?.localityName ||
             serviceability?.matchedServiceArea?.name ||
+            serviceability?.matchedArea?.name ||
             resolved?.locality ||
             resolved?.sublocality ||
             resolved?.area ||
             resolved?.serviceArea ||
             '';
-          const postalCode = resolved?.postalCode || resolved?.pincode || serviceability?.postalCode || '';
+          const postalCode =
+            resolved?.postalCode ||
+            resolved?.pincode ||
+            serviceability?.postalCode ||
+            serviceability?.address?.pincode ||
+            '';
+          const distId = serviceability?.districtId || serviceability?.hierarchy?.district?.id || resolved?.districtId || null;
+          const tId = serviceability?.townId || serviceability?.hierarchy?.town?.id || resolved?.townId || null;
+          const saId = serviceability?.serviceAreaId || serviceability?.matchedServiceArea?.id || serviceability?.matchedArea?.id || resolved?.serviceAreaId || null;
+          const cfgVer = serviceability?.configurationVersion ?? serviceability?.configVersion ?? get().configurationVersion;
           const isServiceable = serviceability ? Boolean(serviceability.serviceable ?? serviceability.isServiceable) : false;
           const availabilityStatus = normalizeAvailabilityStatus(serviceability?.status, isServiceable);
 
@@ -752,21 +807,21 @@ export const useLocationStore = create<LocationState>((set, get) => ({
             locationError: null,
             locationErrorCode: null,
             actualLocation: {
-              districtId: serviceability?.districtId || resolved?.districtId,
-              townId: serviceability?.townId || resolved?.townId,
-              serviceAreaId: serviceability?.serviceAreaId || resolved?.serviceAreaId,
+              districtId: distId || undefined,
+              townId: tId || undefined,
+              serviceAreaId: saId || undefined,
               state,
               district,
               city: resolved?.city || district,
               town,
-              serviceArea: serviceability?.serviceArea || resolved?.serviceArea || locality,
+              serviceArea: serviceability?.serviceArea || serviceability?.matchedArea?.name || resolved?.serviceArea || locality,
               postalCode,
-              formattedAddress: resolved?.formattedAddress,
+              formattedAddress: resolved?.formattedAddress || serviceability?.address?.formattedAddress,
             },
             confirmedLocation: state && district ? { state, district } : null,
-            selectedDistrictId: serviceability?.districtId || resolved?.districtId || null,
-            selectedTownId: serviceability?.townId || resolved?.townId || null,
-            selectedServiceAreaId: serviceability?.serviceAreaId || resolved?.serviceAreaId || null,
+            selectedDistrictId: distId,
+            selectedTownId: tId,
+            selectedServiceAreaId: saId,
             selectedPlaceId: resolved?.placeId,
             selectedState: state,
             selectedDistrict: district,
@@ -775,10 +830,10 @@ export const useLocationStore = create<LocationState>((set, get) => ({
             selectedNeighbourhood: resolved?.neighbourhood || resolved?.area,
             selectedSublocality: resolved?.sublocality,
             selectedPostalCode: postalCode,
-            formattedAddress: resolved?.formattedAddress,
+            formattedAddress: resolved?.formattedAddress || serviceability?.address?.formattedAddress,
             isServiceable,
             availabilityStatus,
-            configurationVersion: serviceability?.configurationVersion ?? get().configurationVersion,
+            configurationVersion: cfgVer,
             serviceabilityDetails: serviceability || null,
             isDetectingLocation: false,
             isManualSelection: false,
@@ -788,9 +843,9 @@ export const useLocationStore = create<LocationState>((set, get) => ({
 
           try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({
-              districtId: serviceability?.districtId || resolved?.districtId || null,
-              townId: serviceability?.townId || resolved?.townId || null,
-              serviceAreaId: serviceability?.serviceAreaId || resolved?.serviceAreaId || null,
+              districtId: distId,
+              townId: tId,
+              serviceAreaId: saId,
               placeId: resolved?.placeId,
               state,
               district,
@@ -805,9 +860,9 @@ export const useLocationStore = create<LocationState>((set, get) => ({
               locationConfidence: confidence,
               locationSource: 'DEVICE_GPS',
               locationUpdatedAt: timestampIso,
-              formattedAddress: resolved?.formattedAddress,
+              formattedAddress: resolved?.formattedAddress || serviceability?.address?.formattedAddress,
               isManual: false,
-              configurationVersion: serviceability?.configurationVersion ?? null,
+              configurationVersion: cfgVer,
             }));
           } catch {}
           return true;

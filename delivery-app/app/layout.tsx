@@ -8,11 +8,16 @@ import { DynamicFavicon } from "@/components/layout/DynamicFavicon";
 import { OfflineBanner } from "@/components/layout/OfflineBanner";
 
 export async function generateMetadata(): Promise<Metadata> {
+  const fallbackUrl =
+    process.env.NODE_ENV === "production"
+      ? "https://delivery-api.atlasbasket.com"
+      : "http://localhost:3004";
   const backendUrl =
+    process.env.BACKEND_API_URL ||
     process.env.NEXT_PUBLIC_API_URL ||
     process.env.NEXT_PUBLIC_DELIVERY_BACKEND_URL ||
     process.env.API_URL ||
-    "http://localhost:8004";
+    fallbackUrl;
 
   let brandName = "AtlasBasket Delivery";
   let brandFaviconUrl: string | null = null;
@@ -45,7 +50,7 @@ export async function generateMetadata(): Promise<Metadata> {
           apple: brandFaviconUrl,
         }
       : {
-          icon: "/favicon.ico",
+          icon: "/icon.svg",
         },
   };
 }

@@ -14,11 +14,11 @@ import {
   CheckCircle2,
   Compass,
   Database,
-  Globe,
   Layers,
   MapPin,
-  Pin,
+  ShieldAlert,
   ShieldCheck,
+  Table2,
   XCircle,
 } from 'lucide-react';
 
@@ -64,39 +64,35 @@ export function GeographyOverviewSection({
   const recentChanges: any[] = data.recentChanges || [];
   const policy = data.policy || {};
 
-  const metricCards = [
+  const readinessCards = [
     {
-      label: 'Total States',
-      value: m.totalStates ?? 0,
-      sub: `${m.activeStates ?? 0} active`,
-      icon: Globe,
-      target: 'districts',
-    },
-    {
-      label: 'Districts',
-      value: m.totalDistricts ?? 0,
-      sub: `${m.activeDistricts ?? 0} active`,
+      label: 'Configured Districts',
+      value: m.configuredDistricts ?? m.totalDistricts ?? 0,
+      sub: `${m.activeDistricts ?? 0} effectively active • ${m.statesWithDistricts ?? 0} state(s) populated`,
       icon: Building2,
+      tone: 'text-purple-400',
       target: 'districts',
     },
     {
-      label: 'Cities & Towns',
-      value: m.totalTowns ?? 0,
-      sub: `${m.activeTowns ?? 0} active`,
+      label: 'Configured Towns',
+      value: m.configuredTowns ?? m.totalTowns ?? 0,
+      sub: `${m.activeTowns ?? 0} effectively active`,
       icon: MapPin,
+      tone: 'text-sky-400',
       target: 'towns',
     },
     {
-      label: 'Localities',
-      value: m.totalLocalities ?? 0,
-      sub: `${m.activeLocalities ?? 0} active`,
+      label: 'Configured Localities',
+      value: m.configuredLocalities ?? m.totalLocalities ?? 0,
+      sub: `${m.activeLocalities ?? 0} effectively active`,
       icon: Layers,
+      tone: 'text-cyan-400',
       target: 'localities',
     },
     {
       label: 'Active Service Areas',
       value: m.activeServiceAreas ?? 0,
-      sub: `${m.totalServiceAreas ?? 0} total configured`,
+      sub: `Live with valid published polygons`,
       icon: CheckCircle2,
       tone: 'text-emerald-400',
       target: 'areas',
@@ -104,66 +100,85 @@ export function GeographyOverviewSection({
     {
       label: 'Disabled Service Areas',
       value: m.disabledServiceAreas ?? 0,
-      sub: 'Suspended or disabled',
+      sub: `Blocked by own or parent status`,
       icon: XCircle,
       tone: 'text-amber-400',
       target: 'areas',
     },
     {
-      label: 'Configured Polygons',
-      value: m.totalPolygons ?? 0,
-      sub: `${m.draftPolygons ?? 0} unpublished draft(s)`,
+      label: 'Areas Lacking Polygons',
+      value: m.areasWithoutPolygons ?? 0,
+      sub: `${m.draftPolygons ?? 0} unpublished draft(s) • ${m.totalPolygons ?? 0} published`,
       icon: Compass,
+      tone: (m.areasWithoutPolygons ?? 0) > 0 ? 'text-amber-400' : 'text-emerald-400',
       target: 'map',
     },
+  ];
+
+  const healthCards = [
     {
-      label: 'PIN Codes Covered',
-      value: m.pincodesCovered ?? 0,
-      sub: policy.pincodeFallbackEnabled ? 'Fallback policy ON' : 'Reference only',
-      icon: Pin,
-      target: 'pincodes',
-    },
-    {
-      label: 'Unconfigured Requests',
+      label: 'Unserviceable Customer Requests',
       value: m.unconfiguredRequests ?? 0,
-      sub: 'Pending demand signals',
+      sub: 'Customer locations outside active polygons',
       icon: AlertTriangle,
       tone: (m.unconfiguredRequests ?? 0) > 0 ? 'text-rose-400' : 'text-white/70',
       target: 'requests',
     },
     {
-      label: 'Recent Config Changes',
+      label: 'Failing Location Checks (24h)',
+      value: m.failingLocationChecks ?? 0,
+      sub: `Out of ${m.totalLocationChecks24h ?? 0} check(s) in last 24h`,
+      icon: ShieldAlert,
+      tone: (m.failingLocationChecks ?? 0) > 0 ? 'text-amber-400' : 'text-emerald-400',
+      target: 'diagnostics',
+    },
+    {
+      label: 'Config Changes (7d)',
       value: m.recentChangesCount ?? 0,
-      sub: `Config v${data.configVersion ?? 1}`,
+      sub: `Live policy Config v${data.configVersion ?? 1}`,
       icon: Activity,
+      tone: 'text-purple-400',
       target: 'audit',
+    },
+    {
+      label: 'PIN Codes Tracked',
+      value: m.pincodesCovered ?? 0,
+      sub: policy.pincodeFallbackEnabled ? 'PIN fallback ON' : 'Reference metadata only (polygons required)',
+      icon: Table2,
+      tone: 'text-white/75',
+      target: 'pincodes',
     },
   ];
 
   return (
     <div className="space-y-5 min-w-0">
-      {/* Status Banner */}
+      {/* Operational Status Banner */}
       <Card className="border-white/10 bg-white/[0.02]">
         <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
-              <h2 className="text-sm font-bold text-white">AtlasBasket Geography & Serviceability Engine</h2>
+              <h2 className="text-sm font-bold text-white">Geography Operations Overview</h2>
               <Badge variant="outline" className="text-[10px]">
                 Config v{data.configVersion ?? 1}
               </Badge>
               <Badge variant={data.postgisEnabled ? 'success' : 'secondary'} className="text-[10px]">
                 <Database className="h-3 w-3 mr-1" />
-                {data.postgisEnabled ? 'PostGIS ST_Covers Active' : 'Indexed GeoJSON Engine'}
+                {data.postgisEnabled ? 'PostGIS Spatial Active' : 'GeoJSON Spatial Engine'}
               </Badge>
             </div>
             <p className="text-xs text-white/55">
-              Accuracy Policy: Excellent ≤ {policy.excellentAccuracyMeters ?? 20}m • Acceptable ≤ {policy.acceptableAccuracyMeters ?? 50}m • Hard Max ≤ {policy.hardMaxAccuracyMeters ?? 250}m • Boundary Mode: {policy.allowBoundaryPoints !== false ? 'Inclusive (ST_Covers)' : 'Strict Interior (ST_Contains)'}
+              Hierarchy: State → District → City/Town → Locality → Service Area.{' '}
+              {(m.emptyStatesCount ?? 0) > 0 && (
+                <span>
+                  {m.emptyStatesCount} master-data state(s) have zero configured districts and are hidden by default.
+                </span>
+              )}
             </p>
           </div>
           <div className="flex flex-wrap gap-2 shrink-0">
-            <Button size="sm" variant="outline" onClick={() => onNavigate('diagnostics')}>
-              Run Diagnostics
+            <Button size="sm" variant="outline" onClick={() => onNavigate('master')}>
+              <Table2 className="h-3.5 w-3.5 mr-1.5" /> Master Geography Table
             </Button>
             <Button size="sm" onClick={() => onNavigate('map')}>
               Open Coverage Map
@@ -172,29 +187,71 @@ export function GeographyOverviewSection({
         </CardContent>
       </Card>
 
-      {/* Metrics Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
-        {metricCards.map((c) => {
-          const Icon = c.icon;
-          return (
-            <button
-              key={c.label}
-              type="button"
-              onClick={() => onNavigate(c.target)}
-              className="text-left rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.04] hover:border-white/20 transition-all p-4 space-y-2 cursor-pointer min-w-0"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-white/55 truncate">{c.label}</span>
-                <Icon className={`h-4 w-4 shrink-0 ${c.tone || 'text-purple-400'}`} />
-              </div>
-              <p className="text-2xl font-black text-white tracking-tight">{c.value}</p>
-              <p className="text-[11px] text-white/45 truncate">{c.sub}</p>
-            </button>
-          );
-        })}
+      {/* Section 1: Hierarchy & Coverage Readiness */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-white/60">
+            1. Hierarchy & Polygon Readiness (Real Database Counts)
+          </h3>
+          <Button size="sm" variant="ghost" onClick={() => onNavigate('districts')} className="text-xs">
+            Manage Districts →
+          </Button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {readinessCards.map((c) => {
+            const Icon = c.icon;
+            return (
+              <button
+                key={c.label}
+                type="button"
+                onClick={() => onNavigate(c.target)}
+                className="text-left rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.04] hover:border-white/20 transition-all p-4 space-y-1.5 cursor-pointer min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-white/60 truncate">{c.label}</span>
+                  <Icon className={`h-4 w-4 shrink-0 ${c.tone}`} />
+                </div>
+                <p className="text-2xl font-black text-white tracking-tight">{c.value}</p>
+                <p className="text-[11px] text-white/45 break-words">{c.sub}</p>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Recent Configuration Changes */}
+      {/* Section 2: Customer Serviceability & Diagnostics */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-white/60">
+            2. Customer Demand & Location Diagnostics
+          </h3>
+          <Button size="sm" variant="ghost" onClick={() => onNavigate('diagnostics')} className="text-xs">
+            Test a Coordinate →
+          </Button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {healthCards.map((c) => {
+            const Icon = c.icon;
+            return (
+              <button
+                key={c.label}
+                type="button"
+                onClick={() => onNavigate(c.target)}
+                className="text-left rounded-2xl border border-white/10 bg-white/[0.02] hover:bg-white/[0.04] hover:border-white/20 transition-all p-4 space-y-1.5 cursor-pointer min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-white/60 truncate">{c.label}</span>
+                  <Icon className={`h-4 w-4 shrink-0 ${c.tone}`} />
+                </div>
+                <p className="text-2xl font-black text-white tracking-tight">{c.value}</p>
+                <p className="text-[11px] text-white/45 break-words">{c.sub}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Section 3: Recent Configuration Changes */}
       <Card className="border-white/10 bg-white/[0.02]">
         <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">
           <CardTitle className="text-sm font-bold text-white">Recent Configuration Changes</CardTitle>

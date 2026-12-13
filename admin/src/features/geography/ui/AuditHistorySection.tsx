@@ -42,7 +42,7 @@ export function AuditHistorySection() {
           <select
             value={entityType}
             onChange={(e) => setEntityType(e.target.value)}
-            className="h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+            className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
           >
             <option value="">All Entity Types</option>
             <option value="STATE">STATE</option>

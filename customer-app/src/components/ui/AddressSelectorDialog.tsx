@@ -293,16 +293,25 @@ export function AddressSelectorDialog() {
           precomputedServiceability = payload?.serviceability || null;
         }
       }
-      const stateVal = resolved.state || precomputedServiceability?.state || '';
-      const districtVal = resolved.district || precomputedServiceability?.district || resolved.city || '';
+      const stateVal =
+        resolved.state ||
+        precomputedServiceability?.state ||
+        precomputedServiceability?.address?.state ||
+        '';
+      const districtVal =
+        resolved.district ||
+        precomputedServiceability?.district ||
+        precomputedServiceability?.hierarchy?.district?.name ||
+        resolved.city ||
+        '';
       const serviceable = await setLocation(
         null,
         stateVal,
         districtVal,
         true,
-        null,
-        null,
-        null,
+        precomputedServiceability?.hierarchy?.district?.id || null,
+        precomputedServiceability?.hierarchy?.town?.id || null,
+        precomputedServiceability?.matchedArea?.id || null,
         {
           city: resolved.city,
           town: resolved.town,
@@ -312,6 +321,7 @@ export function AddressSelectorDialog() {
           longitude: resolved.longitude ?? resolved.lng,
           formattedAddress: resolved.formattedAddress || place.formattedAddress || place.description,
           placeId: resolved.placeId || place.placeId,
+          locationSource: 'PLACE_SEARCH',
           source: 'CUSTOMER_WEB',
         }
       );

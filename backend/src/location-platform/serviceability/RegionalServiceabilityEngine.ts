@@ -154,7 +154,7 @@ function evaluateAreaHierarchy(
   if (!district || !districtActive) {
     return { effectiveActive: false, blockedReason: "DISABLED_BY_DISTRICT", blockedStatus: "DISABLED", hierarchy };
   }
-  if (district.maintenanceMode) {
+  if (district.maintenanceMode || district.launchStatus === "MAINTENANCE") {
     return { effectiveActive: false, blockedReason: "DISTRICT_MAINTENANCE", blockedStatus: "DISABLED", hierarchy };
   }
   if (district.launchStatus === "COMING_SOON" || district.launchStatus === "PLANNED") {
@@ -171,6 +171,9 @@ function evaluateAreaHierarchy(
   }
   if (town && !town.isActive) {
     return { effectiveActive: false, blockedReason: "DISABLED_BY_CITY_TOWN", blockedStatus: "DISABLED", hierarchy };
+  }
+  if (town && town.launchStatus === "MAINTENANCE") {
+    return { effectiveActive: false, blockedReason: "TOWN_MAINTENANCE", blockedStatus: "DISABLED", hierarchy };
   }
   if (town && (town.launchStatus === "COMING_SOON" || town.launchStatus === "PLANNED")) {
     return { effectiveActive: false, blockedReason: "TOWN_COMING_SOON", blockedStatus: "DISABLED", hierarchy };
@@ -377,9 +380,11 @@ export class RegionalServiceabilityEngine {
       };
     }
 
-    // Check Redis cache keyed by exact coordinates + configVersion + role (never by locality name!)
+    // Check Redis cache keyed by exact coordinates + configVersion + role + accuracy (never by locality name!)
+    const accuracyCachePart =
+      locationSource === "DEVICE_GPS" && accuracyMeters !== null ? String(accuracyMeters) : accuracyTier;
     const cacheKey = coordCheck.valid
-      ? `svc:check:v${configVersion}:${role}:${coordCheck.latitude}:${coordCheck.longitude}:${accuracyTier}:${locationSource}`
+      ? `svc:check:v${configVersion}:${role}:${coordCheck.latitude}:${coordCheck.longitude}:${accuracyCachePart}:${locationSource}`
       : `svc:check:v${configVersion}:${role}:id:${input.serviceAreaId || ''}:${input.localityId || ''}:${input.townId || ''}:${input.districtId || ''}`;
 
     if (!input.bypassCache && isRedisReady()) {
@@ -388,6 +393,29 @@ export class RegionalServiceabilityEngine {
         if (cachedRaw) {
           const cachedParsed = JSON.parse(cachedRaw) as ServiceabilityResponse;
           if (cachedParsed && cachedParsed.configVersion === configVersion) {
+            if (
+              cachedParsed.status === "UNCONFIGURED" &&
+              input.recordUnknown !== false &&
+              role !== "ADMIN" &&
+              cachedParsed.location?.selectedLatitude !== null &&
+              cachedParsed.location?.selectedLongitude !== null
+            ) {
+              LocationRequestService.recordLocationRequest({
+                requestType: role === "SELLER" ? "SELLER" : role === "DELIVERY" ? "DELIVERY" : "CUSTOMER",
+                source: appSource,
+                classification: "UNCONFIGURED",
+                customerId: input.customerId,
+                sellerId: input.sellerId,
+                state: cachedParsed.address?.state || "Unknown",
+                district: cachedParsed.address?.district || cachedParsed.address?.city || undefined,
+                city: cachedParsed.address?.city || undefined,
+                locality: cachedParsed.address?.locality || cachedParsed.address?.neighborhood || undefined,
+                postalCode: cachedParsed.address?.pincode || undefined,
+                placeId: placeId || undefined,
+                latitude: cachedParsed.location.selectedLatitude,
+                longitude: cachedParsed.location.selectedLongitude,
+              }).catch(() => {});
+            }
             const freshResp: ServiceabilityResponse = {
               ...cachedParsed,
               requestId,
@@ -729,7 +757,7 @@ export class RegionalServiceabilityEngine {
             hierarchy: winner.hierarchy,
             configVersion,
             capabilities: {
-              allowCustomerBrowsing: Boolean(winner.effectiveActive ? dist?.allowCustomerBrowsing : dist?.allowCustomerBrowsing),
+              allowCustomerBrowsing: Boolean(winner.effectiveActive && dist?.allowCustomerBrowsing),
               allowCustomerOrdering: Boolean(winner.effectiveActive && dist?.allowCustomerOrdering),
               allowSellerRegistration: Boolean(winner.effectiveActive && dist?.allowSellerRegistration),
               allowShopCreation: Boolean(winner.effectiveActive && dist?.allowShopCreation),
@@ -946,10 +974,18 @@ export class RegionalServiceabilityEngine {
       // EXPLICIT REGION-ID EVALUATION (when no coordinates provided, e.g. rider district/zone selector)
       // ───────────────────────────────────────────────────────────────────────
       if (input.serviceAreaId) {
-        const area = await prisma.serviceArea.findUnique({
-          where: { id: input.serviceAreaId },
-          include: { district: true, cityTown: true, locality: true },
-        });
+        let area: any = null;
+        try {
+          area = await prisma.serviceArea.findUnique({
+            where: { id: input.serviceAreaId },
+            include: { district: true, cityTown: true, locality: true, geometries: true } as any,
+          });
+        } catch {
+          area = await prisma.serviceArea.findUnique({
+            where: { id: input.serviceAreaId },
+            include: { district: true, cityTown: true, locality: true },
+          });
+        }
         if (!area) {
           return {
             success: true,
@@ -969,8 +1005,13 @@ export class RegionalServiceabilityEngine {
             boundaryDistanceMeters: null,
           };
         }
+        const publishedGeoms = Array.isArray((area as any).geometries)
+          ? (area as any).geometries.filter((g: any) => !g.isDraft)
+          : [];
+        const geometryActive =
+          publishedGeoms.length > 0 ? publishedGeoms.some((g: any) => g.isActive !== false) : true;
         const sRec = area.district?.state ? stateMap.get(area.district.state.toLowerCase()) || null : null;
-        const hEval = evaluateAreaHierarchy(area, true, sRec, role);
+        const hEval = evaluateAreaHierarchy(area, geometryActive, sRec, role);
         const matchObj: CandidateAreaMatch = {
           area,
           geometryId: null,
@@ -1146,12 +1187,23 @@ export class RegionalServiceabilityEngine {
               String(t.name || "").toLowerCase() === lookupTown.toLowerCase() ||
               String(t.displayName || "").toLowerCase() === lookupTown.toLowerCase()
           );
-          if (matchedTown && !matchedTown.isActive) {
+          if (
+            matchedTown &&
+            (!matchedTown.isActive ||
+              matchedTown.launchStatus === "COMING_SOON" ||
+              matchedTown.launchStatus === "PLANNED" ||
+              matchedTown.launchStatus === "MAINTENANCE")
+          ) {
+            const townReason = !matchedTown.isActive
+              ? "DISABLED_BY_CITY_TOWN"
+              : matchedTown.launchStatus === "MAINTENANCE"
+              ? "TOWN_MAINTENANCE"
+              : "TOWN_COMING_SOON";
             return {
               success: true,
               serviceable: false,
               status: "DISABLED",
-              reason: "DISABLED_BY_CITY_TOWN",
+              reason: townReason,
               message: `Operations are disabled in ${matchedTown.displayName || matchedTown.name}.`,
               requestId,
               location: baseLocation,
@@ -1170,7 +1222,7 @@ export class RegionalServiceabilityEngine {
                 town: {
                   id: matchedTown.id,
                   name: matchedTown.displayName || matchedTown.name,
-                  isActive: false,
+                  isActive: Boolean(matchedTown.isActive),
                   launchStatus: matchedTown.launchStatus,
                 },
               },

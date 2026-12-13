@@ -208,7 +208,7 @@ export function TownsLocalitiesAreasSection({
             <select
               value={activeDistrictId}
               onChange={(e) => setSelectedDistrictId(e.target.value)}
-              className="h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
             >
               {districts.map((d) => (
                 <option key={d.id} value={d.id}>
@@ -243,7 +243,7 @@ export function TownsLocalitiesAreasSection({
                 <select
                   value={townId}
                   onChange={(e) => setTownId(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+                  className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
                 >
                   <option value="">District-wide / Unassigned</option>
                   {towns.map((t) => (
@@ -259,7 +259,7 @@ export function TownsLocalitiesAreasSection({
                 <select
                   value={localityId}
                   onChange={(e) => setLocalityId(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+                  className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
                 >
                   <option value="">None (Direct under Town/District)</option>
                   {localities.map((l) => (

@@ -65,6 +65,7 @@ import adminLogRoute from './modules/admin/routes/logRoute.js';
 import adminCityRoute from './modules/admin/routes/cityRoute.js';
 import adminLocationRequestRoute from './modules/admin/routes/locationRequestRoute.js';
 import adminStateRoute from './modules/admin/routes/stateRoute.js';
+import adminGeographyRoute from './modules/admin/routes/geographyRoute.js';
 import adminPaymentMethodRoute from './modules/admin/routes/paymentMethodRoute.js';
 import adminDeliveryMethodRoute from './modules/admin/routes/deliveryMethodRoute.js';
 import { ensureDefaultPaymentMethods } from './modules/admin/controllers/paymentMethodController.js';
@@ -151,6 +152,7 @@ export const configureMiddlewares = (app: express.Express, serviceName = 'api') 
             'X-Seller-Token',
             'X-Customer-Token',
             'X-Admin-Token',
+            'X-Delivery-Token',
             'X-Refresh-Token'
         ],
         optionsSuccessStatus: 204,
@@ -257,6 +259,7 @@ app.use('/api/admin/settings', adminLimiter, adminSettingsRoute);
 app.use('/api/admin/settings/branding', adminLimiter, adminBrandingRouter);
 app.use('/api/admin/logs', adminLimiter, adminLogRoute);
 app.use('/api/admin/cities', adminLimiter, adminCityRoute);
+app.use('/api/admin/geography', adminLimiter, adminGeographyRoute);
 app.use('/api/admin/location-requests', adminLimiter, adminLocationRequestRoute);
 app.use('/api/admin/states', adminLimiter, adminStateRoute);
 app.use('/api/admin/payment-methods', adminLimiter, adminPaymentMethodRoute);

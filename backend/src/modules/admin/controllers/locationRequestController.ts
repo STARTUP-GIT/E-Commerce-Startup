@@ -5,7 +5,7 @@ import { invalidatePublicCache } from "../../../middleware/cache.js";
 import { LocationConfigService } from "../../../services/location/locationConfig.service.js";
 import { LocationRequestService, buildNormalizedLocationKey, normalizeTextKey } from "../../../services/location/locationRequest.service.js";
 import { computeDistanceMeters, normalizeGeometryFromInput } from "../../../services/location/spatial.service.js";
-import { validatePolygonGeometry } from "../../../location-platform/spatial/SpatialGeometryEngine.js";
+import { isPostGisAvailable, validatePolygonGeometry } from "../../../location-platform/spatial/SpatialGeometryEngine.js";
 import { getAdminPermissions, matchesPermission } from "../services/permissionService.js";
 import { assertRegionAccess, getEffectiveRegionAccess, RegionPermissionError } from "../services/regionScopeService.js";
 
@@ -319,7 +319,7 @@ export const createServiceAreaFromRequest = async (req: Request, res: Response) 
             try {
                 const v = validatePolygonGeometry(geom.polygonGeoJson);
                 if (v.valid && v.normalized && (prisma as any).serviceAreaGeometry) {
-                    await (prisma as any).serviceAreaGeometry.create({
+                    const createdGeom = await (prisma as any).serviceAreaGeometry.create({
                         data: {
                             serviceAreaId: area.id,
                             name: area.name,
@@ -337,6 +337,19 @@ export const createServiceAreaFromRequest = async (req: Request, res: Response) 
                             isDraft: false,
                         },
                     });
+                    if (createdGeom?.id && (await isPostGisAvailable().catch(() => false))) {
+                        const multiPoly =
+                            v.normalized.geoJson.type === "MultiPolygon"
+                                ? v.normalized.geoJson
+                                : { type: "MultiPolygon", coordinates: [v.normalized.geoJson.coordinates] };
+                        await prisma
+                            .$executeRawUnsafe(
+                                `UPDATE service_area_geometries SET geom = ST_SetSRID(ST_GeomFromGeoJSON($1), 4326) WHERE id = $2`,
+                                JSON.stringify(multiPoly),
+                                createdGeom.id
+                            )
+                            .catch(() => {});
+                    }
                 }
             } catch {
                 // Non-blocking in mock

@@ -306,40 +306,40 @@ export function LocationDiagnosticsSection() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div className="p-2 rounded-lg bg-black/25">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                  <div className="p-2 rounded-lg bg-black/25 min-w-0">
                     <span className="text-white/40 block">Exact Input Coords</span>
-                    <span className="font-mono text-white">
+                    <span className="font-mono text-white break-all">
                       {result.location?.selectedLatitude ?? '—'}, {result.location?.selectedLongitude ?? '—'}
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-black/25">
+                  <div className="p-2 rounded-lg bg-black/25 min-w-0">
                     <span className="text-white/40 block">GPS Accuracy / Edge Dist</span>
-                    <span className="font-mono text-white">
+                    <span className="font-mono text-white break-words">
                       ±{result.location?.accuracyMeters ?? '—'}m ({result.location?.accuracyTier}) / edge {result.boundaryDistanceMeters ?? '—'}m
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-black/25">
+                  <div className="p-2 rounded-lg bg-black/25 min-w-0">
                     <span className="text-white/40 block">Matched State / District</span>
-                    <span className="text-white">
+                    <span className="text-white break-words">
                       {result.hierarchy?.state?.name || result.state || '—'} ({String(result.hierarchy?.state?.isActive ?? '—')}) / {result.hierarchy?.district?.name || result.district || '—'} ({String(result.hierarchy?.district?.isActive ?? '—')})
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-black/25">
+                  <div className="p-2 rounded-lg bg-black/25 min-w-0">
                     <span className="text-white/40 block">Matched Town / Locality</span>
-                    <span className="text-white">
+                    <span className="text-white break-words">
                       {result.hierarchy?.town?.name || '—'} / {result.hierarchy?.locality?.name || result.locality || '—'}
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-black/25 col-span-2">
+                  <div className="p-2 rounded-lg bg-black/25 sm:col-span-2 min-w-0">
                     <span className="text-white/40 block">Matched Service Area Polygon</span>
-                    <span className="text-white">
+                    <span className="text-white break-words">
                       {result.matchedArea
                         ? `${result.matchedArea.name} (priority ${result.matchedArea.priority}, policy ${result.matchedArea.boundaryPolicy}, active=${result.matchedArea.isActive}, effective=${result.matchedArea.effectiveActive})`
                         : 'None'}
                     </span>
                   </div>
-                  <div className="p-2 rounded-lg bg-black/25 col-span-2">
+                  <div className="p-2 rounded-lg bg-black/25 sm:col-span-2 min-w-0">
                     <span className="text-white/40 block">Resolved Address ({result.addressResolutionStatus})</span>
                     <span className="text-white/85 break-words">
                       {result.resolvedAddress?.formattedAddress || 'No formatted address resolved'}

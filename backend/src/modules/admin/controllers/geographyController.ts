@@ -92,6 +92,9 @@ export const getGeographyOverview = async (req: Request, res: Response) => {
             pincodes,
             pendingRequests,
             recentLogs,
+            recentAuditTotal,
+            failingLocationChecks,
+            totalLocationChecks,
             configVersion,
             policy,
             postgisEnabled,
@@ -106,12 +109,37 @@ export const getGeographyOverview = async (req: Request, res: Response) => {
             prisma.locationRequest.findMany({
                 where: { status: { in: ["PENDING", "REVIEWED"] } },
                 orderBy: [{ occurrenceCount: "desc" }, { lastRequestedAt: "desc" }],
-                take: 250,
             }),
             prisma.locationAuditLog.findMany({
                 orderBy: { createdAt: "desc" },
                 take: 15,
             }),
+            prisma.locationAuditLog.count({
+                where: { createdAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
+            }).catch(() => 0),
+            (prisma as any).locationDiagnosticLog?.count
+                ? (prisma as any).locationDiagnosticLog
+                      .count({
+                          where: {
+                              createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+                              serviceabilityStatus: {
+                                  in: [
+                                      "DISABLED",
+                                      "UNCONFIGURED",
+                                      "SERVICEABILITY_CHECK_FAILED",
+                                      "LOCATION_UNAVAILABLE",
+                                      "LOCATION_VERIFICATION_REQUIRED",
+                                  ],
+                              },
+                          },
+                      })
+                      .catch(() => 0)
+                : Promise.resolve(0),
+            (prisma as any).locationDiagnosticLog?.count
+                ? (prisma as any).locationDiagnosticLog
+                      .count({ where: { createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } } })
+                      .catch(() => 0)
+                : Promise.resolve(0),
             ConfigurationVersionService.getVersion(),
             ConfigurationVersionService.getPolicy(),
             isPostGisAvailable().catch(() => false),
@@ -188,40 +216,90 @@ export const getGeographyOverview = async (req: Request, res: Response) => {
         const districtMap = new Map(districts.map((d) => [d.id, d]));
         const townMap = new Map(towns.map((t) => [t.id, t]));
         const locMap = new Map<string, any>(localities.map((l: any) => [l.id, l]));
+        const geomByAreaMap = new Map<string, any[]>();
+        for (const g of visibleGeometries) {
+            const arr = geomByAreaMap.get(g.serviceAreaId) || [];
+            arr.push(g);
+            geomByAreaMap.set(g.serviceAreaId, arr);
+        }
+
+        const isDistrictEffective = (d: any) =>
+            Boolean((stateActiveMap.get(d.state.toLowerCase()) ?? true) && d.isActive && !d.maintenanceMode && d.launchStatus === "LAUNCHED");
+        const isTownOperational = (t: any) =>
+            Boolean(t && t.isActive && t.launchStatus !== "COMING_SOON" && t.launchStatus !== "PLANNED" && t.launchStatus !== "MAINTENANCE");
+
+        const districtCountByState = new Map<string, number>();
+        for (const d of visibleDistricts) {
+            const k = d.state.toLowerCase();
+            districtCountByState.set(k, (districtCountByState.get(k) || 0) + 1);
+        }
+        const statesWithDistricts = visibleStates.filter((s) => (districtCountByState.get(s.name.toLowerCase()) || 0) > 0);
 
         let effectiveActiveAreas = 0;
         let disabledAreas = 0;
+        let areasWithoutPolygons = 0;
         for (const a of visibleAreas) {
             const dist = districtMap.get(a.districtId);
-            const stActive = dist ? stateActiveMap.get(dist.state.toLowerCase()) ?? true : false;
-            const dActive = Boolean(dist && dist.isActive && !dist.maintenanceMode && dist.launchStatus === "LAUNCHED");
-            const tActive = a.cityTownId ? Boolean(townMap.get(a.cityTownId)?.isActive) : true;
+            const dActive = dist ? isDistrictEffective(dist) : false;
+            const tActive = a.cityTownId ? isTownOperational(townMap.get(a.cityTownId)) : true;
             const lActive = a.localityId ? Boolean(locMap.get(a.localityId)?.isActive) : true;
-            if (stActive && dActive && tActive && lActive && a.isActive) {
+
+            const geoms = geomByAreaMap.get(a.id) || [];
+            const pubGeoms = geoms.filter((g: any) => !g.isDraft);
+            const hasLegacyPoly = Boolean(a.polygonGeoJson || (a.boundaries as any)?.geoJson || (a.boundaries as any)?.polygon);
+            const hasPublishedPoly = pubGeoms.length > 0 || hasLegacyPoly;
+            const hasActivePoly = pubGeoms.length > 0 ? pubGeoms.some((g: any) => g.isActive !== false) : hasLegacyPoly;
+
+            if (!hasPublishedPoly) {
+                areasWithoutPolygons++;
+            }
+            if (dActive && tActive && lActive && a.isActive && hasActivePoly) {
                 effectiveActiveAreas++;
             } else {
                 disabledAreas++;
             }
         }
 
+        const effectiveActiveTowns = visibleTowns.filter((t) => {
+            const d = districtMap.get(t.districtId);
+            return Boolean(d && isDistrictEffective(d) && isTownOperational(t));
+        }).length;
+
+        const effectiveActiveLocalities = visibleLocalities.filter((l: any) => {
+            const d = districtMap.get(l.districtId);
+            const t = l.cityTownId ? townMap.get(l.cityTownId) : null;
+            return Boolean(d && isDistrictEffective(d) && (!t || isTownOperational(t)) && l.isActive);
+        }).length;
+
+        const effectiveActiveDistricts = visibleDistricts.filter(isDistrictEffective).length;
+
         return res.status(200).json({
             metrics: {
                 totalStates: visibleStates.length,
-                activeStates: visibleStates.filter((s) => s.isActive).length,
+                statesWithDistricts: statesWithDistricts.length,
+                emptyStatesCount: visibleStates.length - statesWithDistricts.length,
+                activeStates: statesWithDistricts.filter((s) => s.isActive).length,
                 totalDistricts: visibleDistricts.length,
-                activeDistricts: visibleDistricts.filter((d) => d.isActive && !d.maintenanceMode).length,
+                configuredDistricts: visibleDistricts.length,
+                activeDistricts: effectiveActiveDistricts,
+                disabledDistricts: visibleDistricts.length - effectiveActiveDistricts,
                 totalTowns: visibleTowns.length,
-                activeTowns: visibleTowns.filter((t) => t.isActive).length,
+                configuredTowns: visibleTowns.length,
+                activeTowns: effectiveActiveTowns,
                 totalLocalities: visibleLocalities.length,
-                activeLocalities: visibleLocalities.filter((l: any) => l.isActive).length,
+                configuredLocalities: visibleLocalities.length,
+                activeLocalities: effectiveActiveLocalities,
                 totalServiceAreas: visibleAreas.length,
                 activeServiceAreas: effectiveActiveAreas,
                 disabledServiceAreas: disabledAreas,
+                areasWithoutPolygons,
                 totalPolygons: visibleGeometries.filter((g: any) => !g.isDraft).length,
                 draftPolygons: visibleGeometries.filter((g: any) => g.isDraft).length,
                 pincodesCovered: uniquePins.size,
                 unconfiguredRequests: visibleRequests.length,
-                recentChangesCount: recentLogs.length,
+                failingLocationChecks,
+                totalLocationChecks24h: totalLocationChecks,
+                recentChangesCount: recentAuditTotal || recentLogs.length,
             },
             configVersion,
             policy,
@@ -655,6 +733,492 @@ export const listGeographyAuditLogs = async (req: Request, res: Response) => {
               });
 
         return res.status(200).json({ logs: filtered });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+// ─── Unified Master Geography Table (Searchable, Filterable, Paginated) ──────
+
+export const getMasterGeographyTable = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        const {
+            search = "",
+            entityType = "ALL",
+            state = "",
+            districtId = "",
+            enabledStatus = "ALL",
+            configuredStatus = "ALL",
+            effectiveServiceability = "ALL",
+            includeEmptyStates = "false",
+            sortBy = "entityType",
+            sortOrder = "asc",
+            page = "1",
+            limit = "25",
+        } = req.query as Record<string, string>;
+
+        const [states, districts, towns, localities, serviceAreas, geometries] = await Promise.all([
+            prisma.state.findMany({ orderBy: { name: "asc" } }),
+            prisma.city.findMany({ orderBy: { name: "asc" } }),
+            prisma.cityTown.findMany({ orderBy: { name: "asc" } }),
+            (prisma as any).locality?.findMany ? (prisma as any).locality.findMany({ orderBy: { name: "asc" } }) : Promise.resolve([]),
+            prisma.serviceArea.findMany({ orderBy: { name: "asc" } }),
+            (prisma as any).serviceAreaGeometry?.findMany ? (prisma as any).serviceAreaGeometry.findMany() : Promise.resolve([]),
+        ]);
+
+        const stateMap = new Map(states.map((s) => [s.name.toLowerCase(), s]));
+        const districtMap = new Map(districts.map((d) => [d.id, d]));
+        const townMap = new Map(towns.map((t) => [t.id, t]));
+        const localityMap = new Map<string, any>(localities.map((l: any) => [l.id, l]));
+
+        const geomByArea = new Map<string, any[]>();
+        for (const g of geometries || []) {
+            const arr = geomByArea.get(g.serviceAreaId) || [];
+            arr.push(g);
+            geomByArea.set(g.serviceAreaId, arr);
+        }
+
+        const isDistrictEffective = (d: any) => {
+            const st = stateMap.get(d.state.toLowerCase());
+            const stActive = st ? st.isActive : true;
+            return Boolean(stActive && d.isActive && !d.maintenanceMode && d.launchStatus === "LAUNCHED");
+        };
+        const isTownOperational = (t: any) =>
+            Boolean(t && t.isActive && t.launchStatus !== "COMING_SOON" && t.launchStatus !== "PLANNED" && t.launchStatus !== "MAINTENANCE");
+
+        const districtBlockReason = (d: any): string | null => {
+            const st = stateMap.get(d.state.toLowerCase());
+            if (st && !st.isActive) return "DISABLED_BY_STATE";
+            if (!d.isActive) return "DISABLED_BY_DISTRICT";
+            if (d.maintenanceMode || d.launchStatus === "MAINTENANCE") return "DISTRICT_MAINTENANCE";
+            if (d.launchStatus === "COMING_SOON" || d.launchStatus === "PLANNED") return "DISTRICT_COMING_SOON";
+            return null;
+        };
+
+        type MasterRow = {
+            id: string;
+            name: string;
+            displayName: string;
+            entityType: "STATE" | "DISTRICT" | "TOWN" | "LOCALITY" | "SERVICE_AREA";
+            parentId: string | null;
+            parentName: string | null;
+            stateId: string | null;
+            stateName: string | null;
+            districtId: string | null;
+            districtName: string | null;
+            townId: string | null;
+            townName: string | null;
+            localityId: string | null;
+            localityName: string | null;
+            configuredStatus: "ENABLED" | "DISABLED";
+            configuredIsActive: boolean;
+            isConfiguredRecord: boolean;
+            effectiveStatus: "SERVICEABLE" | "DISABLED" | "UNCONFIGURED" | "DRAFT_ONLY";
+            effectiveIsActive: boolean;
+            effectiveReason: string;
+            childCount: number;
+            serviceAreasCount: number;
+            activeServiceAreasCount: number;
+            polygonCount: number;
+            draftPolygonCount: number;
+            coverageStatus: "COVERED" | "PUBLISHED_DISABLED" | "DRAFT_ONLY" | "MISSING_POLYGON" | "NO_DISTRICTS" | "PARTIAL" | "N/A";
+            postalCodes: string[];
+            launchStatus: string | null;
+            maintenanceMode: boolean;
+            updatedAt: Date;
+        };
+
+        const rows: MasterRow[] = [];
+
+        const visibleStates = states.filter(
+            (s) =>
+                canAccessStateSync(access, s) ||
+                access.scopes.some((sc) => sc.stateName?.toLowerCase() === s.name.toLowerCase())
+        );
+        const visibleDistricts = districts.filter(
+            (d) =>
+                canAccessDistrictSync(access, { id: d.id, state: d.state }) ||
+                access.scopes.some((sc) => sc.districtId === d.id)
+        );
+        const visibleTowns = towns.filter(
+            (t) =>
+                canAccessTownSync(access, {
+                    id: t.id,
+                    districtId: t.districtId,
+                    stateName: districtMap.get(t.districtId)?.state || null,
+                }) ||
+                access.scopes.some((sc) => (sc.scopeLevel === "LOCALITY" || sc.scopeLevel === "SERVICE_AREA") && sc.townId === t.id)
+        );
+        const visibleLocalities = localities.filter(
+            (l: any) =>
+                canAccessLocalitySync(access, {
+                    id: l.id,
+                    cityTownId: l.cityTownId,
+                    districtId: l.districtId,
+                    stateName: districtMap.get(l.districtId)?.state || null,
+                }) ||
+                access.scopes.some((sc) => sc.scopeLevel === "SERVICE_AREA" && sc.localityId === l.id)
+        );
+        const visibleAreas = serviceAreas.filter((a) =>
+            canAccessServiceAreaSync(access, {
+                id: a.id,
+                localityId: a.localityId,
+                cityTownId: a.cityTownId,
+                districtId: a.districtId,
+                stateName: districtMap.get(a.districtId)?.state || null,
+            })
+        );
+
+        const areaEffectiveMap = new Map<string, { effective: boolean; reason: string; pubCount: number; draftCount: number; activePolyCount: number }>();
+        for (const a of visibleAreas) {
+            const d = districtMap.get(a.districtId);
+            const t = a.cityTownId ? townMap.get(a.cityTownId) : null;
+            const l = a.localityId ? localityMap.get(a.localityId) : null;
+            const geoms = geomByArea.get(a.id) || [];
+            const pubGeoms = geoms.filter((g: any) => !g.isDraft);
+            const draftGeoms = geoms.filter((g: any) => g.isDraft);
+            const hasLegacyPoly = Boolean(a.polygonGeoJson || (a.boundaries as any)?.geoJson || (a.boundaries as any)?.polygon);
+            const activePolyCount = pubGeoms.length > 0 ? pubGeoms.filter((g: any) => g.isActive !== false).length : hasLegacyPoly ? 1 : 0;
+            const pubCount = pubGeoms.length > 0 ? pubGeoms.length : hasLegacyPoly ? 1 : 0;
+
+            let reason = d ? districtBlockReason(d) || "ENABLED" : "UNCONFIGURED_DISTRICT";
+            if (reason === "ENABLED") {
+                if (t && !t.isActive) reason = "DISABLED_BY_TOWN";
+                else if (t && t.launchStatus === "MAINTENANCE") reason = "TOWN_MAINTENANCE";
+                else if (t && (t.launchStatus === "COMING_SOON" || t.launchStatus === "PLANNED")) reason = "TOWN_COMING_SOON";
+                else if (l && !l.isActive) reason = "DISABLED_BY_LOCALITY";
+                else if (!a.isActive) reason = "DISABLED_BY_SERVICE_AREA";
+                else if (pubCount === 0 && draftGeoms.length === 0) reason = "MISSING_POLYGON";
+                else if (pubCount === 0) reason = "DRAFT_POLYGON_UNPUBLISHED";
+                else if (activePolyCount === 0) reason = "DISABLED_BY_POLYGON_GEOMETRY";
+            }
+            areaEffectiveMap.set(a.id, {
+                effective: reason === "ENABLED",
+                reason,
+                pubCount,
+                draftCount: draftGeoms.length,
+                activePolyCount,
+            });
+        }
+
+        const showEmptyStates = includeEmptyStates === "true";
+
+        for (const s of visibleStates) {
+            const stDistricts = visibleDistricts.filter((d) => d.state.toLowerCase() === s.name.toLowerCase());
+            if (!showEmptyStates && stDistricts.length === 0 && !search.trim()) continue;
+            const stAreas = visibleAreas.filter((a) => districtMap.get(a.districtId)?.state.toLowerCase() === s.name.toLowerCase());
+            const activeAreasCount = stAreas.filter((a) => areaEffectiveMap.get(a.id)?.effective).length;
+            const hasConfigured = stDistricts.length > 0;
+            const effectiveOk = s.isActive && stDistricts.some((d) => isDistrictEffective(d));
+            rows.push({
+                id: s.id,
+                name: s.name,
+                displayName: s.name,
+                entityType: "STATE",
+                parentId: null,
+                parentName: "India",
+                stateId: s.id,
+                stateName: s.name,
+                districtId: null,
+                districtName: null,
+                townId: null,
+                townName: null,
+                localityId: null,
+                localityName: null,
+                configuredStatus: s.isActive ? "ENABLED" : "DISABLED",
+                configuredIsActive: s.isActive,
+                isConfiguredRecord: hasConfigured,
+                effectiveStatus: !hasConfigured ? "UNCONFIGURED" : effectiveOk ? "SERVICEABLE" : "DISABLED",
+                effectiveIsActive: effectiveOk,
+                effectiveReason: !hasConfigured ? "NO_DISTRICTS" : !s.isActive ? "DISABLED_BY_STATE" : effectiveOk ? "ENABLED" : "NO_ACTIVE_DISTRICTS",
+                childCount: stDistricts.length,
+                serviceAreasCount: stAreas.length,
+                activeServiceAreasCount: activeAreasCount,
+                polygonCount: stAreas.reduce((sum, a) => sum + (areaEffectiveMap.get(a.id)?.pubCount || 0), 0),
+                draftPolygonCount: stAreas.reduce((sum, a) => sum + (areaEffectiveMap.get(a.id)?.draftCount || 0), 0),
+                coverageStatus: !hasConfigured ? "NO_DISTRICTS" : activeAreasCount > 0 ? "COVERED" : stAreas.length > 0 ? "PARTIAL" : "MISSING_POLYGON",
+                postalCodes: [],
+                launchStatus: null,
+                maintenanceMode: false,
+                updatedAt: s.updatedAt,
+            });
+        }
+
+        for (const d of visibleDistricts) {
+            const st = stateMap.get(d.state.toLowerCase()) || null;
+            const dTowns = visibleTowns.filter((t) => t.districtId === d.id);
+            const dAreas = visibleAreas.filter((a) => a.districtId === d.id);
+            const activeAreasCount = dAreas.filter((a) => areaEffectiveMap.get(a.id)?.effective).length;
+            const pubPolys = dAreas.reduce((sum, a) => sum + (areaEffectiveMap.get(a.id)?.pubCount || 0), 0);
+            const draftPolys = dAreas.reduce((sum, a) => sum + (areaEffectiveMap.get(a.id)?.draftCount || 0), 0);
+            const reason = districtBlockReason(d) || (activeAreasCount > 0 ? "ENABLED" : dAreas.length === 0 ? "NO_SERVICE_AREAS" : "NO_ACTIVE_POLYGONS");
+            const effOk = isDistrictEffective(d) && activeAreasCount > 0;
+            const hasConfigured = dAreas.length > 0 || dTowns.length > 0;
+            rows.push({
+                id: d.id,
+                name: d.name,
+                displayName: d.displayName || d.name,
+                entityType: "DISTRICT",
+                parentId: st?.id || null,
+                parentName: st?.name || d.state,
+                stateId: st?.id || null,
+                stateName: st?.name || d.state,
+                districtId: d.id,
+                districtName: d.displayName || d.name,
+                townId: null,
+                townName: null,
+                localityId: null,
+                localityName: null,
+                configuredStatus: d.isActive ? "ENABLED" : "DISABLED",
+                configuredIsActive: d.isActive,
+                isConfiguredRecord: hasConfigured,
+                effectiveStatus: !isDistrictEffective(d) ? "DISABLED" : activeAreasCount > 0 ? "SERVICEABLE" : "UNCONFIGURED",
+                effectiveIsActive: effOk,
+                effectiveReason: reason,
+                childCount: dTowns.length,
+                serviceAreasCount: dAreas.length,
+                activeServiceAreasCount: activeAreasCount,
+                polygonCount: pubPolys,
+                draftPolygonCount: draftPolys,
+                coverageStatus: activeAreasCount > 0 ? "COVERED" : draftPolys > 0 ? "DRAFT_ONLY" : dAreas.length > 0 ? "MISSING_POLYGON" : "MISSING_POLYGON",
+                postalCodes: Array.from(new Set(dAreas.flatMap((a) => a.postalCodes || []))),
+                launchStatus: d.launchStatus,
+                maintenanceMode: Boolean(d.maintenanceMode),
+                updatedAt: d.updatedAt,
+            });
+        }
+
+        for (const t of visibleTowns) {
+            const d = districtMap.get(t.districtId);
+            const st = d ? stateMap.get(d.state.toLowerCase()) || null : null;
+            const tLocs = visibleLocalities.filter((l: any) => l.cityTownId === t.id);
+            const tAreas = visibleAreas.filter((a) => a.cityTownId === t.id);
+            const activeAreasCount = tAreas.filter((a) => areaEffectiveMap.get(a.id)?.effective).length;
+            const pubPolys = tAreas.reduce((sum, a) => sum + (areaEffectiveMap.get(a.id)?.pubCount || 0), 0);
+            const draftPolys = tAreas.reduce((sum, a) => sum + (areaEffectiveMap.get(a.id)?.draftCount || 0), 0);
+            let reason = d ? districtBlockReason(d) || "ENABLED" : "UNCONFIGURED_DISTRICT";
+            if (reason === "ENABLED") {
+                if (!t.isActive) reason = "DISABLED_BY_TOWN";
+                else if (t.launchStatus === "MAINTENANCE") reason = "TOWN_MAINTENANCE";
+                else if (t.launchStatus === "COMING_SOON" || t.launchStatus === "PLANNED") reason = "TOWN_COMING_SOON";
+            }
+            const townLive = Boolean(d && isDistrictEffective(d) && isTownOperational(t));
+            rows.push({
+                id: t.id,
+                name: t.name,
+                displayName: t.displayName || t.name,
+                entityType: "TOWN",
+                parentId: d?.id || null,
+                parentName: d?.displayName || d?.name || null,
+                stateId: st?.id || null,
+                stateName: st?.name || d?.state || null,
+                districtId: d?.id || null,
+                districtName: d?.displayName || d?.name || null,
+                townId: t.id,
+                townName: t.displayName || t.name,
+                localityId: null,
+                localityName: null,
+                configuredStatus: t.isActive ? "ENABLED" : "DISABLED",
+                configuredIsActive: t.isActive,
+                isConfiguredRecord: tLocs.length > 0 || tAreas.length > 0,
+                effectiveStatus: !townLive ? "DISABLED" : activeAreasCount > 0 ? "SERVICEABLE" : "UNCONFIGURED",
+                effectiveIsActive: townLive && activeAreasCount > 0,
+                effectiveReason: townLive && activeAreasCount === 0 ? "NO_ACTIVE_POLYGONS" : reason,
+                childCount: tLocs.length,
+                serviceAreasCount: tAreas.length,
+                activeServiceAreasCount: activeAreasCount,
+                polygonCount: pubPolys,
+                draftPolygonCount: draftPolys,
+                coverageStatus: activeAreasCount > 0 ? "COVERED" : draftPolys > 0 ? "DRAFT_ONLY" : "MISSING_POLYGON",
+                postalCodes: Array.from(new Set(tAreas.flatMap((a) => a.postalCodes || []))),
+                launchStatus: t.launchStatus,
+                maintenanceMode: false,
+                updatedAt: t.updatedAt,
+            });
+        }
+
+        for (const l of visibleLocalities) {
+            const d = districtMap.get(l.districtId);
+            const st = d ? stateMap.get(d.state.toLowerCase()) || null : null;
+            const t = l.cityTownId ? townMap.get(l.cityTownId) : null;
+            const lAreas = visibleAreas.filter((a) => a.localityId === l.id);
+            const activeAreasCount = lAreas.filter((a) => areaEffectiveMap.get(a.id)?.effective).length;
+            const pubPolys = lAreas.reduce((sum, a) => sum + (areaEffectiveMap.get(a.id)?.pubCount || 0), 0);
+            const draftPolys = lAreas.reduce((sum, a) => sum + (areaEffectiveMap.get(a.id)?.draftCount || 0), 0);
+            let reason = d ? districtBlockReason(d) || "ENABLED" : "UNCONFIGURED_DISTRICT";
+            if (reason === "ENABLED") {
+                if (t && !t.isActive) reason = "DISABLED_BY_TOWN";
+                else if (t && t.launchStatus === "MAINTENANCE") reason = "TOWN_MAINTENANCE";
+                else if (t && (t.launchStatus === "COMING_SOON" || t.launchStatus === "PLANNED")) reason = "TOWN_COMING_SOON";
+                else if (!l.isActive) reason = "DISABLED_BY_LOCALITY";
+            }
+            const locLive = Boolean(d && isDistrictEffective(d) && (!t || isTownOperational(t)) && l.isActive);
+            rows.push({
+                id: l.id,
+                name: l.name,
+                displayName: l.displayName || l.name,
+                entityType: "LOCALITY",
+                parentId: t?.id || d?.id || null,
+                parentName: t ? t.displayName || t.name : d?.displayName || d?.name || null,
+                stateId: st?.id || null,
+                stateName: st?.name || d?.state || null,
+                districtId: d?.id || null,
+                districtName: d?.displayName || d?.name || null,
+                townId: t?.id || null,
+                townName: t ? t.displayName || t.name : null,
+                localityId: l.id,
+                localityName: l.displayName || l.name,
+                configuredStatus: l.isActive ? "ENABLED" : "DISABLED",
+                configuredIsActive: l.isActive,
+                isConfiguredRecord: lAreas.length > 0,
+                effectiveStatus: !locLive ? "DISABLED" : activeAreasCount > 0 ? "SERVICEABLE" : "UNCONFIGURED",
+                effectiveIsActive: locLive && activeAreasCount > 0,
+                effectiveReason: locLive && activeAreasCount === 0 ? "NO_ACTIVE_POLYGONS" : reason,
+                childCount: lAreas.length,
+                serviceAreasCount: lAreas.length,
+                activeServiceAreasCount: activeAreasCount,
+                polygonCount: pubPolys,
+                draftPolygonCount: draftPolys,
+                coverageStatus: activeAreasCount > 0 ? "COVERED" : draftPolys > 0 ? "DRAFT_ONLY" : "MISSING_POLYGON",
+                postalCodes: l.postalCodes || [],
+                launchStatus: null,
+                maintenanceMode: false,
+                updatedAt: l.updatedAt,
+            });
+        }
+
+        for (const a of visibleAreas) {
+            const d = districtMap.get(a.districtId);
+            const st = d ? stateMap.get(d.state.toLowerCase()) || null : null;
+            const t = a.cityTownId ? townMap.get(a.cityTownId) : null;
+            const l = a.localityId ? localityMap.get(a.localityId) : null;
+            const info = areaEffectiveMap.get(a.id) || { effective: false, reason: "MISSING_POLYGON", pubCount: 0, draftCount: 0, activePolyCount: 0 };
+            const coverageStatus =
+                info.pubCount === 0 && info.draftCount === 0
+                    ? "MISSING_POLYGON"
+                    : info.pubCount === 0
+                    ? "DRAFT_ONLY"
+                    : info.activePolyCount > 0
+                    ? "COVERED"
+                    : "PUBLISHED_DISABLED";
+            const effectiveStatus = info.effective
+                ? "SERVICEABLE"
+                : info.reason === "MISSING_POLYGON"
+                ? "UNCONFIGURED"
+                : info.reason === "DRAFT_POLYGON_UNPUBLISHED"
+                ? "DRAFT_ONLY"
+                : "DISABLED";
+            rows.push({
+                id: a.id,
+                name: a.name,
+                displayName: a.name,
+                entityType: "SERVICE_AREA",
+                parentId: l?.id || t?.id || d?.id || null,
+                parentName: l ? l.displayName || l.name : t ? t.displayName || t.name : d?.displayName || d?.name || null,
+                stateId: st?.id || null,
+                stateName: st?.name || d?.state || null,
+                districtId: d?.id || null,
+                districtName: d?.displayName || d?.name || null,
+                townId: t?.id || null,
+                townName: t ? t.displayName || t.name : null,
+                localityId: l?.id || null,
+                localityName: l ? l.displayName || l.name : null,
+                configuredStatus: a.isActive ? "ENABLED" : "DISABLED",
+                configuredIsActive: a.isActive,
+                isConfiguredRecord: info.pubCount > 0,
+                effectiveStatus,
+                effectiveIsActive: info.effective,
+                effectiveReason: info.reason,
+                childCount: info.pubCount + info.draftCount,
+                serviceAreasCount: 1,
+                activeServiceAreasCount: info.effective ? 1 : 0,
+                polygonCount: info.pubCount,
+                draftPolygonCount: info.draftCount,
+                coverageStatus,
+                postalCodes: a.postalCodes || [],
+                launchStatus: null,
+                maintenanceMode: false,
+                updatedAt: a.updatedAt,
+            });
+        }
+
+        // Apply filters
+        const q = search.trim().toLowerCase();
+        const typeFilter = entityType.toUpperCase();
+        const stFilter = state.trim().toLowerCase();
+        const distFilter = districtId.trim();
+        const enFilter = enabledStatus.toUpperCase();
+        const cfgFilter = configuredStatus.toUpperCase();
+        const svcFilter = effectiveServiceability.toUpperCase();
+
+        const filtered = rows.filter((r) => {
+            if (typeFilter !== "ALL" && r.entityType !== typeFilter) return false;
+            if (stFilter && String(r.stateName || "").toLowerCase() !== stFilter) return false;
+            if (distFilter && r.districtId !== distFilter) return false;
+            if (enFilter === "ENABLED" && !r.configuredIsActive) return false;
+            if (enFilter === "DISABLED" && r.configuredIsActive) return false;
+            if (cfgFilter === "CONFIGURED" && !r.isConfiguredRecord) return false;
+            if (cfgFilter === "UNCONFIGURED" && r.isConfiguredRecord) return false;
+            if (svcFilter === "SERVICEABLE" && !r.effectiveIsActive) return false;
+            if (svcFilter === "UNSERVICEABLE" && r.effectiveIsActive) return false;
+            if (q) {
+                const haystack = [
+                    r.name,
+                    r.displayName,
+                    r.stateName,
+                    r.districtName,
+                    r.townName,
+                    r.localityName,
+                    r.parentName,
+                    ...(r.postalCodes || []),
+                ]
+                    .filter(Boolean)
+                    .join(" ")
+                    .toLowerCase();
+                if (!haystack.includes(q)) return false;
+            }
+            return true;
+        });
+
+        const typeOrder: Record<string, number> = { DISTRICT: 1, TOWN: 2, LOCALITY: 3, SERVICE_AREA: 4, STATE: 5 };
+        const dir = sortOrder === "desc" ? -1 : 1;
+        filtered.sort((a, b) => {
+            if (sortBy === "name") return dir * a.displayName.localeCompare(b.displayName);
+            if (sortBy === "effectiveStatus") return dir * a.effectiveStatus.localeCompare(b.effectiveStatus);
+            if (sortBy === "childCount") return dir * (a.childCount - b.childCount);
+            if (sortBy === "serviceAreasCount") return dir * (a.serviceAreasCount - b.serviceAreasCount);
+            if (sortBy === "updatedAt") return dir * (new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime());
+            const typeDiff = (typeOrder[a.entityType] || 9) - (typeOrder[b.entityType] || 9);
+            if (typeDiff !== 0) return dir * typeDiff;
+            return a.displayName.localeCompare(b.displayName);
+        });
+
+        const pageNum = Math.max(1, Number(page) || 1);
+        const pageSize = Math.min(100, Math.max(5, Number(limit) || 25));
+        const total = filtered.length;
+        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+        const safePage = Math.min(pageNum, totalPages);
+        const items = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+        res.setHeader("Cache-Control", "no-store, max-age=0");
+        return res.status(200).json({
+            items,
+            pagination: {
+                total,
+                page: safePage,
+                limit: pageSize,
+                totalPages,
+            },
+            summary: {
+                totalMatching: total,
+                statesCount: filtered.filter((r) => r.entityType === "STATE").length,
+                districtsCount: filtered.filter((r) => r.entityType === "DISTRICT").length,
+                townsCount: filtered.filter((r) => r.entityType === "TOWN").length,
+                localitiesCount: filtered.filter((r) => r.entityType === "LOCALITY").length,
+                serviceAreasCount: filtered.filter((r) => r.entityType === "SERVICE_AREA").length,
+            },
+        });
     } catch (error: any) {
         return handleError(res, error);
     }

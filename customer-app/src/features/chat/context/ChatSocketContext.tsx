@@ -367,7 +367,13 @@ export function ChatSocketProvider({ children }: { children: ReactNode }) {
         } catch {}
         queryClient.invalidateQueries({ queryKey: ['location'] });
         queryClient.invalidateQueries({ queryKey: ['available-cities'] });
+        queryClient.invalidateQueries({ queryKey: ['available-cities-customer'] });
+        queryClient.invalidateQueries({ queryKey: ['location-states'] });
+        queryClient.invalidateQueries({ queryKey: ['locations-config'] });
+        queryClient.invalidateQueries({ queryKey: ['checkout-serviceability'] });
         queryClient.invalidateQueries({ queryKey: ['shops'] });
+        queryClient.invalidateQueries({ queryKey: ['products'] });
+        queryClient.invalidateQueries({ queryKey: ['nearby-shops'] });
         break;
       }
 

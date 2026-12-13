@@ -421,8 +421,10 @@ export async function queryPostGisCoveringGeometryIds(
     const rows: Array<{ id: string }> = await prisma.$queryRawUnsafe(
       `SELECT id FROM service_area_geometries
        WHERE "isDraft" = false
-         AND geom IS NOT NULL
-         AND ${fn}(geom, ST_SetSRID(ST_MakePoint($1, $2), 4326))`,
+         AND (
+           (geom IS NOT NULL AND ${fn}(geom, ST_SetSRID(ST_MakePoint($1, $2), 4326)))
+           OR (geom IS NULL AND "minLat" <= $2 AND "maxLat" >= $2 AND "minLng" <= $1 AND "maxLng" >= $1)
+         )`,
       lng,
       lat
     );
@@ -562,6 +564,22 @@ export function validatePolygonGeometry(input: unknown): PolygonValidationResult
       if (hole.some((pt) => !ringCoversPoint(pt.lat, pt.lng, outer, true))) {
         errors.push(`Polygon #${pIdx + 1} interior hole #${hIdx} extends outside the outer boundary.`);
       }
+      let holeCrossesOuter = false;
+      for (let i = 0; i < hole.length && !holeCrossesOuter; i++) {
+        const h1 = hole[i];
+        const h2 = hole[(i + 1) % hole.length];
+        for (let j = 0; j < outer.length; j++) {
+          const o1 = outer[j];
+          const o2 = outer[(j + 1) % outer.length];
+          if (segmentsIntersectProperly(h1, h2, o1, o2)) {
+            holeCrossesOuter = true;
+            break;
+          }
+        }
+      }
+      if (holeCrossesOuter) {
+        errors.push(`Polygon #${pIdx + 1} interior hole #${hIdx} intersects the outer boundary.`);
+      }
     }
   }
 
@@ -579,32 +597,39 @@ export function validatePolygonGeometry(input: unknown): PolygonValidationResult
   };
 }
 
-function extractOuterRings(geo: SupportedGeoJson): GeoPoint[][] {
-  if (geo.type === "Polygon") {
-    return [stripClosingPoint(geo.coordinates[0].map((c) => ({ lat: c[1], lng: c[0] })))];
+function extractPolysWithHoles(geo: SupportedGeoJson): Array<{ outer: GeoPoint[]; holes: GeoPoint[][] }> {
+  const polys = geo.type === "Polygon" ? [geo.coordinates] : geo.coordinates;
+  return polys.map((poly) => ({
+    outer: stripClosingPoint(poly[0].map((c) => ({ lat: c[1], lng: c[0] }))),
+    holes: poly.slice(1).map((h) => stripClosingPoint(h.map((c) => ({ lat: c[1], lng: c[0] })))),
+  }));
+}
+
+function pointStrictlyInPolyWithHoles(pt: GeoPoint, poly: { outer: GeoPoint[]; holes: GeoPoint[][] }): boolean {
+  if (!ringCoversPoint(pt.lat, pt.lng, poly.outer, false)) return false;
+  for (const h of poly.holes) {
+    if (ringCoversPoint(pt.lat, pt.lng, h, true)) return false;
   }
-  return geo.coordinates.map((poly) =>
-    stripClosingPoint(poly[0].map((c) => ({ lat: c[1], lng: c[0] })))
-  );
+  return true;
 }
 
 /**
  * Checks whether two GeoJSON polygons share interior/overlapping space.
  */
 export function doGeoJsonPolygonsOverlap(a: SupportedGeoJson, b: SupportedGeoJson): boolean {
-  const ringsA = extractOuterRings(a);
-  const ringsB = extractOuterRings(b);
+  const polysA = extractPolysWithHoles(a);
+  const polysB = extractPolysWithHoles(b);
 
-  for (const rA of ringsA) {
-    for (const rB of ringsB) {
-      if (rA.some((pt) => ringCoversPoint(pt.lat, pt.lng, rB, false))) return true;
-      if (rB.some((pt) => ringCoversPoint(pt.lat, pt.lng, rA, false))) return true;
-      for (let i = 0; i < rA.length; i++) {
-        const a1 = rA[i];
-        const a2 = rA[(i + 1) % rA.length];
-        for (let j = 0; j < rB.length; j++) {
-          const b1 = rB[j];
-          const b2 = rB[(j + 1) % rB.length];
+  for (const pA of polysA) {
+    for (const pB of polysB) {
+      if (pA.outer.some((pt) => pointStrictlyInPolyWithHoles(pt, pB))) return true;
+      if (pB.outer.some((pt) => pointStrictlyInPolyWithHoles(pt, pA))) return true;
+      for (let i = 0; i < pA.outer.length; i++) {
+        const a1 = pA.outer[i];
+        const a2 = pA.outer[(i + 1) % pA.outer.length];
+        for (let j = 0; j < pB.outer.length; j++) {
+          const b1 = pB.outer[j];
+          const b2 = pB.outer[(j + 1) % pB.outer.length];
           if (segmentsIntersectProperly(a1, a2, b1, b2)) return true;
         }
       }

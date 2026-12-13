@@ -5,6 +5,28 @@ export const geographyApi = {
     const res = await axiosInstance.get('/api/admin/geography/overview');
     return res.data;
   },
+  getMasterTable: async (params?: {
+    search?: string;
+    entityType?: string;
+    state?: string;
+    districtId?: string;
+    enabledStatus?: string;
+    configuredStatus?: string;
+    effectiveServiceability?: string;
+    includeEmptyStates?: boolean;
+    sortBy?: string;
+    sortOrder?: 'asc' | 'desc';
+    page?: number;
+    limit?: number;
+  }) => {
+    const res = await axiosInstance.get('/api/admin/geography/master-table', {
+      params: {
+        ...params,
+        includeEmptyStates: params?.includeEmptyStates ? 'true' : 'false',
+      },
+    });
+    return res.data;
+  },
   previewImpact: async (payload: {
     entityType: 'STATE' | 'DISTRICT' | 'TOWN' | 'LOCALITY' | 'SERVICE_AREA';
     entityId: string;

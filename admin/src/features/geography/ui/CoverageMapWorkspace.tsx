@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { stateApi } from '../../states/api/stateApi';
 import { cityApi } from '../../cities/api/cityApi';
 import { geographyApi } from '../api/geographyApi';
 import {
@@ -19,11 +20,13 @@ import { invalidateGeographyQueries } from './geographyHelpers';
 import {
   AlertTriangle,
   CheckCircle2,
+  Eye,
   Map as MapIcon,
   PenTool,
   Plus,
   RotateCcw,
   Trash2,
+  Undo2,
   Upload,
   UploadCloud,
 } from 'lucide-react';
@@ -37,8 +40,14 @@ function geoJsonToVertices(geo: any): LatLng[] {
   if (!geo) return [];
   if (geo.type === 'Polygon' && Array.isArray(geo.coordinates?.[0])) {
     const ring = geo.coordinates[0];
-    const pts = ring.map((c: number[]) => ({ lat: Number(c[1]), lng: Number(c[0]) })).filter((p: LatLng) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
-    if (pts.length > 3 && Math.abs(pts[0].lat - pts[pts.length - 1].lat) < 1e-9 && Math.abs(pts[0].lng - pts[pts.length - 1].lng) < 1e-9) {
+    const pts = ring
+      .map((c: number[]) => ({ lat: Number(c[1]), lng: Number(c[0]) }))
+      .filter((p: LatLng) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+    if (
+      pts.length > 3 &&
+      Math.abs(pts[0].lat - pts[pts.length - 1].lat) < 1e-9 &&
+      Math.abs(pts[0].lng - pts[pts.length - 1].lng) < 1e-9
+    ) {
       return pts.slice(0, -1);
     }
     return pts;
@@ -58,12 +67,22 @@ function verticesToGeoJson(vertices: LatLng[]) {
   return { type: 'Polygon', coordinates: [ring] };
 }
 
+function polygonStatusBadge(g: any): { label: string; variant: 'success' | 'warning' | 'destructive' | 'secondary' } {
+  if (g.isDraft) return { label: 'DRAFT', variant: 'warning' };
+  if (g.isActive === false) return { label: 'PUBLISHED (DISABLED)', variant: 'secondary' };
+  return { label: 'PUBLISHED & ENABLED', variant: 'success' };
+}
+
 export function CoverageMapWorkspace({
   initialDistrictId = '',
   initialAreaId = '',
+  initialTownId = '',
+  initialLocalityId = '',
 }: {
   initialDistrictId?: string;
   initialAreaId?: string;
+  initialTownId?: string;
+  initialLocalityId?: string;
 }) {
   const qc = useQueryClient();
   const { showToast } = useUIStore();
@@ -84,29 +103,60 @@ export function CoverageMapWorkspace({
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
 
+  // 5-Step Guided Hierarchy Selector: State -> District -> Town -> Locality -> Service Area
+  const [selectedState, setSelectedState] = useState('');
   const [selectedDistrictId, setSelectedDistrictId] = useState(initialDistrictId);
+  const [selectedTownId, setSelectedTownId] = useState(initialTownId);
+  const [selectedLocalityId, setSelectedLocalityId] = useState(initialLocalityId);
   const [selectedAreaId, setSelectedAreaId] = useState(initialAreaId);
+
+  const [showCreateArea, setShowCreateArea] = useState(false);
+  const [newAreaName, setNewAreaName] = useState('');
+  const [newAreaPins, setNewAreaPins] = useState('');
+
   const [editingGeomId, setEditingGeomId] = useState<string | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
   const [draftVertices, setDraftVertices] = useState<LatLng[]>([]);
   const [polyName, setPolyName] = useState('');
   const [priority, setPriority] = useState('0');
-  const [saveAsDraft, setSaveAsDraft] = useState(true);
   const [geoJsonText, setGeoJsonText] = useState('');
   const [publishSummary, setPublishSummary] = useState('');
+  const [impactPreviewText, setImpactPreviewText] = useState<string | null>(null);
   const [validationResult, setValidationResult] = useState<{
     valid: boolean;
     errors: string[];
     warnings: string[];
     overlaps?: any[];
+    normalized?: any;
   } | null>(null);
 
-  const { data: citiesData } = useQuery({
-    queryKey: ['cities'],
-    queryFn: cityApi.getCities,
-  });
-  const districts: any[] = citiesData?.cities ?? [];
-  const activeDistrictId = selectedDistrictId || districts[0]?.id || '';
+  const { data: statesData } = useQuery({ queryKey: ['states'], queryFn: stateApi.getStates });
+  const { data: citiesData } = useQuery({ queryKey: ['cities'], queryFn: cityApi.getCities });
+  const { data: hierarchyData } = useQuery({ queryKey: ['region-hierarchy-tree'], queryFn: cityApi.getHierarchyTree });
+
+  const allStates: any[] = statesData?.states ?? statesData?.data ?? statesData ?? [];
+  const allDistricts: any[] = citiesData?.cities ?? [];
+
+  const configuredStateNames = useMemo(
+    () => Array.from(new Set(allDistricts.map((d) => d.state).filter(Boolean))),
+    [allDistricts]
+  );
+
+  const activeDistrictObj = useMemo(() => {
+    if (selectedDistrictId) return allDistricts.find((d) => d.id === selectedDistrictId) || null;
+    if (selectedState) return allDistricts.find((d) => String(d.state).toLowerCase() === selectedState.toLowerCase()) || null;
+    return allDistricts[0] || null;
+  }, [allDistricts, selectedDistrictId, selectedState]);
+
+  const activeState = selectedState || activeDistrictObj?.state || configuredStateNames[0] || '';
+  const filteredDistricts = useMemo(
+    () => allDistricts.filter((d) => !activeState || String(d.state).toLowerCase() === activeState.toLowerCase()),
+    [allDistricts, activeState]
+  );
+  const activeDistrictId =
+    selectedDistrictId && filteredDistricts.some((d) => d.id === selectedDistrictId)
+      ? selectedDistrictId
+      : filteredDistricts[0]?.id || '';
 
   const { data: detailsData } = useQuery({
     queryKey: ['district-details', activeDistrictId],
@@ -114,23 +164,49 @@ export function CoverageMapWorkspace({
     enabled: Boolean(activeDistrictId),
   });
 
-  const { data: hierarchyData } = useQuery({
-    queryKey: ['region-hierarchy-tree'],
-    queryFn: cityApi.getHierarchyTree,
-  });
+  const districtObj = detailsData?.district || null;
+  const towns: any[] = districtObj?.cityTowns ?? [];
+  const localities: any[] = districtObj?.localities ?? [];
+  const serviceAreas: any[] = districtObj?.serviceAreas ?? [];
 
-  const serviceAreas: any[] = detailsData?.district?.serviceAreas ?? [];
+  const filteredLocalities = useMemo(
+    () => localities.filter((l: any) => !selectedTownId || l.cityTownId === selectedTownId),
+    [localities, selectedTownId]
+  );
+
+  const filteredAreas = useMemo(
+    () =>
+      serviceAreas.filter((a: any) => {
+        if (selectedLocalityId) return a.localityId === selectedLocalityId;
+        if (selectedTownId) return a.cityTownId === selectedTownId;
+        return true;
+      }),
+    [serviceAreas, selectedTownId, selectedLocalityId]
+  );
+
   const activeAreaId =
     selectedAreaId && serviceAreas.some((a) => a.id === selectedAreaId)
       ? selectedAreaId
-      : serviceAreas[0]?.id || '';
+      : filteredAreas[0]?.id || serviceAreas[0]?.id || '';
   const activeArea = serviceAreas.find((a) => a.id === activeAreaId) || null;
   const activeGeometries: any[] = activeArea?.geometries || [];
   const draftCount = hierarchyData?.draftChangesCount ?? 0;
 
   useEffect(() => {
-    if (initialDistrictId) setSelectedDistrictId(initialDistrictId);
-  }, [initialDistrictId]);
+    if (initialDistrictId) {
+      setSelectedDistrictId(initialDistrictId);
+      const d = allDistricts.find((x) => x.id === initialDistrictId);
+      if (d?.state) setSelectedState(d.state);
+    }
+  }, [initialDistrictId, allDistricts]);
+
+  useEffect(() => {
+    if (initialTownId) setSelectedTownId(initialTownId);
+  }, [initialTownId]);
+
+  useEffect(() => {
+    if (initialLocalityId) setSelectedLocalityId(initialLocalityId);
+  }, [initialLocalityId]);
 
   useEffect(() => {
     if (initialAreaId) setSelectedAreaId(initialAreaId);
@@ -178,6 +254,7 @@ export function CoverageMapWorkspace({
         return next;
       });
       setValidationResult(null);
+      setImpactPreviewText(null);
     });
     return () => {
       if (listener && typeof listener.remove === 'function') listener.remove();
@@ -234,7 +311,11 @@ export function CoverageMapWorkspace({
             map,
           });
           poly.addListener('click', () => {
-            if (!isDrawing) setSelectedAreaId(area.id);
+            if (!isDrawing) {
+              setSelectedAreaId(area.id);
+              if (area.cityTownId) setSelectedTownId(area.cityTownId);
+              if (area.localityId) setSelectedLocalityId(area.localityId);
+            }
           });
           overlaysRef.current.push(poly);
         }
@@ -275,6 +356,7 @@ export function CoverageMapWorkspace({
           return next;
         });
         setValidationResult(null);
+        setImpactPreviewText(null);
       });
       draftMarkersRef.current.push(marker);
     });
@@ -283,6 +365,31 @@ export function CoverageMapWorkspace({
       map.fitBounds(bounds, 40);
     }
   }, [mapReady, serviceAreas, activeAreaId, draftVertices, isDrawing, canEdit]);
+
+  const createServiceAreaMutation = useMutation({
+    mutationFn: () => {
+      if (!activeDistrictId || !newAreaName.trim()) {
+        throw new Error('Select a district and enter a service area name.');
+      }
+      return cityApi.createServiceArea(activeDistrictId, {
+        name: newAreaName.trim(),
+        cityTownId: selectedTownId || null,
+        localityId: selectedLocalityId || null,
+        postalCodes: newAreaPins,
+        isActive: false,
+      });
+    },
+    onSuccess: (res: any) => {
+      invalidateGeographyQueries(qc);
+      const createdId = res?.serviceArea?.id;
+      if (createdId) setSelectedAreaId(createdId);
+      setNewAreaName('');
+      setNewAreaPins('');
+      setShowCreateArea(false);
+      showToast('Service area created. Now draw or import its polygon.', 'success');
+    },
+    onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
+  });
 
   const validateMutation = useMutation({
     mutationFn: async () => {
@@ -306,8 +413,45 @@ export function CoverageMapWorkspace({
     onError: (e: any) => showToast(e?.message || 'Invalid GeoJSON payload', 'error'),
   });
 
+  const handlePreviewImpact = async () => {
+    try {
+      const res = await validateMutation.mutateAsync();
+      if (!res.valid) {
+        setImpactPreviewText(`Cannot publish: ${res.errors?.[0] || 'Polygon is invalid.'}`);
+        return;
+      }
+      const areaKm2 = res.normalized?.areaSqMeters
+        ? `${(res.normalized.areaSqMeters / 1_000_000).toFixed(2)} km²`
+        : 'valid area';
+      const overlapNote =
+        (res.overlaps || []).length > 0
+          ? ` Overlaps with ${(res.overlaps || []).map((o: any) => `${o.areaName} (priority ${o.priority})`).join(', ')}.`
+          : ' Zero overlaps with other published polygons.';
+      const parentLineage = `${activeState} → ${districtObj?.displayName || districtObj?.name || 'District'} → ${
+        activeArea?.parentTownName || 'No Town'
+      } → ${activeArea?.parentLocalityName || 'No Locality'} → ${activeArea?.name || 'Service Area'}`;
+      const parentReady = Boolean(
+        districtObj?.isActive &&
+          !districtObj?.maintenanceMode &&
+          districtObj?.launchStatus === 'LAUNCHED' &&
+          activeArea?.parentTownIsActive !== false &&
+          activeArea?.parentLocalityIsActive !== false &&
+          activeArea?.isActive
+      );
+      setImpactPreviewText(
+        `Target: ${parentLineage} (${areaKm2}).${overlapNote} ${
+          parentReady
+            ? 'Publishing this polygon will immediately mark coordinates inside it as AVAILABLE for customers.'
+            : `Note: Coordinates inside will remain DISABLED (${activeArea?.effectiveReason || 'parent/area disabled'}) until enabled.`
+        }`
+      );
+    } catch {
+      // handled by validateMutation.onError
+    }
+  };
+
   const savePolygonMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (asDraft: boolean) => {
       if (!activeDistrictId || !activeAreaId) throw new Error('Select a district and service area first.');
       const payloadGeo = geoJsonText.trim() ? JSON.parse(geoJsonText) : verticesToGeoJson(draftVertices);
       if (!payloadGeo) throw new Error('At least 3 polygon vertices are required.');
@@ -328,7 +472,7 @@ export function CoverageMapWorkspace({
           name: polyName.trim() || undefined,
           geoJson: payloadGeo,
           priority: Number(priority) || 0,
-          isDraft: saveAsDraft,
+          isDraft: asDraft,
         });
       }
       return cityApi.createAreaGeometry(activeDistrictId, activeAreaId, {
@@ -336,7 +480,7 @@ export function CoverageMapWorkspace({
         geoJson: payloadGeo,
         priority: Number(priority) || 0,
         isActive: true,
-        isDraft: saveAsDraft,
+        isDraft: asDraft,
       });
     },
     onSuccess: (res: any) => {
@@ -346,6 +490,7 @@ export function CoverageMapWorkspace({
       setDraftVertices([]);
       setGeoJsonText('');
       setPolyName('');
+      setImpactPreviewText(null);
       showToast(res?.message || 'Polygon saved.', 'success');
     },
     onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
@@ -365,7 +510,7 @@ export function CoverageMapWorkspace({
     onSuccess: (res: any) => {
       invalidateGeographyQueries(qc);
       setPublishSummary('');
-      showToast(res?.message || 'Configuration published.', 'success');
+      showToast(res?.message || 'Draft polygons published live.', 'success');
     },
     onError: (e: any) => showToast(e?.response?.data?.message || e.message, 'error'),
   });
@@ -376,27 +521,43 @@ export function CoverageMapWorkspace({
     try {
       const txt = await file.text();
       const parsed = JSON.parse(txt);
-      const geom = parsed.type === 'FeatureCollection' ? parsed.features?.[0]?.geometry : parsed.type === 'Feature' ? parsed.geometry : parsed;
+      const geom =
+        parsed.type === 'FeatureCollection'
+          ? parsed.features?.[0]?.geometry
+          : parsed.type === 'Feature'
+          ? parsed.geometry
+          : parsed;
       if (!geom) throw new Error('No Polygon or MultiPolygon found in GeoJSON file.');
       setGeoJsonText(JSON.stringify(geom, null, 2));
       setDraftVertices(geoJsonToVertices(geom));
       setValidationResult(null);
+      setImpactPreviewText(null);
       showToast('GeoJSON loaded into editor. Click Validate before saving.', 'info');
     } catch (err: any) {
       showToast(err?.message || 'Invalid GeoJSON file.', 'error');
     }
   };
 
+  const handleUndoVertex = () => {
+    setDraftVertices((prev) => {
+      const next = prev.slice(0, -1);
+      const gj = verticesToGeoJson(next);
+      setGeoJsonText(gj ? JSON.stringify(gj, null, 2) : '');
+      return next;
+    });
+    setValidationResult(null);
+  };
+
   return (
     <div className="space-y-4 min-w-0">
-      {/* Top Controls */}
+      {/* Guided 5-Step Hierarchy Selection */}
       <Card className="border-white/10 bg-white/[0.02]">
         <CardContent className="p-4 space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <MapIcon className="h-4 w-4 text-purple-400" />
-                <h2 className="text-sm font-bold text-white">Interactive Coverage Map Workspace</h2>
+                <h2 className="text-sm font-bold text-white">Guided Coverage Map Workflow</h2>
                 {draftCount > 0 && (
                   <Badge variant="warning" className="text-[10px]">
                     {draftCount} Draft Polygon(s) Pending Publish
@@ -404,16 +565,16 @@ export function CoverageMapWorkspace({
                 )}
               </div>
               <p className="text-xs text-white/50">
-                Draw, edit, validate, and publish SRID 4326 GeoJSON polygons. Invalid or self-intersecting rings are blocked automatically.
+                Follow steps 1 → 5 to ensure every polygon is saved under the exact intended Locality & Service Area.
               </p>
             </div>
             {canPublishInScope && (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <Input
                   value={publishSummary}
                   onChange={(e) => setPublishSummary(e.target.value)}
-                  placeholder="Publish summary..."
-                  className="w-48 text-xs h-9"
+                  placeholder="Publish note..."
+                  className="w-44 text-xs h-9"
                 />
                 <Button
                   size="sm"
@@ -426,104 +587,255 @@ export function CoverageMapWorkspace({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            <select
-              value={activeDistrictId}
-              onChange={(e) => {
-                setSelectedDistrictId(e.target.value);
-                setSelectedAreaId('');
-                setDraftVertices([]);
-                setEditingGeomId(null);
-              }}
-              className="h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
-            >
-              {districts.map((d) => (
-                <option key={d.id} value={d.id}>{d.displayName || d.name} ({d.state})</option>
-              ))}
-            </select>
-
-            <select
-              value={activeAreaId}
-              onChange={(e) => {
-                setSelectedAreaId(e.target.value);
-                setDraftVertices([]);
-                setEditingGeomId(null);
-              }}
-              className="h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
-            >
-              {serviceAreas.length === 0 ? (
-                <option value="">No service areas in district</option>
-              ) : (
-                serviceAreas.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name} ({(a.geometries || []).length} poly)
-                  </option>
-                ))
-              )}
-            </select>
-
-            {canEdit && (
-              <Button
-                size="sm"
-                variant={isDrawing ? 'destructive' : 'outline'}
-                onClick={() => {
-                  setIsDrawing((v) => !v);
-                  if (!isDrawing) {
-                    setEditingGeomId(null);
-                    setDraftVertices([]);
-                    setGeoJsonText('');
-                  }
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="space-y-1 min-w-0">
+              <label className="text-[10px] font-bold uppercase text-white/45 block">1. State</label>
+              <select
+                value={activeState}
+                onChange={(e) => {
+                  setSelectedState(e.target.value);
+                  setSelectedDistrictId('');
+                  setSelectedTownId('');
+                  setSelectedLocalityId('');
+                  setSelectedAreaId('');
+                  setDraftVertices([]);
+                  setEditingGeomId(null);
                 }}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
               >
-                <PenTool className="h-3.5 w-3.5 mr-1.5" />
-                {isDrawing ? 'Stop Drawing' : 'Draw New Polygon'}
-              </Button>
-            )}
+                {(configuredStateNames.length > 0 ? configuredStateNames : allStates.map((s) => s.name)).map((stName) => (
+                  <option key={stName} value={stName}>{stName}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1 min-w-0">
+              <label className="text-[10px] font-bold uppercase text-white/45 block">2. District</label>
+              <select
+                value={activeDistrictId}
+                onChange={(e) => {
+                  setSelectedDistrictId(e.target.value);
+                  setSelectedTownId('');
+                  setSelectedLocalityId('');
+                  setSelectedAreaId('');
+                  setDraftVertices([]);
+                  setEditingGeomId(null);
+                }}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              >
+                {filteredDistricts.length === 0 ? (
+                  <option value="">No districts in {activeState}</option>
+                ) : (
+                  filteredDistricts.map((d) => (
+                    <option key={d.id} value={d.id}>{d.displayName || d.name}</option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div className="space-y-1 min-w-0">
+              <label className="text-[10px] font-bold uppercase text-white/45 block">3. Town / City</label>
+              <select
+                value={selectedTownId}
+                onChange={(e) => {
+                  setSelectedTownId(e.target.value);
+                  setSelectedLocalityId('');
+                  setSelectedAreaId('');
+                }}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              >
+                <option value="">All Towns ({towns.length})</option>
+                {towns.map((t: any) => (
+                  <option key={t.id} value={t.id}>{t.displayName || t.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1 min-w-0">
+              <label className="text-[10px] font-bold uppercase text-white/45 block">4. Locality</label>
+              <select
+                value={selectedLocalityId}
+                onChange={(e) => {
+                  setSelectedLocalityId(e.target.value);
+                  setSelectedAreaId('');
+                }}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              >
+                <option value="">All Localities ({filteredLocalities.length})</option>
+                {filteredLocalities.map((l: any) => (
+                  <option key={l.id} value={l.id}>{l.displayName || l.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center justify-between">
+                <label className="text-[10px] font-bold uppercase text-white/45 block">5. Service Area</label>
+                {canEdit && activeDistrictId && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateArea((v) => !v)}
+                    className="text-[10px] text-purple-300 hover:underline cursor-pointer"
+                  >
+                    + New Area
+                  </button>
+                )}
+              </div>
+              <select
+                value={activeAreaId}
+                onChange={(e) => {
+                  setSelectedAreaId(e.target.value);
+                  setDraftVertices([]);
+                  setEditingGeomId(null);
+                  setImpactPreviewText(null);
+                }}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              >
+                {filteredAreas.length === 0 ? (
+                  <option value="">No service areas match filter</option>
+                ) : (
+                  filteredAreas.map((a: any) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({(a.geometries || []).length} poly)
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          </div>
+
+          {/* Inline Create Service Area for Exact Selected Locality */}
+          {showCreateArea && canEdit && (
+            <div className="p-3 rounded-xl border border-purple-500/30 bg-purple-500/5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end text-xs">
+              <div className="space-y-1">
+                <label className="text-[10px] uppercase font-bold text-white/50 block">New Service Area Name</label>
+                <Input value={newAreaName} onChange={(e) => setNewAreaName(e.target.value)} placeholder="e.g. Vijayanagar Stage 2" />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10px] uppercase font-bold text-white/50 block">PIN Codes (optional)</label>
+                <Input value={newAreaPins} onChange={(e) => setNewAreaPins(e.target.value)} placeholder="570017" />
+              </div>
+              <div className="flex gap-2">
+                <Button size="sm" variant="ghost" onClick={() => setShowCreateArea(false)}>Cancel</Button>
+                <Button
+                  size="sm"
+                  isLoading={createServiceAreaMutation.isPending}
+                  disabled={!newAreaName.trim()}
+                  onClick={() => createServiceAreaMutation.mutate()}
+                >
+                  Create Under Selected Locality
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Active Service Area Lineage Lock & Controls */}
+          <div className="p-3 rounded-xl bg-black/30 border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-2.5 text-xs">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-white/50">Target Polygon Owner:</span>
+                <span className="font-bold text-white break-words">
+                  {activeArea
+                    ? `${activeState} → ${districtObj?.displayName || districtObj?.name || 'District'} → ${
+                        activeArea.parentTownName || 'District-wide'
+                      } → ${activeArea.parentLocalityName || 'Unlinked Locality'} → ${activeArea.name}`
+                    : 'No Service Area selected'}
+                </span>
+              </div>
+              {activeArea && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={activeArea.isActive ? 'success' : 'secondary'} className="text-[9px]">
+                    Area Config: {activeArea.isActive ? 'ENABLED' : 'DISABLED'}
+                  </Badge>
+                  <Badge
+                    variant={
+                      activeArea.polygonStatus === 'PUBLISHED_ENABLED'
+                        ? 'success'
+                        : activeArea.polygonStatus === 'MISSING'
+                        ? 'destructive'
+                        : 'warning'
+                    }
+                    className="text-[9px]"
+                  >
+                    Polygon: {activeArea.polygonStatus || (activeGeometries.length === 0 ? 'MISSING' : 'CONFIGURED')}
+                  </Badge>
+                  <span className="text-[11px] text-white/45">
+                    {activeArea.effectiveIsActive
+                      ? 'Customers inside published polygons see AVAILABLE.'
+                      : `Currently ${activeArea.effectiveReason}.`}
+                  </span>
+                </div>
+              )}
+            </div>
 
             {canEdit && (
-              <label className="h-10 px-3 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.06] text-xs text-white flex items-center justify-center gap-1.5 cursor-pointer">
-                <Upload className="h-3.5 w-3.5" />
-                <span>Import GeoJSON</span>
-                <input type="file" accept=".json,.geojson" onChange={handleFileUpload} className="hidden" />
-              </label>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  size="sm"
+                  variant={isDrawing ? 'destructive' : 'outline'}
+                  disabled={!activeAreaId}
+                  onClick={() => {
+                    setIsDrawing((v) => !v);
+                    if (!isDrawing) {
+                      setEditingGeomId(null);
+                      setDraftVertices([]);
+                      setGeoJsonText('');
+                      setImpactPreviewText(null);
+                    }
+                  }}
+                >
+                  <PenTool className="h-3.5 w-3.5 mr-1.5" />
+                  {isDrawing ? 'Stop Drawing' : 'Draw Polygon'}
+                </Button>
+                {draftVertices.length > 0 && (
+                  <Button size="sm" variant="outline" onClick={handleUndoVertex}>
+                    <Undo2 className="h-3.5 w-3.5 mr-1" /> Undo Point
+                  </Button>
+                )}
+                <label className="h-9 px-3 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.06] text-xs text-white flex items-center justify-center gap-1.5 cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Import GeoJSON</span>
+                  <input type="file" accept=".json,.geojson" onChange={handleFileUpload} className="hidden" />
+                </label>
+              </div>
             )}
           </div>
 
-          {/* Accessible Color Legend */}
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-white/70 pt-1">
+          {/* Color Legend */}
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-white/70">
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Enabled Zone
+              <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Published & Enabled
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" /> Disabled / Suspended Zone
+              <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" /> Published & Disabled
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-sm bg-cyan-500" /> Unpublished Draft
+              <span className="h-2.5 w-2.5 rounded-sm bg-cyan-500" /> Draft
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-sm bg-purple-500" /> Selected / Editing
+              <span className="h-2.5 w-2.5 rounded-sm bg-purple-500" /> Selected / Drawing
             </span>
           </div>
         </CardContent>
       </Card>
 
       {/* Map + Side Inspector */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <Card className="xl:col-span-2 border-white/10 bg-white/[0.02] overflow-hidden">
-          <div className="relative h-[420px] sm:h-[500px] w-full bg-[#090910]">
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 min-w-0">
+        <Card className="xl:col-span-2 border-white/10 bg-white/[0.02] overflow-hidden min-w-0">
+          <div className="relative h-[420px] sm:h-[520px] w-full bg-[#090910]">
             <div ref={mapContainerRef} className="h-full w-full" />
             {mapError && (
               <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0a0a12]/90 space-y-2">
                 <AlertTriangle className="h-7 w-7 text-amber-400" />
                 <p className="text-xs font-semibold text-white">{mapError}</p>
                 <p className="text-[11px] text-white/50 max-w-md">
-                  Configure <code className="text-purple-300">NEXT_PUBLIC_GOOGLE_MAPS_API_KEY</code> for interactive map drawing. You can still paste or upload GeoJSON polygons and run backend validation on the right panel.
+                  Configure <code className="text-purple-300">NEXT_PUBLIC_GOOGLE_MAPS_API_KEY</code> for interactive map drawing. You can still paste or upload GeoJSON polygons and validate/publish on the right panel.
                 </p>
               </div>
             )}
             {isDrawing && mapReady && (
               <div className="absolute top-3 left-3 z-10 px-3 py-1.5 rounded-xl bg-purple-600/90 text-white text-xs font-semibold shadow-lg">
-                Drawing Mode: Click map to add polygon vertices ({draftVertices.length} pts)
+                Drawing for {activeArea?.name || 'Service Area'}: Click map to add points ({draftVertices.length} pts)
               </div>
             )}
           </div>
@@ -534,7 +846,7 @@ export function CoverageMapWorkspace({
           <Card className="border-white/10 bg-white/[0.02]">
             <CardHeader className="pb-2">
               <CardTitle className="text-xs font-bold uppercase tracking-wider text-white/75">
-                {editingGeomId ? 'Edit Polygon Geometry' : 'Polygon Editor & Validator'}
+                {editingGeomId ? 'Edit Polygon Geometry' : '6–10. Validate, Preview & Publish'}
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
@@ -554,28 +866,25 @@ export function CoverageMapWorkspace({
                   GeoJSON (lng, lat order • Polygon / MultiPolygon)
                 </label>
                 <textarea
-                  rows={6}
+                  rows={5}
                   value={geoJsonText}
                   onChange={(e) => {
-                    setGeoJsonText(e.target.value);
+                    const val = e.target.value;
+                    setGeoJsonText(val);
                     setValidationResult(null);
+                    setImpactPreviewText(null);
+                    try {
+                      const parsed = JSON.parse(val);
+                      const verts = geoJsonToVertices(parsed);
+                      if (verts.length >= 3) setDraftVertices(verts);
+                    } catch {
+                      // allow intermediate typing
+                    }
                   }}
                   placeholder='{"type":"Polygon","coordinates":[[[76.61,12.29],[76.64,12.29],[76.64,12.31],[76.61,12.31],[76.61,12.29]]]}'
                   className="w-full rounded-xl bg-black/40 border border-white/10 p-2.5 font-mono text-[11px] text-white/90 outline-none focus:border-white/30"
                 />
               </div>
-
-              {canEdit && (
-                <label className="flex items-center gap-2 text-xs text-white/75 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={saveAsDraft}
-                    onChange={(e) => setSaveAsDraft(e.target.checked)}
-                    className="rounded border-white/20"
-                  />
-                  <span>Save as Draft (preview before publishing)</span>
-                </label>
-              )}
 
               {validationResult && (
                 <div
@@ -591,7 +900,7 @@ export function CoverageMapWorkspace({
                     ) : (
                       <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
                     )}
-                    <span>{validationResult.valid ? 'Geometry Valid' : 'Invalid Geometry'}</span>
+                    <span>{validationResult.valid ? 'Valid Polygon' : 'Invalid Polygon'}</span>
                   </div>
                   {(validationResult.errors || []).map((err, i) => (
                     <p key={i}>• {err}</p>
@@ -599,6 +908,12 @@ export function CoverageMapWorkspace({
                   {(validationResult.warnings || []).map((w, i) => (
                     <p key={i} className="text-amber-300">⚠ {w}</p>
                   ))}
+                </div>
+              )}
+
+              {impactPreviewText && (
+                <div className="p-2.5 rounded-xl border border-purple-500/30 bg-purple-500/10 text-[11px] text-purple-100">
+                  {impactPreviewText}
                 </div>
               )}
 
@@ -611,16 +926,35 @@ export function CoverageMapWorkspace({
                 >
                   Validate
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handlePreviewImpact}
+                  disabled={!activeAreaId}
+                >
+                  <Eye className="h-3.5 w-3.5 mr-1" /> Preview Impact
+                </Button>
                 {canEdit && (
-                  <Button
-                    size="sm"
-                    onClick={() => savePolygonMutation.mutate()}
-                    isLoading={savePolygonMutation.isPending}
-                    disabled={!activeAreaId}
-                  >
-                    <Plus className="h-3.5 w-3.5 mr-1" />
-                    {editingGeomId ? 'Update Polygon' : saveAsDraft ? 'Save Draft' : 'Save & Publish'}
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => savePolygonMutation.mutate(true)}
+                      isLoading={savePolygonMutation.isPending}
+                      disabled={!activeAreaId}
+                    >
+                      Save Draft
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => savePolygonMutation.mutate(false)}
+                      isLoading={savePolygonMutation.isPending}
+                      disabled={!activeAreaId}
+                    >
+                      <Plus className="h-3.5 w-3.5 mr-1" />
+                      {editingGeomId ? 'Publish Update' : 'Save & Publish'}
+                    </Button>
+                  </>
                 )}
                 {(draftVertices.length > 0 || editingGeomId) && (
                   <Button
@@ -632,6 +966,7 @@ export function CoverageMapWorkspace({
                       setEditingGeomId(null);
                       setIsDrawing(false);
                       setValidationResult(null);
+                      setImpactPreviewText(null);
                     }}
                   >
                     <RotateCcw className="h-3.5 w-3.5 mr-1" /> Reset
@@ -649,59 +984,65 @@ export function CoverageMapWorkspace({
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-xs max-h-64 overflow-y-auto">
-              {activeGeometries.length === 0 ? (
-                <p className="text-white/40">No ServiceAreaGeometry polygons configured yet.</p>
+              {!activeArea ? (
+                <p className="text-white/40">Select a service area above to view its polygons.</p>
+              ) : activeGeometries.length === 0 ? (
+                <div className="p-3 rounded-xl border border-amber-500/20 bg-amber-500/5 text-amber-200 text-[11px]">
+                  Status: <strong>MISSING</strong> — {activeArea.name} has no polygon yet. Draw or import a GeoJSON polygon above.
+                </div>
               ) : (
-                activeGeometries.map((g: any) => (
-                  <div key={g.id} className="p-2.5 rounded-xl border border-white/10 bg-black/30 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-white truncate">{g.name || 'Polygon'}</span>
-                        <Badge variant={g.isDraft ? 'warning' : g.isActive ? 'success' : 'secondary'} className="text-[9px]">
-                          {g.isDraft ? 'DRAFT' : g.isActive ? 'PUBLISHED' : 'DISABLED'}
-                        </Badge>
+                activeGeometries.map((g: any) => {
+                  const st = polygonStatusBadge(g);
+                  return (
+                    <div key={g.id} className="p-2.5 rounded-xl border border-white/10 bg-black/30 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-white truncate">{g.name || activeArea.name}</span>
+                          <Badge variant={st.variant} className="text-[9px]">{st.label}</Badge>
+                        </div>
+                        <p className="text-[10px] text-white/45">
+                          Belongs to: {activeArea.name} • Priority {g.priority} • {g.areaSqMeters ? `${Math.round(g.areaSqMeters / 10000) / 100} km²` : 'SRID 4326'}
+                        </p>
                       </div>
-                      <p className="text-[10px] text-white/45">
-                        Priority {g.priority} • {g.areaSqMeters ? `${Math.round(g.areaSqMeters / 10000) / 100} km²` : 'SRID 4326'}
-                      </p>
+                      {canEdit && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setEditingGeomId(g.id);
+                              setPolyName(g.name || '');
+                              setPriority(String(g.priority ?? 0));
+                              setGeoJsonText(JSON.stringify(g.geoJson, null, 2));
+                              setDraftVertices(geoJsonToVertices(g.geoJson));
+                              setIsDrawing(false);
+                              setValidationResult(null);
+                              setImpactPreviewText(null);
+                            }}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              showConfirm({
+                                title: `Delete polygon "${g.name || g.id}"?`,
+                                message: 'This immediately updates serviceability boundaries.',
+                                confirmText: 'Delete Polygon',
+                                onConfirm: () => {
+                                  deleteGeometryMutation.mutate(g.id);
+                                },
+                              })
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-rose-400" />
+                          </Button>
+                        </div>
+                      )}
                     </div>
-                    {canEdit && (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setEditingGeomId(g.id);
-                            setPolyName(g.name || '');
-                            setPriority(String(g.priority ?? 0));
-                            setSaveAsDraft(Boolean(g.isDraft));
-                            setGeoJsonText(JSON.stringify(g.geoJson, null, 2));
-                            setDraftVertices(geoJsonToVertices(g.geoJson));
-                            setIsDrawing(false);
-                          }}
-                        >
-                          Edit
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() =>
-                            showConfirm({
-                              title: `Delete polygon "${g.name || g.id}"?`,
-                              message: 'This immediately updates serviceability boundaries.',
-                              confirmText: 'Delete Polygon',
-                              onConfirm: () => {
-                                deleteGeometryMutation.mutate(g.id);
-                              },
-                            })
-                          }
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-rose-400" />
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ))
+                  );
+                })
               )}
             </CardContent>
           </Card>

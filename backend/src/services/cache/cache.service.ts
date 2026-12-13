@@ -127,8 +127,16 @@ export class RedisCacheStore implements CacheStore {
         const client = getRedisClient();
         if (client) {
           const keysToDelete: string[] = [];
-          for await (const key of client.scanIterator({ MATCH: `${prefix}*`, COUNT: 100 })) {
-            keysToDelete.push(typeof key === 'string' ? key : String(key));
+          // redis@^6.3.1 scanIterator yields string[] batches per SCAN cursor page (or string in v4/mocks)
+          for await (const rawEntry of client.scanIterator({ MATCH: `${prefix}*`, COUNT: 100 })) {
+            const entry: unknown = rawEntry;
+            if (Array.isArray(entry)) {
+              for (const k of entry) {
+                if (typeof k === 'string' && k.length > 0) keysToDelete.push(k);
+              }
+            } else if (typeof entry === 'string' && entry.length > 0) {
+              keysToDelete.push(entry);
+            }
             if (keysToDelete.length >= 100) {
               const deleted = await client.unlink(keysToDelete);
               removed += deleted;
