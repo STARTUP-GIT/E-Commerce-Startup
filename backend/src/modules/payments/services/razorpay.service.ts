@@ -1,12 +1,26 @@
 import Razorpay from "razorpay";
 import crypto from "crypto";
 
-const razorpay = new Razorpay({
-    key_id: process.env.RAZORPAY_KEY_ID!,
-    key_secret: process.env.RAZORPAY_KEY_SECRET!
-});
+let cachedClient: { client: Razorpay; keyId: string; keySecret: string } | null = null;
+
+function getRazorpayClient(): Razorpay {
+    const keyId = (process.env.RAZORPAY_KEY_ID || "").trim();
+    const keySecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
+    if (!keyId || !keySecret) {
+        throw new Error("Razorpay is not configured (missing RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET)");
+    }
+    if (!cachedClient || cachedClient.keyId !== keyId || cachedClient.keySecret !== keySecret) {
+        cachedClient = {
+            client: new Razorpay({ key_id: keyId, key_secret: keySecret }),
+            keyId,
+            keySecret,
+        };
+    }
+    return cachedClient.client;
+}
 
 export const createPayment = async (paymentData: { amount: number; currency: string; receipt: string }) => {
+    const razorpay = getRazorpayClient();
     // Razorpay amount is in paise (1 INR = 100 paise)
     const options = {
         amount: Math.round(paymentData.amount * 100),
@@ -30,7 +44,7 @@ export const verifyPayment = async (paymentData: {
     razorpaySignature: string;
 }) => {
     const { razorpayOrderId, razorpayPaymentId, razorpaySignature } = paymentData;
-    const keySecret = process.env.RAZORPAY_KEY_SECRET!;
+    const keySecret = process.env.RAZORPAY_KEY_SECRET;
     if (!keySecret || !razorpaySignature) return false;
 
     const generatedSignature = crypto
@@ -44,6 +58,7 @@ export const verifyPayment = async (paymentData: {
 };
 
 export const refundPayment = async (paymentData: { paymentId: string; amount?: number }) => {
+    const razorpay = getRazorpayClient();
     const options: any = {};
     if (paymentData.amount) {
         options.amount = Math.round(paymentData.amount * 100);
@@ -59,6 +74,7 @@ export const refundPayment = async (paymentData: { paymentId: string; amount?: n
 };
 
 export const capturePayment = async (paymentId: string, amount: number) => {
+    const razorpay = getRazorpayClient();
     const paiseAmount = Math.round(amount * 100);
     const payment = await razorpay.payments.capture(paymentId, paiseAmount, "INR");
     return {
@@ -69,6 +85,7 @@ export const capturePayment = async (paymentId: string, amount: number) => {
 };
 
 export const fetchPayment = async (paymentId: string) => {
+    const razorpay = getRazorpayClient();
     const payment = await razorpay.payments.fetch(paymentId);
     return {
         id: payment.id,

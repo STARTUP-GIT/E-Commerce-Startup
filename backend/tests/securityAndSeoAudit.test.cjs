@@ -103,6 +103,10 @@ function loadMobileTsModule(filePath, mocks) {
     "../dist/src/modules/payments/services/phonepe.service.js"
   );
 
+  const razorpayService = await import(
+    "../dist/src/modules/payments/services/razorpay.service.js"
+  );
+
   const { validateCheckout } = await import(
     "../dist/src/modules/customer/controllers/checkoutController.js"
   );
@@ -387,6 +391,31 @@ function loadMobileTsModule(filePath, mocks) {
     }
   }
   console.log("[PASS] PhonePe refund fail-closed production guards, HTTP signature & callback verification");
+
+  // Confirm Razorpay lazy client fails closed when credentials are omitted without crashing at module import
+  {
+    const prevKeyId = process.env.RAZORPAY_KEY_ID;
+    const prevKeySecret = process.env.RAZORPAY_KEY_SECRET;
+    delete process.env.RAZORPAY_KEY_ID;
+    delete process.env.RAZORPAY_KEY_SECRET;
+    try {
+      await assert.rejects(
+        () => razorpayService.refundPayment({ paymentId: "pay_123", amount: 50 }),
+        /Razorpay is not configured/i
+      );
+      assert.strictEqual(
+        await razorpayService.verifyPayment({
+          razorpayOrderId: "o1",
+          razorpayPaymentId: "p1",
+          razorpaySignature: "sig",
+        }),
+        false
+      );
+    } finally {
+      if (prevKeyId !== undefined) process.env.RAZORPAY_KEY_ID = prevKeyId;
+      if (prevKeySecret !== undefined) process.env.RAZORPAY_KEY_SECRET = prevKeySecret;
+    }
+  }
 
   // ── 4. Trusted proxy & forwarding header spoofing resistance ──
   {
