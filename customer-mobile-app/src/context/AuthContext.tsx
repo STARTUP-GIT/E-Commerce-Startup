@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { authService, User } from '../services/auth.service';
 import { STORAGE_KEYS } from '../services/api.service';
+import { clearAllCustomerTokens, getSecureToken } from '../services/secureStorage';
 
 interface AuthContextValue {
   user: User | null;
@@ -51,27 +52,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const initAuth = async () => {
     try {
-      const storedToken = await AsyncStorage.getItem(STORAGE_KEYS.TOKEN);
+      const storedToken = await getSecureToken(STORAGE_KEYS.TOKEN);
       const storedUser = await AsyncStorage.getItem(STORAGE_KEYS.USER);
 
       if (storedToken) {
         setToken(storedToken);
-      }
-      if (storedUser) {
-        setUser(JSON.parse(storedUser));
+      } else {
+        await AsyncStorage.removeItem(STORAGE_KEYS.USER).catch(() => {});
       }
 
-      // If token exists, refresh profile in background
+      if (storedToken && storedUser) {
+        try {
+          setUser(JSON.parse(storedUser));
+        } catch {
+          await AsyncStorage.removeItem(STORAGE_KEYS.USER).catch(() => {});
+        }
+      }
+
+      // If token exists, refresh profile in background (triggers single-flight refresh if needed)
       if (storedToken) {
         try {
           const freshUser = await authService.getProfile();
           setUser(freshUser);
-        } catch {
-          // Token might have expired or server offline
+          const latestToken = await getSecureToken(STORAGE_KEYS.TOKEN);
+          setToken(latestToken);
+        } catch (err: any) {
+          const status = err?.response?.status;
+          if (status === 401 || status === 403) {
+            await clearAllCustomerTokens();
+            await AsyncStorage.removeItem(STORAGE_KEYS.USER).catch(() => {});
+            setToken(null);
+            setUser(null);
+          }
         }
       }
     } catch {
-      // Ignore
+      // Ignore storage errors cleanly
     } finally {
       setIsLoading(false);
     }

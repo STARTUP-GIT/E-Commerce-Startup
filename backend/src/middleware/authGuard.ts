@@ -1,14 +1,13 @@
 import type { Request, Response, NextFunction } from "express";
-import jwt from "jsonwebtoken";
 import { prisma } from "../config/prisma.js";
-import { getJwtSecret, verifyAccessToken } from "../config/token.js";
+import { verifyAccessToken } from "../config/token.js";
 import { extractCandidateTokens } from "./tokenExtractor.js";
 
 const authToken = (req: Request) => {
   const adminTokens = extractCandidateTokens(req, "admin_session");
   for (const token of adminTokens) {
     try {
-      const payload = (verifyAccessToken(token) || jwt.verify(token, getJwtSecret())) as { id: string };
+      const payload = verifyAccessToken(token) as { id: string };
       if (payload?.id) return { token, type: "admin" as const, payload };
     } catch {}
   }
@@ -16,7 +15,7 @@ const authToken = (req: Request) => {
   const sellerTokens = extractCandidateTokens(req, "seller_session");
   for (const token of sellerTokens) {
     try {
-      const payload = (verifyAccessToken(token) || jwt.verify(token, getJwtSecret())) as { id: string };
+      const payload = verifyAccessToken(token) as { id: string };
       if (payload?.id) return { token, type: "seller" as const, payload };
     } catch {}
   }
@@ -24,7 +23,7 @@ const authToken = (req: Request) => {
   const customerTokens = extractCandidateTokens(req, "customer_session");
   for (const token of customerTokens) {
     try {
-      const payload = (verifyAccessToken(token) || jwt.verify(token, getJwtSecret())) as { id: string };
+      const payload = verifyAccessToken(token) as { id: string };
       if (payload?.id) return { token, type: "customer" as const, payload };
     } catch {}
   }
@@ -34,7 +33,7 @@ const authToken = (req: Request) => {
     const token = auth.split(" ")[1]?.trim();
     if (token) {
       try {
-        const payload = (verifyAccessToken(token) || jwt.verify(token, getJwtSecret())) as { id: string };
+        const payload = verifyAccessToken(token) as { id: string };
         if (payload?.id) return { token, type: "bearer" as const, payload };
       } catch {}
     }
@@ -62,10 +61,7 @@ const authGuard = async (
   }
 
   try {
-    const payload = auth.payload || (jwt.verify(
-      auth.token,
-      getJwtSecret()
-    ) as { id: string });
+    const payload = auth.payload || (verifyAccessToken(auth.token) as { id: string });
 
     if (!payload?.id) {
       return res.status(401).json({

@@ -1,4 +1,4 @@
-name: Backend CI
+name: Backend & Platform CI
 
 on:
   push:
@@ -6,12 +6,26 @@ on:
       - main
     paths:
       - 'backend/**'
+      - 'customer-app/package*.json'
+      - 'sellers-app/package*.json'
+      - 'admin/package*.json'
+      - 'delivery-app/package*.json'
+      - 'customer-mobile-app/package*.json'
+      - 'seller-mobile-app/package*.json'
+      - 'delivery-mobile-app/package*.json'
       - '.github/workflows/ci.yml'
   pull_request:
     branches:
       - main
     paths:
       - 'backend/**'
+      - 'customer-app/package*.json'
+      - 'sellers-app/package*.json'
+      - 'admin/package*.json'
+      - 'delivery-app/package*.json'
+      - 'customer-mobile-app/package*.json'
+      - 'seller-mobile-app/package*.json'
+      - 'delivery-mobile-app/package*.json'
       - '.github/workflows/ci.yml'
 
 concurrency:
@@ -68,3 +82,17 @@ jobs:
           POSTGRES_PASSWORD: placeholder_password
           JWT_SECRET_KEY: placeholder_jwt_secret_key
         run: docker compose -f docker-compose.yml config -q
+
+  dependency-audit:
+    name: Dependency Vulnerability Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Enforce Production Dependency Security Policy Across Workspaces
+        run: node .github/scripts/check-npm-audit.mjs

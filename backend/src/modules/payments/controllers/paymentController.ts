@@ -3,8 +3,10 @@ import { prisma } from "../../../config/prisma.js";
 import {
     createPayment as createPaymentService,
     verifyPayment as verifyPaymentService,
-    refundPayment as refundPaymentService
+    refundPayment as refundPaymentService,
+    reconcilePhonePeRefund as reconcilePhonePeRefundService
 } from "../services/payment.service.js";
+import { verifyCallbackPayload } from "../services/phonepe.service.js";
 import { generateInvoice } from "../utils/invoice.js";
 import { sendPaymentNotification } from "../utils/paymentHelper.js";
 
@@ -250,7 +252,12 @@ export const verifyPayment = async (req: Request, res: Response) => {
 
 export const refundPayment = async (req: Request, res: Response) => {
     try {
-        const { paymentId, amount } = req.body;
+        if (!req.adminId) {
+            return res.status(403).json({
+                message: "Only authorized administrators can initiate payment refunds"
+            });
+        }
+        const { paymentId, amount, idempotencyKey } = req.body;
 
         if (!paymentId) {
             return res.status(400).json({
@@ -260,11 +267,16 @@ export const refundPayment = async (req: Request, res: Response) => {
 
         const refund = await refundPaymentService({
             paymentId,
-            amount
+            amount,
+            idempotencyKey,
+            initiatedByAdminId: req.adminId,
         });
 
         return res.status(200).json({
-            message: "Refund processed successfully",
+            message:
+                (refund as any)?.status === "PENDING"
+                    ? "Refund request initiated and awaiting PhonePe confirmation"
+                    : "Refund processed successfully",
             refund
         });
 
@@ -272,6 +284,72 @@ export const refundPayment = async (req: Request, res: Response) => {
         console.error("REFUND PAYMENT ERROR:", error);
         return res.status(400).json({
             message: error.message || "Internal Server Error"
+        });
+    }
+};
+
+export const reconcilePhonePeRefund = async (req: Request, res: Response) => {
+    try {
+        if (!req.adminId) {
+            return res.status(403).json({
+                message: "Only authorized administrators can reconcile refunds"
+            });
+        }
+        const { paymentId, refundTransactionId } = req.body;
+        const result = await reconcilePhonePeRefundService({ paymentId, refundTransactionId });
+        return res.status(200).json({
+            message: "PhonePe refund reconciliation checked",
+            result,
+        });
+    } catch (error: any) {
+        console.error("RECONCILE PHONEPE REFUND ERROR:", error);
+        return res.status(400).json({
+            message: error.message || "Internal Server Error"
+        });
+    }
+};
+
+export const phonepeRefundCallback = async (req: Request, res: Response) => {
+    try {
+        const base64Response = req.body?.response;
+        const xVerify = (req.headers["x-verify"] as string) || null;
+        const decodedCallback = verifyCallbackPayload(base64Response, xVerify);
+
+        const crypto = await import("crypto");
+        const payloadHash = crypto.createHash("sha256").update(String(base64Response)).digest("hex");
+        const txId = String(decodedCallback?.data?.merchantTransactionId || "");
+        const providerEventId = txId ? `${txId}_${decodedCallback?.code || "EVENT"}` : `pp_cb_${payloadHash.slice(0, 16)}`;
+
+        const existingEvent = await prisma.webhookEvent.findFirst({
+            where: {
+                OR: [
+                    { payloadHash },
+                    { provider: "PHONEPE_REFUND", providerEventId },
+                ],
+            },
+        });
+        if (existingEvent) {
+            return res.status(200).json({ message: "PhonePe refund callback already processed" });
+        }
+
+        await prisma.webhookEvent.create({
+            data: {
+                provider: "PHONEPE_REFUND",
+                providerEventId,
+                payloadHash,
+                processedAt: new Date(),
+            },
+        });
+
+        const result = await reconcilePhonePeRefundService({
+            refundTransactionId: txId,
+            decodedCallback,
+        });
+        return res.status(200).json({ message: "PhonePe refund callback processed", result });
+    } catch (error: any) {
+        console.error("PHONEPE REFUND CALLBACK ERROR:", error);
+        return res.status(401).json({
+            message: error.message || "Invalid callback",
         });
     }
 };
@@ -457,23 +535,20 @@ export const paymentWebhook = async (req: Request, res: Response) => {
             ? (req as any).rawBody.toString("utf8") 
             : JSON.stringify(req.body);
 
-        if (secret || process.env.NODE_ENV?.toLowerCase() === "production") {
-            if (!signatureHeader || !secret) {
-                return res.status(401).json({ message: "Invalid signature" });
-            }
-            const crypto = await import("crypto");
-            const shasum = crypto.createHmac("sha256", secret);
-            shasum.update(rawBodyStr);
-            const digest = shasum.digest("hex");
-            const expected = Buffer.from(signatureHeader, "utf8");
-            const actual = Buffer.from(digest, "utf8");
-            if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
-                return res.status(401).json({ message: "Invalid signature" });
-            }
+        if (!signatureHeader || !secret) {
+            return res.status(401).json({ message: "Invalid signature" });
+        }
+        const crypto = await import("crypto");
+        const shasum = crypto.createHmac("sha256", secret);
+        shasum.update(rawBodyStr);
+        const digest = shasum.digest("hex");
+        const expected = Buffer.from(signatureHeader, "utf8");
+        const actual = Buffer.from(digest, "utf8");
+        if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+            return res.status(401).json({ message: "Invalid signature" });
         }
 
         // Deduplication & Idempotency: Ignore duplicate events and replay attacks
-        const crypto = await import("crypto");
         const payloadHash = crypto.createHash("sha256").update(rawBodyStr).digest("hex");
         const eventId = req.body.id || `rzp_${Date.now()}`;
 

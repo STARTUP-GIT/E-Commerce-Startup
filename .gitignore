@@ -55,3 +55,7 @@ IMPORTANT_FILES/
 
 .agents
 skill-lock.json
+
+# Multer temporary upload scratch files (preserve directory via .gitkeep)
+backend/uploads/temp/*
+!backend/uploads/temp/.gitkeep

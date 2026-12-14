@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextAuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import GoogleProvider from 'next-auth/providers/google';
@@ -19,16 +20,35 @@ export const authOptions: NextAuthOptions = {
         backendToken: { label: 'backendToken', type: 'text' },
         backendRefreshToken: { label: 'backendRefreshToken', type: 'text' },
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         if (credentials?.isDirectSync === 'true') {
-          if (!credentials.userId) return null;
-          return {
-            id: credentials.userId,
-            email: credentials.email || '',
-            name: credentials.name || '',
-            backendToken: credentials.backendToken,
-            backendRefreshToken: credentials.backendRefreshToken,
-          };
+          const token = credentials.backendToken?.trim();
+          const cookieHeader = (req as any)?.headers?.cookie as string | undefined;
+          if (!token && !cookieHeader) return null;
+          try {
+            const res = await fetch(`${BACKEND_URL}/seller/api/auth/profile`, {
+              method: 'GET',
+              headers: {
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+              },
+            });
+            const data = await res.json().catch(() => null);
+            const user = data?.user;
+            if (!res.ok || !user?.id) return null;
+            return {
+              id: user.id,
+              email: user.email || '',
+              name: `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.username || '',
+              username: user.username,
+              firstName: user.firstName,
+              lastName: user.lastName,
+              backendToken: token,
+              backendRefreshToken: credentials.backendRefreshToken,
+            };
+          } catch {
+            return null;
+          }
         }
 
         const identifier = credentials?.identifier;
@@ -169,5 +189,9 @@ export const authOptions: NextAuthOptions = {
     strategy: 'jwt',
   },
 
-  secret: process.env.NEXTAUTH_SECRET || 'supersecretnextauthsecret',
+  secret:
+    process.env.NEXTAUTH_SECRET ||
+    (process.env.NODE_ENV === 'production' && process.env.NEXT_PHASE !== 'phase-production-build'
+      ? (() => { throw new Error('NEXTAUTH_SECRET must be set in production'); })()
+      : crypto.randomBytes(32).toString('hex')),
 };

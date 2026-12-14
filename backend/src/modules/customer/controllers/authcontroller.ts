@@ -2,12 +2,19 @@ import type { Request, Response } from 'express';
 import { prisma } from '../../../config/prisma.js'
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { signAccessToken, signRefreshToken, verifyRefreshToken } from '../../../config/token.js'
+import { signAccessToken, signRefreshToken, verifyAccessToken, verifyRefreshToken } from '../../../config/token.js'
 import { setAuthCookie, clearAuthCookie, setRefreshCookie, clearRefreshCookie, customersessionCookie } from '../../../config/sessionCookies.js'
 import { AuthProvider } from "@prisma/client";
 import { OAuth2Client } from "google-auth-library";
 import EmailService from '../../../services/email/email.service.js';
 import { disconnectActorSockets } from '../../../services/chat/chat.service.js';
+import { extractCandidateTokens } from '../../../middleware/tokenExtractor.js';
+import {
+    validateEmailInput,
+    validatePasswordInput,
+    validatePersonName,
+    validateUsernameInput,
+} from '../../../utils/inputValidation.js';
 
 const googleClient = new OAuth2Client();
 
@@ -53,21 +60,41 @@ export const register = async (req: Request, res: Response) => {
             });
         }
 
-        const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-        if (!emailRegex.test(email)) {
-            return res.status(400).json({ message: 'Invalid email format' });
+        const usernameCheck = validateUsernameInput(username);
+        if (!usernameCheck.valid) {
+            return res.status(400).json({ message: usernameCheck.message });
+        }
+        const emailCheck = validateEmailInput(email);
+        if (!emailCheck.valid) {
+            return res.status(400).json({ message: emailCheck.message });
+        }
+        const passwordCheck = validatePasswordInput(password, 6);
+        if (!passwordCheck.valid) {
+            return res.status(400).json({ message: passwordCheck.message });
+        }
+        const firstNameCheck = validatePersonName(firstName, 'First name');
+        if (!firstNameCheck.valid) {
+            return res.status(400).json({ message: firstNameCheck.message });
+        }
+        let cleanLastName: string | null = null;
+        if (lastName !== undefined && lastName !== null && String(lastName).trim() !== '') {
+            const lastNameCheck = validatePersonName(lastName, 'Last name');
+            if (!lastNameCheck.valid) {
+                return res.status(400).json({ message: lastNameCheck.message });
+            }
+            cleanLastName = lastNameCheck.value!;
         }
 
-        if (password.length < 6) {
-            return res.status(400).json({ message: 'Password must be at least 6 characters' });
-        }
+        const cleanUsername = usernameCheck.value!;
+        const cleanEmail = emailCheck.value!;
+        const cleanFirstName = firstNameCheck.value!;
 
         const existingUser = await prisma.customer.findFirst({
-            where: { OR: [{ email }, { username }] }
+            where: { OR: [{ email: cleanEmail }, { username: cleanUsername }] }
         });
 
         if (existingUser) {
-            const conflictField = existingUser.email === email ? 'email' : 'username';
+            const conflictField = existingUser.email === cleanEmail ? 'email' : 'username';
             return res.status(409).json({
                 message: `A customer with this ${conflictField} already exists`,
                 field: conflictField,
@@ -75,7 +102,7 @@ export const register = async (req: Request, res: Response) => {
         }
 
         const existingSeller = await prisma.seller.findFirst({
-            where: { OR: [{ email }, { username }] }
+            where: { OR: [{ email: cleanEmail }, { username: cleanUsername }] }
         });
 
         if (existingSeller) {
@@ -85,14 +112,14 @@ export const register = async (req: Request, res: Response) => {
         }
 
         const salt = await bcrypt.genSalt(10);
-        const hashedPassword = await bcrypt.hash(password, salt);
+        const hashedPassword = await bcrypt.hash(passwordCheck.value!, salt);
 
                 const newuser = await prisma.customer.create({
             data: {
-                firstName: firstName.trim(),
-                lastName: lastName?.trim() || null,
-                username: username.trim(),
-                email: email.trim().toLowerCase(),
+                firstName: cleanFirstName,
+                lastName: cleanLastName,
+                username: cleanUsername,
+                email: cleanEmail,
                 passwordHash: hashedPassword,
                 authProvider: AuthProvider.EMAIL,
             }
@@ -152,11 +179,14 @@ export const register = async (req: Request, res: Response) => {
 
 export const login = async (req: Request, res: Response) => {
     try {
-        const loginIdentifier = req.body.identifier;
+        const loginIdentifier = typeof req.body.identifier === 'string' ? req.body.identifier.trim() : '';
         const { password } = req.body;
 
-        if (!loginIdentifier || !password) {
+        if (!loginIdentifier || typeof password !== 'string' || !password) {
             return res.status(400).json({ message: 'Identifier and password are required' });
+        }
+        if (loginIdentifier.length > 254 || Buffer.byteLength(password, 'utf8') > 72) {
+            return res.status(401).json({ message: 'Invalid credentials' });
         }
 
         // Check if user exists by email or username
@@ -310,8 +340,8 @@ export const resetPassword = async (req: Request, res: Response) => {
             return res.status(400).json({ message: 'Identifier, reset token, and new password are required' });
         }
 
-        if (newPassword.length < 6) {
-            return res.status(400).json({ message: 'Password must be at least 6 characters' });
+        if (typeof newPassword !== 'string' || newPassword.length < 6 || Buffer.byteLength(newPassword, 'utf8') > 72) {
+            return res.status(400).json({ message: 'Password must be 6 to 72 bytes long' });
         }
 
         const customer = await prisma.customer.findFirst({
@@ -324,7 +354,7 @@ export const resetPassword = async (req: Request, res: Response) => {
         });
 
         if (!customer) {
-            return res.status(404).json({ message: 'User not found' });
+            return res.status(400).json({ message: 'Reset token is invalid or expired' });
         }
 
         const resetRecord = await prisma.otp.findFirst({
@@ -339,7 +369,7 @@ export const resetPassword = async (req: Request, res: Response) => {
             orderBy: { createdAt: 'desc' }
         });
 
-        if (!resetRecord) {
+        if (!resetRecord || resetRecord.attempts >= resetRecord.maxAttempts) {
             return res.status(400).json({ message: 'Reset token is invalid or expired' });
         }
 
@@ -354,19 +384,30 @@ export const resetPassword = async (req: Request, res: Response) => {
 
         const passwordHash = await bcrypt.hash(newPassword, 10);
 
-        await prisma.$transaction([
-            prisma.customer.update({
+        const claimed = await prisma.$transaction(async (tx) => {
+            const claimRes = await tx.otp.updateMany({
+                where: { id: resetRecord.id, usedAt: null },
+                data: { usedAt: new Date() }
+            });
+            if (claimRes.count !== 1) return false;
+
+            await tx.customer.update({
                 where: { id: customer.id },
                 data: {
                     passwordHash,
                     authProvider: customer.authProvider === AuthProvider.GOOGLE ? AuthProvider.EMAIL_AND_GOOGLE : customer.authProvider
                 }
-            }),
-            prisma.otp.update({
-                where: { id: resetRecord.id },
-                data: { usedAt: new Date() }
-            })
-        ]);
+            });
+            await tx.refreshToken.updateMany({
+                where: { userId: customer.id, userType: 'CUSTOMER', revoked: false },
+                data: { revoked: true }
+            });
+            return true;
+        });
+
+        if (!claimed) {
+            return res.status(400).json({ message: 'Reset token is invalid or expired' });
+        }
 
         return res.status(200).json({
             message: 'Password updated successfully. Please log in with your new password.'
@@ -431,7 +472,13 @@ export const googleOAuth = async (req: Request, res: Response) => {
                 });
             }
 
-            email = payload.email;
+            if (!payload.email_verified) {
+                return res.status(403).json({
+                    message: "Google email address is not verified."
+                });
+            }
+
+            email = payload.email.trim().toLowerCase();
             googleId = payload.sub;
             firstName = payload.given_name ?? "";
             lastName = payload.family_name ?? "";
@@ -602,7 +649,19 @@ export const logout = async (req: Request, res: Response) => {
     clearAuthCookie(res, 'customer_session');
     clearRefreshCookie(res, 'customer_refresh');
 
-    const customerId = req.customerId || (req.body && req.body.id);
+    let customerId = req.customerId;
+    if (!customerId) {
+        const candidateTokens = extractCandidateTokens(req, 'customer_session', 'x-customer-token');
+        for (const token of candidateTokens) {
+            try {
+                const decoded = verifyAccessToken(token) as { id?: string };
+                if (decoded?.id) {
+                    customerId = decoded.id;
+                    break;
+                }
+            } catch {}
+        }
+    }
     if (customerId) {
         await prisma.refreshToken.updateMany({
             where: { userId: customerId, userType: "CUSTOMER", revoked: false },
@@ -632,9 +691,18 @@ export const refresh = async (req: Request, res: Response) => {
         const userId = payload.id as string;
         const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
         const stored = await prisma.refreshToken.findFirst({
-            where: { tokenHash, userId, userType: "CUSTOMER", revoked: false, expiresAt: { gt: new Date() } }
+            where: { tokenHash, userId, userType: "CUSTOMER" }
         });
-        if (!stored) return res.status(401).json({ message: "Refresh token invalid or revoked", isExpired: true });
+        if (!stored || stored.revoked || stored.expiresAt <= new Date()) {
+            // Reuse detection: if a previously rotated/revoked token is replayed, revoke all tokens for this customer
+            if (stored?.revoked) {
+                await prisma.refreshToken.updateMany({
+                    where: { userId, userType: "CUSTOMER", revoked: false },
+                    data: { revoked: true }
+                });
+            }
+            return res.status(401).json({ message: "Refresh token invalid or revoked", isExpired: true });
+        }
 
         // Revoke current token (rotation)
         await prisma.refreshToken.update({ where: { id: stored.id }, data: { revoked: true } });
@@ -838,19 +906,20 @@ export const editProfile = async (req: Request, res: Response) => {
             });
         }
 
-        // Check username uniqueness if user is changing it
-        if (
-            username &&
-            username !== customer.username
-        ) {
-            const existingUsername =
-                await prisma.customer.findUnique({
-                    where: {
-                        username
-                    }
-                });
+        // Validate & check username uniqueness if user is changing it
+        let nextUsername = customer.username;
+        if (username !== undefined && username !== customer.username) {
+            const uCheck = validateUsernameInput(username);
+            if (!uCheck.valid) {
+                return res.status(400).json({ message: uCheck.message });
+            }
+            nextUsername = uCheck.value!;
+            const [existingUsername, existingSellerUsername] = await Promise.all([
+                prisma.customer.findUnique({ where: { username: nextUsername } }),
+                prisma.seller.findUnique({ where: { username: nextUsername } }),
+            ]);
 
-            if (existingUsername) {
+            if (existingUsername || existingSellerUsername) {
                 return res.status(400).json({
                     message: "Username already taken"
                 });
@@ -863,9 +932,9 @@ export const editProfile = async (req: Request, res: Response) => {
                     id: customerId
                 },
                 data: {
-                    firstName,
-                    lastName,
-                    username,
+                    firstName: typeof firstName === 'string' ? firstName.trim().slice(0, 100) : firstName,
+                    lastName: typeof lastName === 'string' ? lastName.trim().slice(0, 100) : lastName,
+                    username: nextUsername,
                     phone
                 }
             });

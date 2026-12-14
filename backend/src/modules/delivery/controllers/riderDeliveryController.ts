@@ -141,6 +141,29 @@ export const getActiveDelivery = async (req: Request, res: Response) => {
   }
 };
 
+const TERMINAL_DELIVERY_STATUSES = new Set(["COMPLETED", "DELIVERED", "CANCELLED"]);
+
+function sanitizeDeliveryForRider(delivery: any) {
+  const { pickupOtpHash, deliveryOtpHash, pickupQrToken, ...safeDelivery } = delivery;
+  if (TERMINAL_DELIVERY_STATUSES.has(delivery.status)) {
+    const snap = (delivery.deliveryAddressSnapshot || {}) as Record<string, any>;
+    return {
+      ...safeDelivery,
+      dropoffLat: null,
+      dropoffLng: null,
+      dropoffContactPhone: null,
+      routePolyline: null,
+      deliveryAddressSnapshot: {
+        city: snap.city || snap.district || null,
+        district: snap.district || snap.city || null,
+        state: snap.state || null,
+        postalCode: snap.postalCode || snap.pincode || null,
+      },
+    };
+  }
+  return safeDelivery;
+}
+
 export const getDeliveryById = async (req: Request, res: Response) => {
   try {
     const riderId = req.deliveryPartnerId;
@@ -170,17 +193,34 @@ export const getDeliveryById = async (req: Request, res: Response) => {
     });
 
     if (!delivery) return res.status(404).json({ message: "Delivery not found" });
-    if (delivery.deliveryPartnerId && delivery.deliveryPartnerId !== riderId) {
+
+    const isAssigned = delivery.deliveryPartnerId === riderId;
+    let hasActiveOffer = false;
+    if (!isAssigned && !delivery.deliveryPartnerId) {
+      const offer = await prisma.deliveryAssignment.findFirst({
+        where: {
+          deliveryId: id,
+          deliveryPartnerId: riderId,
+          status: "OFFERED",
+          expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      });
+      hasActiveOffer = Boolean(offer);
+    }
+
+    if (!isAssigned && !hasActiveOffer) {
       return res.status(403).json({ message: "Access denied for this delivery job" });
     }
 
+    const isTerminal = TERMINAL_DELIVERY_STATUSES.has(delivery.status);
     const hasPickup = delivery.pickupLat != null && delivery.pickupLng != null && !isNaN(Number(delivery.pickupLat)) && !isNaN(Number(delivery.pickupLng));
-    const hasDropoff = delivery.dropoffLat != null && delivery.dropoffLng != null && !isNaN(Number(delivery.dropoffLat)) && !isNaN(Number(delivery.dropoffLng));
+    const hasDropoff = !isTerminal && delivery.dropoffLat != null && delivery.dropoffLng != null && !isNaN(Number(delivery.dropoffLat)) && !isNaN(Number(delivery.dropoffLng));
 
     return res.status(200).json({
       success: true,
       delivery: {
-        ...delivery,
+        ...sanitizeDeliveryForRider(delivery),
         pickupNavUrl: hasPickup ? GoogleMapsService.getNavigationUrl({ lat: Number(delivery.pickupLat), lng: Number(delivery.pickupLng) }) : null,
         dropoffNavUrl: hasDropoff ? GoogleMapsService.getNavigationUrl({ lat: Number(delivery.dropoffLat), lng: Number(delivery.dropoffLng) }) : null,
       },
@@ -198,12 +238,15 @@ export const getDeliveryRoute = async (req: Request, res: Response) => {
     const id = String(req.params.id);
     const delivery = await prisma.delivery.findUnique({
       where: { id },
-      select: { id: true, deliveryPartnerId: true },
+      select: { id: true, deliveryPartnerId: true, status: true },
     });
 
     if (!delivery) return res.status(404).json({ message: "Delivery not found" });
-    if (delivery.deliveryPartnerId && delivery.deliveryPartnerId !== riderId) {
+    if (delivery.deliveryPartnerId !== riderId) {
       return res.status(403).json({ message: "Unauthorized to access this delivery route" });
+    }
+    if (TERMINAL_DELIVERY_STATUSES.has(delivery.status)) {
+      return res.status(403).json({ message: "Route coordinates are no longer available after delivery completion." });
     }
 
     const recalculate = req.query.recalculate === "true" || req.method === "POST";

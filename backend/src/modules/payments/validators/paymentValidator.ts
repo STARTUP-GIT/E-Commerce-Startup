@@ -19,6 +19,8 @@ const phonepeVerifySchema = z.object({
 
 const refundSchema = z.object({
     paymentId: z.string().min(1),
+    amount: z.number().positive().optional(),
+    idempotencyKey: z.string().min(1).max(120).optional(),
 });
 
 export const validateCreatePaymentReq = (req: Request, res: Response, next: NextFunction) => {

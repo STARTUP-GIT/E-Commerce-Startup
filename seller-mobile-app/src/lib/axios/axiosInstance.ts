@@ -81,23 +81,34 @@ axiosInstance.interceptors.response.use(
           (await appStorage.getItem('seller_refresh_token')) ||
           appStorage.getItemSync('seller_refresh_token');
 
+        if (!currentRefreshToken) {
+          throw new Error('No refresh token available');
+        }
+
         const refreshRes = await axios.post(
           `${ENV.BACKEND_API_URL}/seller/api/auth/refresh`,
-          { refreshToken: currentRefreshToken || undefined }
+          {},
+          {
+            headers: {
+              'x-refresh-token': currentRefreshToken,
+            },
+          }
         );
 
         const newToken = refreshRes.data?.token;
         const newRefreshToken = refreshRes.data?.refreshToken;
 
-        if (newToken) {
-          await appStorage.setItem('seller_token', newToken);
-          if (newRefreshToken) {
-            await appStorage.setItem('seller_refresh_token', newRefreshToken);
-          }
-          if (originalRequest.headers) {
-            originalRequest.headers.Authorization = `Bearer ${newToken}`;
-            originalRequest.headers['x-seller-token'] = newToken;
-          }
+        if (!newToken) {
+          throw new Error('Refresh endpoint did not return a new access token');
+        }
+
+        await appStorage.setItem('seller_token', newToken);
+        if (newRefreshToken) {
+          await appStorage.setItem('seller_refresh_token', newRefreshToken);
+        }
+        if (originalRequest.headers) {
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
+          originalRequest.headers['x-seller-token'] = newToken;
         }
 
         processQueue(null);
@@ -107,6 +118,7 @@ axiosInstance.interceptors.response.use(
 
         await appStorage.removeItem('seller_token');
         await appStorage.removeItem('seller_refresh_token');
+        await appStorage.removeItem('seller_user');
 
         return Promise.reject(refreshErr);
       } finally {

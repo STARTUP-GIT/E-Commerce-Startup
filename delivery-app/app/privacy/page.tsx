@@ -1,5 +1,26 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, Lock, ShieldCheck, EyeOff } from "lucide-react";
+
+const DELIVERY_SITE_URL = (
+  process.env.NEXT_PUBLIC_SITE_URL ||
+  process.env.NEXTAUTH_URL ||
+  "https://delivery.atlasbasket.com"
+).replace(/\/+$/, "");
+
+export const metadata: Metadata = {
+  title: "Privacy Policy & Data Protection",
+  description: "Identity protection, Aadhaar masking, and geolocation privacy rights for AtlasBasket Delivery partners.",
+  alternates: {
+    canonical: `${DELIVERY_SITE_URL}/privacy`,
+  },
+  openGraph: {
+    type: "website",
+    url: `${DELIVERY_SITE_URL}/privacy`,
+    title: "Privacy Policy & Data Protection",
+    description: "Identity protection, Aadhaar masking, and geolocation privacy rights for AtlasBasket Delivery partners.",
+  },
+};
 
 export default function PrivacyPage() {
   return (

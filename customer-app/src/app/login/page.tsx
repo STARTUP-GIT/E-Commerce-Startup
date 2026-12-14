@@ -8,6 +8,7 @@ import { BrandLogo } from '@/shared/components/BrandLogo';
 export const metadata = {
   title: 'Sign In',
   description: 'Sign in to your account to explore local artisans and custom products.',
+  robots: { index: false, follow: false },
 };
 
 export default function LoginPage() {

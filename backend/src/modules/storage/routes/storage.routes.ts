@@ -13,6 +13,7 @@ import {
   validateMultipleImages,
   validateDocument,
   validateFolder,
+  authorizeStorageFolder,
   validatePublicId,
   validatePresignRequest,
 } from "../validations/storage.validation.js";
@@ -37,6 +38,7 @@ router.post(
   uploadSingleImage,
   validateSingleImage,
   validateFolder,
+  authorizeStorageFolder,
   storageController.uploadImage.bind(storageController)
 );
 
@@ -47,6 +49,7 @@ router.post(
   uploadMultipleImages,
   validateMultipleImages,
   validateFolder,
+  authorizeStorageFolder,
   storageController.uploadMultipleImages.bind(storageController)
 );
 
@@ -57,6 +60,7 @@ router.post(
   uploadDocument.single("document"),
   validateDocument,
   validateFolder,
+  authorizeStorageFolder,
   storageController.uploadDocument.bind(storageController)
 );
 
@@ -67,6 +71,7 @@ router.put(
   uploadSingleImage,
   validateSingleImage,
   validateFolder,
+  authorizeStorageFolder,
   validatePublicId,
   storageController.replaceImage.bind(storageController)
 );
@@ -78,6 +83,7 @@ router.put(
   uploadDocument.single("document"),
   validateDocument,
   validateFolder,
+  authorizeStorageFolder,
   validatePublicId,
   storageController.replaceDocument.bind(storageController)
 );

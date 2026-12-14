@@ -36,6 +36,18 @@ export const createCustomOrder = async (req: Request, res: Response) => {
             });
         }
 
+        if (shippingAddressId) {
+            const addr = await prisma.customerAddress.findUnique({
+                where: { id: String(shippingAddressId) },
+                select: { customerId: true }
+            });
+            if (!addr || addr.customerId !== customerId) {
+                return res.status(403).json({
+                    message: "Invalid shipping address"
+                });
+            }
+        }
+
         const orderNumber = `CUST-ORD-${Date.now()}`;
 
         const customOrder = await prisma.customOrder.create({

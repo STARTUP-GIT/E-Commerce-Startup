@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -23,8 +23,8 @@ import {
 import { chatService, Conversation, ChatMessage } from '../services/chat.service';
 import { RootStackParamList } from '../navigation/types';
 import { colors } from '../theme/colors';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { STORAGE_KEYS } from '../services/api.service';
+import { getSecureToken } from '../services/secureStorage';
 import { BACKEND_BASE_URL } from '../config/api';
 
 export const SupportChatScreen: React.FC = () => {
@@ -77,7 +77,7 @@ export const SupportChatScreen: React.FC = () => {
     let pingInterval: any = null;
 
     const initWs = async () => {
-      const token = await AsyncStorage.getItem(STORAGE_KEYS.TOKEN);
+      const token = await getSecureToken(STORAGE_KEYS.TOKEN);
       if (!isMounted) return;
 
       const wsProto = BACKEND_BASE_URL.startsWith('https') ? 'wss:' : 'ws:';

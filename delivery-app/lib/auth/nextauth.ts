@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextAuthOptions } from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
 import CredentialsProvider from "next-auth/providers/credentials";
@@ -24,9 +25,17 @@ export const authOptions: NextAuthOptions = {
         riderData: { label: "RiderData", type: "text" },
       },
       async authorize(credentials) {
-        if (credentials?.token && credentials?.riderData) {
+        if (credentials?.token) {
           try {
-            const rider = JSON.parse(credentials.riderData);
+            const res = await fetch(`${BACKEND_URL}/api/delivery/riders/me`, {
+              method: "GET",
+              headers: {
+                Authorization: `Bearer ${credentials.token}`,
+              },
+            });
+            const data = await res.json().catch(() => null);
+            const rider = data?.rider;
+            if (!res.ok || !rider?.id) return null;
             return {
               id: rider.id,
               email: rider.email,
@@ -146,5 +155,9 @@ export const authOptions: NextAuthOptions = {
     strategy: "jwt",
   },
 
-  secret: process.env.NEXTAUTH_SECRET || "atlasbasket_delivery_partner_secret_default",
+  secret:
+    process.env.NEXTAUTH_SECRET ||
+    (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build"
+      ? (() => { throw new Error("NEXTAUTH_SECRET must be set in production"); })()
+      : crypto.randomBytes(32).toString("hex")),
 };

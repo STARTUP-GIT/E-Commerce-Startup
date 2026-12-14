@@ -1,6 +1,7 @@
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import crypto from "crypto";
 
 // Temporary upload directory
 const uploadDir = path.join(process.cwd(), "uploads", "temp");
@@ -16,18 +17,28 @@ if (!fs.existsSync(uploadDir)) {
  * After upload they will be sent to Cloudinary
  * and then deleted from the server.
  */
+const MIME_TO_EXTENSION: Record<string, string> = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/avif": ".avif",
+    "application/pdf": ".pdf",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+};
+
 const storage = multer.diskStorage({
     destination: (_req, _file, cb) => {
         cb(null, uploadDir);
     },
 
     filename: (_req, file, cb) => {
-        const uniqueSuffix =
-            Date.now() + "-" + Math.round(Math.random() * 1e9);
+        const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(8).toString("hex")}`;
+        const safeExtension = MIME_TO_EXTENSION[file.mimetype] || ".bin";
+        const safeFieldName = (file.fieldname || "file").replace(/[^a-zA-Z0-9_-]/g, "");
 
-        const extension = path.extname(file.originalname);
-
-        cb(null, `${file.fieldname}-${uniqueSuffix}${extension}`);
+        cb(null, `${safeFieldName}-${uniqueSuffix}${safeExtension}`);
     },
 });
 

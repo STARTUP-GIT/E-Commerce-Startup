@@ -1,10 +1,10 @@
 import { WebSocketServer, WebSocket } from "ws";
 import type { Server as HttpServer } from "http";
-import jwt from "jsonwebtoken";
 import { prisma } from "../../config/prisma.js";
 import { LocationConfigService } from "../location/locationConfig.service.js";
 import { invalidatePublicCache } from "../../middleware/cache.js";
-import { getJwtSecret, verifyAccessToken } from "../../config/token.js";
+import { verifyAccessToken } from "../../config/token.js";
+import { extractOriginFromHeader, getAllowedOrigins } from "../../config/corsOrigins.js";
 import { MessageSenderType, ConversationType, NotificationType } from "@prisma/client";
 import { initRedis, getRedisClient, getRedisSubscriber, isRedisReady, isRedisOpen, isSubscriberReady, isSubscriberOpen } from "../../config/redis.js";
 import { logger } from "../../config/logger.js";
@@ -38,24 +38,23 @@ async function authenticateToken(
     roleHint?: string
 ): Promise<{ actorType: "ADMIN" | "SELLER" | "CUSTOMER" | "DELIVERY_PARTNER"; actorId: string; actorName: string } | null> {
     try {
-        const secret = getJwtSecret();
-        const customerSecret = process.env.JWT_SECRET_KEY || secret;
+        let decoded: any;
+        try {
+            decoded = verifyAccessToken(token);
+        } catch {
+            return null;
+        }
+        if (!decoded) return null;
 
         // Try Admin
         if (!roleHint || roleHint === "admin") {
             try {
-                let decoded: any;
-                try {
-                    decoded = verifyAccessToken(token);
-                } catch {
-                    decoded = jwt.verify(token, secret);
-                }
-                if (decoded && decoded.id) {
+                if (decoded.id) {
                     const admin = await prisma.admin.findUnique({
                         where: { id: decoded.id },
-                        select: { id: true, firstName: true, lastName: true, isActive: true }
+                        select: { id: true, firstName: true, lastName: true, isActive: true, status: true }
                     });
-                    if (admin && admin.isActive) {
+                    if (admin && admin.isActive && (!admin.status || admin.status === "ACTIVE")) {
                         return {
                             actorType: "ADMIN",
                             actorId: admin.id,
@@ -71,19 +70,28 @@ async function authenticateToken(
         // Try Seller
         if (!roleHint || roleHint === "seller") {
             try {
-                let decoded: any;
-                try {
-                    decoded = verifyAccessToken(token);
-                } catch {
-                    decoded = jwt.verify(token, secret);
-                }
-                if (decoded && (decoded.id || decoded.sellerId)) {
+                if (decoded.id || decoded.sellerId) {
                     const sellerId = decoded.id || decoded.sellerId;
                     const seller = await prisma.seller.findUnique({
                         where: { id: sellerId },
-                        select: { id: true, firstName: true, lastName: true, shop: { select: { name: true } } }
+                        select: {
+                            id: true,
+                            firstName: true,
+                            lastName: true,
+                            isBanned: true,
+                            isDeactivated: true,
+                            status: true,
+                            scheduledDeleteAt: true,
+                            shop: { select: { name: true } }
+                        }
                     });
-                    if (seller) {
+                    if (
+                        seller &&
+                        !seller.isBanned &&
+                        !seller.isDeactivated &&
+                        seller.status === "ACTIVE" &&
+                        seller.scheduledDeleteAt === null
+                    ) {
                         return {
                             actorType: "SELLER",
                             actorId: seller.id,
@@ -99,13 +107,24 @@ async function authenticateToken(
         // Try Customer
         if (!roleHint || roleHint === "customer") {
             try {
-                const decoded: any = jwt.verify(token, customerSecret);
-                if (decoded && decoded.id) {
+                if (decoded.id) {
                     const customer = await prisma.customer.findUnique({
                         where: { id: decoded.id },
-                        select: { id: true, firstName: true, lastName: true, isBanned: true }
+                        select: {
+                            id: true,
+                            firstName: true,
+                            lastName: true,
+                            isBanned: true,
+                            isDeactivated: true,
+                            scheduledDeleteAt: true
+                        }
                     });
-                    if (customer && !customer.isBanned) {
+                    if (
+                        customer &&
+                        !customer.isBanned &&
+                        !customer.isDeactivated &&
+                        customer.scheduledDeleteAt === null
+                    ) {
                         return {
                             actorType: "CUSTOMER",
                             actorId: customer.id,
@@ -122,18 +141,23 @@ async function authenticateToken(
         const normHint = roleHint?.toLowerCase();
         if (!normHint || normHint === "rider" || normHint === "delivery_partner" || normHint === "delivery") {
             try {
-                let decoded: any;
-                try {
-                    decoded = jwt.verify(token, customerSecret);
-                } catch {
-                    decoded = jwt.verify(token, secret);
-                }
-                if (decoded && decoded.id) {
+                if (decoded.id) {
                     const rider = await prisma.deliveryPartner.findUnique({
                         where: { id: decoded.id },
-                        select: { id: true, firstName: true, lastName: true, status: true }
+                        select: {
+                            id: true,
+                            firstName: true,
+                            lastName: true,
+                            status: true,
+                            verificationStatus: true
+                        }
                     });
-                    if (rider) {
+                    if (
+                        rider &&
+                        rider.status !== "SUSPENDED" &&
+                        rider.status !== "INACTIVE" &&
+                        rider.verificationStatus !== "BANNED"
+                    ) {
                         return {
                             actorType: "DELIVERY_PARTNER",
                             actorId: rider.id,
@@ -147,7 +171,7 @@ async function authenticateToken(
         }
 
         return null;
-    } catch (err) {
+    } catch {
         return null;
     }
 }
@@ -517,7 +541,24 @@ export async function subscribeToRedisChatEvents(force = false): Promise<boolean
 export function setupChatWebSocketServer(httpServer: HttpServer) {
     if (wssInstance) return wssInstance;
 
-    const wss = new WebSocketServer({ server: httpServer, path: "/ws/chat" });
+    const wss = new WebSocketServer({
+        server: httpServer,
+        path: "/ws/chat",
+        maxPayload: 1024 * 1024, // 1 MiB frame size limit
+        verifyClient: (info, done) => {
+            const rawOrigin = info.origin || info.req.headers.origin;
+            if (!rawOrigin) {
+                // Native mobile apps / non-browser clients do not send Origin
+                return done(true);
+            }
+            const normalized = extractOriginFromHeader(String(rawOrigin));
+            if (normalized && getAllowedOrigins().has(normalized)) {
+                return done(true);
+            }
+            logger.warn("[WS] Rejected cross-origin WebSocket handshake", { origin: rawOrigin });
+            return done(false, 403, "Forbidden origin");
+        }
+    });
     wssInstance = wss;
 
     // Initialize Redis and subscribe for cross-process WebSocket events

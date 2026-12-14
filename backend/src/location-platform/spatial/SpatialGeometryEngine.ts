@@ -54,9 +54,9 @@ let postgisAvailableCache: boolean | null = null;
 export async function isPostGisAvailable(): Promise<boolean> {
   if (postgisAvailableCache !== null) return postgisAvailableCache;
   try {
-    const res: any[] = await prisma.$queryRawUnsafe(
-      `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') AS installed`
-    );
+    const res: any[] = await prisma.$queryRaw`
+      SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') AS installed
+    `;
     postgisAvailableCache = Boolean(res?.[0]?.installed);
   } catch {
     postgisAvailableCache = false;
@@ -417,17 +417,23 @@ export async function queryPostGisCoveringGeometryIds(
   const hasPostGis = await isPostGisAvailable();
   if (!hasPostGis) return null;
   try {
-    const fn = allowBoundaryPoints ? "ST_Covers" : "ST_Contains";
-    const rows: Array<{ id: string }> = await prisma.$queryRawUnsafe(
-      `SELECT id FROM service_area_geometries
-       WHERE "isDraft" = false
-         AND (
-           (geom IS NOT NULL AND ${fn}(geom, ST_SetSRID(ST_MakePoint($1, $2), 4326)))
-           OR (geom IS NULL AND "minLat" <= $2 AND "maxLat" >= $2 AND "minLng" <= $1 AND "maxLng" >= $1)
-         )`,
-      lng,
-      lat
-    );
+    const rows: Array<{ id: string }> = allowBoundaryPoints
+      ? await prisma.$queryRaw`
+          SELECT id FROM service_area_geometries
+          WHERE "isDraft" = false
+            AND (
+              (geom IS NOT NULL AND ST_Covers(geom, ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)))
+              OR (geom IS NULL AND "minLat" <= ${lat} AND "maxLat" >= ${lat} AND "minLng" <= ${lng} AND "maxLng" >= ${lng})
+            )
+        `
+      : await prisma.$queryRaw`
+          SELECT id FROM service_area_geometries
+          WHERE "isDraft" = false
+            AND (
+              (geom IS NOT NULL AND ST_Contains(geom, ST_SetSRID(ST_MakePoint(${lng}, ${lat}), 4326)))
+              OR (geom IS NULL AND "minLat" <= ${lat} AND "maxLat" >= ${lat} AND "minLng" <= ${lng} AND "maxLng" >= ${lng})
+            )
+        `;
     return rows.map((r) => r.id);
   } catch {
     return null;

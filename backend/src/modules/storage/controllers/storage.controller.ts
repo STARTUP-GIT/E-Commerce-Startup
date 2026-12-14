@@ -1,12 +1,104 @@
 import type { Request, Response } from "express";
 
 import storageService from "../services/storage.service.js";
+import { prisma } from "../../../config/prisma.js";
 
 import type {
   DeleteFileRequest,
   ReplaceImageRequest,
   UploadFolder,
 } from "../types/storage.types.js";
+
+type AuthStorageRequest = Request & {
+  adminId?: string;
+  sellerId?: string;
+  customerId?: string;
+};
+
+async function verifyAssetOwnership(
+  req: AuthStorageRequest,
+  publicId: string
+): Promise<boolean> {
+  if (!publicId) return false;
+  if (req.adminId) return true;
+
+  if (req.sellerId) {
+    const [sellerMatch, shopMatch, productMainMatch, productImageMatch, packagingMatch, verificationMatch] =
+      await Promise.all([
+        prisma.seller.findFirst({
+          where: { id: req.sellerId, avatarUrl: { contains: publicId } },
+          select: { id: true },
+        }),
+        prisma.shop.findFirst({
+          where: {
+            sellerId: req.sellerId,
+            OR: [
+              { logoUrl: { contains: publicId } },
+              { bannerUrl: { contains: publicId } },
+            ],
+          },
+          select: { id: true },
+        }),
+        prisma.product.findFirst({
+          where: {
+            sellerId: req.sellerId,
+            imageUrl: { contains: publicId },
+          },
+          select: { id: true },
+        }),
+        prisma.productImage.findFirst({
+          where: {
+            url: { contains: publicId },
+            product: { sellerId: req.sellerId },
+          },
+          select: { id: true },
+        }),
+        prisma.packagingOption.findFirst({
+          where: {
+            shop: { sellerId: req.sellerId },
+            OR: [
+              { imagePublicId: publicId },
+              { imageUrl: { contains: publicId } },
+            ],
+          },
+          select: { id: true },
+        }),
+        prisma.sellerVerification.findFirst({
+          where: { sellerId: req.sellerId, documentUrl: { contains: publicId } },
+          select: { id: true },
+        }),
+      ]);
+
+    return Boolean(
+      sellerMatch ||
+        shopMatch ||
+        productMainMatch ||
+        productImageMatch ||
+        packagingMatch ||
+        verificationMatch
+    );
+  }
+
+  if (req.customerId) {
+    const [customerMatch, customOrderMatch] = await Promise.all([
+      prisma.customer.findFirst({
+        where: { id: req.customerId, avatarUrl: { contains: publicId } },
+        select: { id: true },
+      }),
+      prisma.customOrderFile.findFirst({
+        where: {
+          fileUrl: { contains: publicId },
+          customOrder: { customerId: req.customerId },
+        },
+        select: { id: true },
+      }),
+    ]);
+
+    return Boolean(customerMatch || customOrderMatch);
+  }
+
+  return false;
+}
 
 class StorageController {
   /**
@@ -71,7 +163,7 @@ class StorageController {
 
       return res.status(500).json({
         success: false,
-        message: error.message || "Multiple image upload failed.",
+        message: "Multiple image upload failed. Please try again.",
       });
     }
   }
@@ -105,7 +197,7 @@ class StorageController {
 
       return res.status(500).json({
         success: false,
-        message: error.message || "Document upload failed.",
+        message: "Document upload failed. Please try again.",
       });
     }
   }
@@ -113,9 +205,16 @@ class StorageController {
   /**
    * Delete Image
    */
-  async deleteImage(req: Request, res: Response) {
+  async deleteImage(req: AuthStorageRequest, res: Response) {
     try {
       const body: DeleteFileRequest = req.body;
+      const authorized = await verifyAssetOwnership(req, body.publicId);
+      if (!authorized) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not authorized to delete this image.",
+        });
+      }
 
       const deleted = await storageService.deleteImage(body);
 
@@ -129,7 +228,7 @@ class StorageController {
 
       return res.status(500).json({
         success: false,
-        message: error.message || "Delete failed.",
+        message: "Unable to delete image. Please try again.",
       });
     }
   }
@@ -137,9 +236,16 @@ class StorageController {
   /**
    * Delete Document
    */
-  async deleteDocument(req: Request, res: Response) {
+  async deleteDocument(req: AuthStorageRequest, res: Response) {
     try {
       const body: DeleteFileRequest = req.body;
+      const authorized = await verifyAssetOwnership(req, body.publicId);
+      if (!authorized) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not authorized to delete this document.",
+        });
+      }
 
       const deleted = await storageService.deleteDocument(body);
 
@@ -153,7 +259,7 @@ class StorageController {
 
       return res.status(500).json({
         success: false,
-        message: error.message || "Delete failed.",
+        message: "Unable to delete document. Please try again.",
       });
     }
   }
@@ -161,7 +267,7 @@ class StorageController {
   /**
    * Replace Image
    */
-  async replaceImage(req: Request, res: Response) {
+  async replaceImage(req: AuthStorageRequest, res: Response) {
     try {
       if (!req.file) {
         return res.status(400).json({
@@ -170,12 +276,20 @@ class StorageController {
         });
       }
 
-      const body = req.body as ReplaceImageRequest;
+      const rawBody = req.body as ReplaceImageRequest & { publicId?: string };
+      const targetPublicId = rawBody.oldPublicId || rawBody.publicId || "";
+      const authorized = await verifyAssetOwnership(req, targetPublicId);
+      if (!authorized) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not authorized to replace this image.",
+        });
+      }
 
-      const uploaded = await storageService.replaceImage(
-        req.file,
-        body
-      );
+      const uploaded = await storageService.replaceImage(req.file, {
+        ...rawBody,
+        oldPublicId: targetPublicId,
+      });
 
       return res.status(200).json({
         success: true,
@@ -195,7 +309,7 @@ class StorageController {
   /**
    * Replace Document
    */
-  async replaceDocument(req: Request, res: Response) {
+  async replaceDocument(req: AuthStorageRequest, res: Response) {
     try {
       if (!req.file) {
         return res.status(400).json({
@@ -204,12 +318,20 @@ class StorageController {
         });
       }
 
-      const body = req.body as ReplaceImageRequest;
+      const rawBody = req.body as ReplaceImageRequest & { publicId?: string };
+      const targetPublicId = rawBody.oldPublicId || rawBody.publicId || "";
+      const authorized = await verifyAssetOwnership(req, targetPublicId);
+      if (!authorized) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not authorized to replace this document.",
+        });
+      }
 
-      const uploaded = await storageService.replaceDocument(
-        req.file,
-        body
-      );
+      const uploaded = await storageService.replaceDocument(req.file, {
+        ...rawBody,
+        oldPublicId: targetPublicId,
+      });
 
       return res.status(200).json({
         success: true,
@@ -221,7 +343,7 @@ class StorageController {
 
       return res.status(500).json({
         success: false,
-        message: error.message || "Replace failed.",
+        message: "Unable to replace document. Please try again.",
       });
     }
   }
@@ -248,7 +370,7 @@ class StorageController {
 
       return res.status(500).json({
         success: false,
-        message: error.message || "Failed to generate upload URL.",
+        message: "Failed to generate upload URL. Please try again.",
       });
     }
   }

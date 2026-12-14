@@ -110,8 +110,28 @@ export const getOrder = async (req: Request, res: Response) => {
             });
         }
 
+        // Redact live rider GPS coordinates once a delivery has reached a terminal state
+        const sanitizedOrder = {
+            ...order,
+            sellerOrders: order.sellerOrders.map((so: any) => {
+                if (!so.delivery) return so;
+                const { pickupOtpHash, deliveryOtpHash, pickupQrToken, ...safeDelivery } = so.delivery;
+                const isTerminal = ["COMPLETED", "DELIVERED", "CANCELLED"].includes(so.delivery.status);
+                if (isTerminal && safeDelivery.deliveryPartner) {
+                    safeDelivery.deliveryPartner = {
+                        ...safeDelivery.deliveryPartner,
+                        currentLat: null,
+                        currentLng: null,
+                        lastLocationUpdatedAt: null,
+                        lastLocationAccuracyMeters: null,
+                    };
+                }
+                return { ...so, delivery: safeDelivery };
+            })
+        };
+
         return res.status(200).json({
-            order
+            order: sanitizedOrder
         });
 
     } catch (error) {

@@ -13,6 +13,7 @@ import { AddressSelectorDialog } from "@/components/ui/AddressSelectorDialog";
 import { FloatingSupportWidget } from "@/components/ui/FloatingSupportWidget";
 import { OfflineBanner } from "@/components/ui/OfflineBanner";
 import { Toaster } from "react-hot-toast";
+import { getSiteUrl, getBackendApiUrl } from "@/lib/seo";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -20,7 +21,8 @@ const inter = Inter({
   display: "swap",
 });
 
-const BACKEND_URL = (process.env.BACKEND_API_URL || 'https://api.atlasbasket.com').replace(/\/$/, "");
+const BACKEND_URL = getBackendApiUrl();
+const SITE_URL = getSiteUrl();
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -29,11 +31,24 @@ export const viewport: Viewport = {
 };
 
 const FALLBACK_METADATA: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: {
     default: "AtlasBasket",
     template: "%s | AtlasBasket",
   },
   description: "Discover local artisans, handcrafted items, and custom products on AtlasBasket.",
+  openGraph: {
+    type: "website",
+    siteName: "AtlasBasket",
+    title: "AtlasBasket",
+    description: "Discover local artisans, handcrafted items, and custom products on AtlasBasket.",
+    url: SITE_URL,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "AtlasBasket",
+    description: "Discover local artisans, handcrafted items, and custom products on AtlasBasket.",
+  },
 };
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -55,12 +70,26 @@ export async function generateMetadata(): Promise<Metadata> {
     const browserTitle = typeof b?.browserTitle === "string" && b.browserTitle.trim() !== ""
       ? b.browserTitle.trim()
       : brandName;
+    const resolvedTitle = browserTitle || seoTitle;
     return {
+      metadataBase: new URL(SITE_URL),
       title: {
-        default: browserTitle || seoTitle,
-        template: `%s | ${browserTitle || seoTitle}`,
+        default: resolvedTitle,
+        template: `%s | ${resolvedTitle}`,
       },
       description: seoDescription,
+      openGraph: {
+        type: "website",
+        siteName: brandName,
+        title: resolvedTitle,
+        description: seoDescription,
+        url: SITE_URL,
+      },
+      twitter: {
+        card: "summary_large_image",
+        title: resolvedTitle,
+        description: seoDescription,
+      },
     };
   } catch {
     return FALLBACK_METADATA;

@@ -2,7 +2,16 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   async headers() {
+    const noindexHeader = [{ key: "X-Robots-Tag", value: "noindex, nofollow" }];
     return [
+      {
+        source: "/(dashboard|delivery|earnings|history|offers|profile|support|login|register|maintenance|forbidden)/:path*",
+        headers: noindexHeader,
+      },
+      {
+        source: "/(dashboard|earnings|history|offers|profile|support|login|register|maintenance|forbidden)",
+        headers: noindexHeader,
+      },
       {
         source: "/:path*",
         headers: [

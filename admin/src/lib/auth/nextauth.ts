@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextAuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import GoogleProvider from 'next-auth/providers/google';
@@ -61,19 +62,38 @@ export const authOptions: NextAuthOptions = {
         isPreAuthenticated: { label: 'isPreAuthenticated', type: 'text' },
         adminId: { label: 'adminId', type: 'text' },
       },
-      async authorize(credentials) {
-        if (credentials?.isPreAuthenticated === 'true' && credentials.adminId) {
-          const fullName = `${credentials.firstName || ''} ${credentials.lastName || ''}`.trim();
-          return {
-            id: credentials.adminId,
-            email: credentials.email || '',
-            name: fullName || credentials.email || 'Admin',
-          };
-        }
-
+      async authorize(credentials, req) {
         const backendUrl = (process.env.ADMIN_BACKEND_API_URL || process.env.BACKEND_API_URL || 'http://localhost:3003').replace(/\/$/, '');
 
+        if (credentials?.isPreAuthenticated === 'true') {
+          // Verify the real HttpOnly admin_session cookie against the backend instead of trusting client fields
+          const cookieHeader = (req as any)?.headers?.cookie as string | undefined;
+          if (!cookieHeader) return null;
+          try {
+            const response = await axios.get(`${backendUrl}/api/admin/profile`, {
+              headers: { Cookie: cookieHeader },
+            });
+            const admin = response.data?.admin;
+            if (!admin?.id || !admin?.isActive) return null;
+            if (credentials.adminId && admin.id !== credentials.adminId) return null;
+            const fullName = `${admin.firstName || ''} ${admin.lastName || ''}`.trim();
+            return {
+              id: admin.id,
+              email: admin.email || '',
+              name: fullName || admin.email || 'Admin',
+            };
+          } catch {
+            return null;
+          }
+        }
+
         if (credentials?.isGoogleMock === 'true') {
+          if (
+            process.env.NODE_ENV === 'production' ||
+            process.env.ALLOW_UNVERIFIED_GOOGLE !== 'true'
+          ) {
+            throw new Error('Mock Google login is disabled in production.');
+          }
           try {
             const response = await axios.post(`${backendUrl}/api/admin/auth/google`, {
               email: credentials.email,
@@ -205,5 +225,9 @@ export const authOptions: NextAuthOptions = {
   session: {
     strategy: 'jwt',
   },
-  secret: process.env.NEXTAUTH_SECRET || 'supersecretnextauthsecret',
+  secret:
+    process.env.NEXTAUTH_SECRET ||
+    (process.env.NODE_ENV === 'production' && process.env.NEXT_PHASE !== 'phase-production-build'
+      ? (() => { throw new Error('NEXTAUTH_SECRET must be set in production'); })()
+      : crypto.randomBytes(32).toString('hex')),
 };

@@ -342,12 +342,9 @@ export const createServiceAreaFromRequest = async (req: Request, res: Response) 
                             v.normalized.geoJson.type === "MultiPolygon"
                                 ? v.normalized.geoJson
                                 : { type: "MultiPolygon", coordinates: [v.normalized.geoJson.coordinates] };
+                        const multiPolyStr = JSON.stringify(multiPoly);
                         await prisma
-                            .$executeRawUnsafe(
-                                `UPDATE service_area_geometries SET geom = ST_SetSRID(ST_GeomFromGeoJSON($1), 4326) WHERE id = $2`,
-                                JSON.stringify(multiPoly),
-                                createdGeom.id
-                            )
+                            .$executeRaw`UPDATE service_area_geometries SET geom = ST_SetSRID(ST_GeomFromGeoJSON(${multiPolyStr}), 4326) WHERE id = ${createdGeom.id}`
                             .catch(() => {});
                     }
                 }

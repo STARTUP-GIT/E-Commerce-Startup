@@ -1,7 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { prisma } from "../config/prisma.js";
-import jwt from "jsonwebtoken";
-import { getJwtSecret } from "../config/token.js";
+import { verifyAccessToken } from "../config/token.js";
 import { extractCandidateTokens } from "./tokenExtractor.js";
 
 interface JwtPayload {
@@ -35,7 +34,7 @@ export const customerAuth = async (req: Request, res: Response, next: NextFuncti
         for (const token of candidateTokens) {
             let decoded: JwtPayload | null = null;
             try {
-                decoded = jwt.verify(token, getJwtSecret()) as JwtPayload;
+                decoded = verifyAccessToken(token) as JwtPayload;
             } catch (jwtErr: any) {
                 if (jwtErr?.name === 'TokenExpiredError') isAnyExpired = true;
                 continue;
@@ -93,7 +92,7 @@ export const customerAuthOptional = async (req: Request, res: Response, next: Ne
         const token = headerToken || cookieToken;
         if (token) {
             try {
-                const decoded = jwt.verify(token, getJwtSecret()) as JwtPayload;
+                const decoded = verifyAccessToken(token) as JwtPayload;
                 const customer = await prisma.customer.findUnique({ where: { id: decoded.id } });
                 if (customer && !customer.isBanned && !customer.isDeactivated && customer.scheduledDeleteAt === null) {
                     req.customerId = decoded.id;

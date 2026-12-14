@@ -28,3 +28,7 @@ pnpm-debug.log*
 # OS Files
 .DS_Store
 Thumbs.db
+
+# Multer temporary upload scratch files
+uploads/temp/*
+!uploads/temp/.gitkeep

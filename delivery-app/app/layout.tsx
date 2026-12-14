@@ -39,10 +39,27 @@ export async function generateMetadata(): Promise<Metadata> {
     // Graceful fallback to default
   }
 
+  const deliverySiteUrl = (
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.NEXTAUTH_URL ||
+    "https://delivery.atlasbasket.com"
+  ).replace(/\/+$/, "");
+
   return {
-    title: `${brandName} — Partner Network`,
+    metadataBase: new URL(deliverySiteUrl),
+    title: {
+      default: `${brandName} — Partner Network`,
+      template: `%s | ${brandName}`,
+    },
     description:
       "Deliver with AtlasBasket. Flexible hours, fair payouts, and real-time navigation.",
+    openGraph: {
+      type: "website",
+      url: deliverySiteUrl,
+      title: `${brandName} — Partner Network`,
+      description:
+        "Deliver with AtlasBasket. Flexible hours, fair payouts, and real-time navigation.",
+    },
     icons: brandFaviconUrl
       ? {
           icon: brandFaviconUrl,

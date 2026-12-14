@@ -1,6 +1,13 @@
 import express from "express";
 import { deliveryPartnerAuth } from "../../../middleware/deliveryPartnerAuth.js";
 import {
+  loginLimiter,
+  registerLimiter,
+  googleOAuthLimiter,
+  otpLimiter,
+  writeLimiter,
+} from "../../../middleware/rateLimiter.js";
+import {
   registerRider,
   loginRider,
   googleLoginRider,
@@ -46,10 +53,10 @@ import { prisma } from "../../../config/prisma.js";
 const router = express.Router();
 
 // ─── Public Rider Endpoints ────────────────────────────────────────────────────
-router.post("/api/delivery/auth/register", registerRider);
-router.post("/api/delivery/auth/login", loginRider);
-router.post("/api/delivery/auth/google", googleLoginRider);
-router.post("/api/delivery/auth/logout", logoutRider);
+router.post("/api/delivery/auth/register", registerLimiter, registerRider);
+router.post("/api/delivery/auth/login", loginLimiter, loginRider);
+router.post("/api/delivery/auth/google", googleOAuthLimiter, googleLoginRider);
+router.post("/api/delivery/auth/logout", writeLimiter, logoutRider);
 router.get("/api/delivery/riders/:id/public", getPublicProfile);
 
 // ─── Public Location-Based Delivery Serviceability & Catalogue Endpoints ───────
@@ -189,10 +196,10 @@ router.get("/api/delivery/jobs/:id/route", deliveryPartnerAuth, getDeliveryRoute
 router.post("/api/delivery/jobs/:id/route/recalculate", deliveryPartnerAuth, getDeliveryRoute);
 router.post("/api/delivery/jobs/:id/start-pickup", deliveryPartnerAuth, startPickupNavigation);
 router.post("/api/delivery/jobs/:id/arrived-pickup", deliveryPartnerAuth, arrivedAtPickup);
-router.post("/api/delivery/jobs/:id/verify-pickup", deliveryPartnerAuth, verifyPickup);
+router.post("/api/delivery/jobs/:id/verify-pickup", deliveryPartnerAuth, otpLimiter, verifyPickup);
 router.post("/api/delivery/jobs/:id/start-dropoff", deliveryPartnerAuth, startDropoffNavigation);
 router.post("/api/delivery/jobs/:id/arrived-dropoff", deliveryPartnerAuth, arrivedAtDropoff);
-router.post("/api/delivery/jobs/:id/verify-dropoff", deliveryPartnerAuth, verifyDropoff);
+router.post("/api/delivery/jobs/:id/verify-dropoff", deliveryPartnerAuth, otpLimiter, verifyDropoff);
 router.post("/api/delivery/jobs/:id/cancel", deliveryPartnerAuth, cancelJob);
 router.get("/api/delivery/jobs/:id/timeline", deliveryPartnerAuth, getTimeline);
 

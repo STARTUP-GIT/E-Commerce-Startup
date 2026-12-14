@@ -72,7 +72,14 @@ export const getAssignedDelivery = async (req: Request, res: Response) => {
       return res.status(404).json({ message: "No delivery assigned to this order" });
     }
 
-    return res.status(200).json({ delivery });
+    const { pickupOtpHash, deliveryOtpHash, pickupQrToken, ...safeDelivery } = delivery;
+    if (sellerOrder.deliveryMode !== "SELF") {
+      safeDelivery.dropoffLat = null;
+      safeDelivery.dropoffLng = null;
+      safeDelivery.dropoffContactPhone = null;
+    }
+
+    return res.status(200).json({ delivery: safeDelivery });
   } catch (err: any) {
     console.error("GET ASSIGNED DELIVERY ERROR:", err);
     return res.status(500).json({ message: "Internal Server Error" });
@@ -106,6 +113,20 @@ export const cancelPickup = async (req: Request, res: Response) => {
 
     if (!delivery) {
       return res.status(404).json({ message: "Delivery booking not found" });
+    }
+
+    const nonCancellableStatuses = new Set([
+      "PICKED_UP",
+      "IN_TRANSIT",
+      "ARRIVED_AT_DROPOFF",
+      "DELIVERY_VERIFICATION",
+      "DELIVERED",
+      "COMPLETED",
+    ]);
+    if (nonCancellableStatuses.has(delivery.status)) {
+      return res.status(400).json({
+        message: `Cannot cancel pickup once delivery is in ${delivery.status} status.`,
+      });
     }
 
     // Cancel provider booking if present
@@ -167,7 +188,12 @@ export const getDeliveryHistory = async (req: Request, res: Response) => {
       orderBy: { createdAt: "desc" }
     });
 
-    return res.status(200).json({ count: deliveries.length, deliveries });
+    const sanitized = deliveries.map((d: any) => {
+      const { pickupOtpHash, deliveryOtpHash, pickupQrToken, dropoffLat, dropoffLng, dropoffContactPhone, ...safe } = d;
+      return safe;
+    });
+
+    return res.status(200).json({ count: sanitized.length, deliveries: sanitized });
   } catch (err: any) {
     console.error("GET DELIVERY HISTORY ERROR:", err);
     return res.status(500).json({ message: "Internal Server Error" });

@@ -43,6 +43,7 @@ import { requestLogger } from './middleware/requestLogger.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { csrfOriginCheck } from './middleware/csrfOriginCheck.js';
 import { getAllowedOrigins, normalizeOrigin } from './config/corsOrigins.js';
+import { configureExpressTrustProxy } from './config/trustedProxy.js';
 import { createHealthHandler } from './config/healthCheck.js';
 import "./jobs/cron.js";
 
@@ -116,9 +117,7 @@ import { ensureDefaultRoles } from './modules/admin/services/permissionService.j
 ensureDefaultRoles().catch((err) => console.error('[RBAC] Role bootstrap failed:', err));
 
 export const configureMiddlewares = (app: express.Express, serviceName = 'api') => {
-    if (process.env.NODE_ENV?.toLowerCase() === 'production') {
-        app.set('trust proxy', 1);
-    }
+    configureExpressTrustProxy(app);
 
     /** middlewares */
     app.use(helmet());

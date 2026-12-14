@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { extractCandidateTokens } from './tokenExtractor.js';
 import { getJwtSecret } from '../config/token.js';
+import { resolveClientIp } from '../config/trustedProxy.js';
 
 /**
  * Production-grade Multi-Tier Rate Limiting Architecture.
@@ -48,7 +49,7 @@ export const resolveAdminIdentity = (req: Request): string => {
     for (const token of tokens) {
       try {
         const secret = getJwtSecret();
-        const decoded = jwt.verify(token, secret) as { id?: string } | null;
+        const decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as { id?: string } | null;
         if (decoded?.id) {
           return `admin:${decoded.id}`;
         }
@@ -66,7 +67,7 @@ export const resolveAdminIdentity = (req: Request): string => {
     // continue to IP fallback
   }
 
-  const ip = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+  const ip = resolveClientIp(req);
   return `ip:${ip}`;
 };
 
@@ -106,6 +107,7 @@ const baseOptions = {
   standardHeaders: 'draft-8' as const,
   legacyHeaders: false as const,
   ipv6Subnet: 56,
+  keyGenerator: (req: Request) => resolveClientIp(req),
   handler: defaultHandler,
   validate: false as const,
 };
@@ -147,7 +149,7 @@ export const adminLoginLimiter = rateLimit({
   limit: Number(process.env.ADMIN_LOGIN_MAX) || 10,
   keyGenerator: (req: Request) => {
     const email = req.body?.email ? String(req.body.email).toLowerCase().trim() : '';
-    const ip = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+    const ip = resolveClientIp(req);
     return `admin_login:${ip}:${email}`;
   },
 });
@@ -157,7 +159,7 @@ export const adminGoogleOAuthLimiter = rateLimit({
   ...baseOptions,
   windowMs: 15 * 60 * 1000,
   limit: Number(process.env.ADMIN_GOOGLE_OAUTH_MAX) || 20,
-  keyGenerator: (req: Request) => `admin_google:${req.ip || '127.0.0.1'}`,
+  keyGenerator: (req: Request) => `admin_google:${resolveClientIp(req)}`,
 });
 
 /** First Admin Setup abuse protection */

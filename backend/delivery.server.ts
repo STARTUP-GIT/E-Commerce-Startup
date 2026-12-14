@@ -7,6 +7,7 @@ validateEnv();
 import http from 'http';
 import express from 'express';
 import { configureMiddlewares, configureErrorHandlers } from './src/app.js';
+import { hardenHttpServer } from './src/config/trustedProxy.js';
 import { prisma } from './src/config/prisma.js';
 import { closeRedis } from './src/config/redis.js';
 import { createHealthHandler } from './src/config/healthCheck.js';
@@ -43,6 +44,7 @@ configureErrorHandlers(app);
 const PORT = Number(process.env.DELIVERY_PORT || process.env.PORT || 3004);
 const HOST = process.env.HOST || '0.0.0.0';
 const server = http.createServer(app);
+hardenHttpServer(server);
 setupChatWebSocketServer(server);
 
 server.listen(PORT, HOST, () => {

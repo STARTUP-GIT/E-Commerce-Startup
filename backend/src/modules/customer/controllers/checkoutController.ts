@@ -36,11 +36,21 @@ export const validateCheckout = async (req: Request, res: Response) => {
             });
         }
 
-        const buyNow = req.query.buyNow === "true" ? {
-            productId: req.query.productId as string,
-            productVariantId: req.query.productVariantId as string || undefined,
-            quantity: parseInt(req.query.quantity as string) || 1
-        } : undefined;
+        let buyNow: { productId: string; productVariantId?: string; quantity: number } | undefined;
+        if (req.query.buyNow === "true") {
+            const parsedQty = Number(req.query.quantity ?? 1);
+            if (!Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > 1000) {
+                return res.status(400).json({
+                    isValid: false,
+                    message: "Invalid quantity"
+                });
+            }
+            buyNow = {
+                productId: String(req.query.productId || ""),
+                productVariantId: req.query.productVariantId ? String(req.query.productVariantId) : undefined,
+                quantity: parsedQty
+            };
+        }
 
         const validation = await runCheckoutValidation(customerId, buyNow);
 

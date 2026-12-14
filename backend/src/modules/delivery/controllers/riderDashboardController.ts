@@ -197,12 +197,32 @@ export const getHistory = async (req: Request, res: Response) => {
       }),
     ]);
 
+    const sanitizedDeliveries = deliveries.map((d: any) => {
+      const { pickupOtpHash, deliveryOtpHash, pickupQrToken, ...safe } = d;
+      if (["COMPLETED", "DELIVERED", "CANCELLED"].includes(d.status)) {
+        const snap = (d.deliveryAddressSnapshot || {}) as Record<string, any>;
+        return {
+          ...safe,
+          dropoffLat: null,
+          dropoffLng: null,
+          dropoffContactPhone: null,
+          routePolyline: null,
+          deliveryAddressSnapshot: {
+            city: snap.city || snap.district || null,
+            district: snap.district || snap.city || null,
+            state: snap.state || null,
+          },
+        };
+      }
+      return safe;
+    });
+
     return res.status(200).json({
       success: true,
       total,
       page,
       limit,
-      deliveries,
+      deliveries: sanitizedDeliveries,
     });
   } catch (err: any) {
     return res.status(500).json({ message: "Failed to fetch history" });

@@ -1,5 +1,26 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft, FileText } from "lucide-react";
+
+const DELIVERY_SITE_URL = (
+  process.env.NEXT_PUBLIC_SITE_URL ||
+  process.env.NEXTAUTH_URL ||
+  "https://delivery.atlasbasket.com"
+).replace(/\/+$/, "");
+
+export const metadata: Metadata = {
+  title: "Rider Service Terms & Conditions",
+  description: "AtlasBasket Delivery Partner service terms, eligibility, earnings, and safety policy.",
+  alternates: {
+    canonical: `${DELIVERY_SITE_URL}/terms`,
+  },
+  openGraph: {
+    type: "website",
+    url: `${DELIVERY_SITE_URL}/terms`,
+    title: "Rider Service Terms & Conditions",
+    description: "AtlasBasket Delivery Partner service terms, eligibility, earnings, and safety policy.",
+  },
+};
 
 export default function TermsPage() {
   return (

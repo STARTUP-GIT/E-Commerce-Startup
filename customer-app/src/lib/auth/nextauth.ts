@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextAuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import GoogleProvider from 'next-auth/providers/google';
@@ -42,17 +43,34 @@ export const authOptions: NextAuthOptions = {
         userId:       { label: 'userId',      type: 'text' },
       },
       async authorize(credentials) {
-        // ── Google mock path ──────────────────────────────────────────────────
-        // The client already called /api/customer/google (Route Handler) which
-        // set customer_session. Here we just create the NextAuth JWT token.
+        // ── Google mock path (non-production opt-in only, verified via backend) ──
         if (credentials?.isGoogleMock === 'true') {
-          if (!credentials.email || !credentials.userId) return null;
+          if (
+            process.env.NODE_ENV === 'production' ||
+            process.env.ALLOW_UNVERIFIED_GOOGLE !== 'true'
+          ) {
+            return null;
+          }
+          if (!credentials.email) return null;
+          const res = await fetch(`${BACKEND_URL}/users/api/auth/google`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: credentials.email,
+              firstName: (credentials as any).firstName,
+              lastName: (credentials as any).lastName,
+              avatarUrl: credentials.avatarUrl,
+              providerId: (credentials as any).googleId,
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data?.user) return null;
           return {
-            id:                  credentials.userId,
-            email:               credentials.email,
-            name:                credentials.name  || '',
-            backendToken:        (credentials as any).backendToken,
-            backendRefreshToken: (credentials as any).backendRefreshToken,
+            id:                  data.user.id,
+            email:               data.user.email,
+            name:                `${data.user.firstName || ''} ${data.user.lastName || ''}`.trim(),
+            backendToken:        data.token,
+            backendRefreshToken: data.refreshToken,
           };
         }
 
@@ -185,5 +203,9 @@ export const authOptions: NextAuthOptions = {
     strategy: 'jwt',
   },
 
-  secret: process.env.NEXTAUTH_SECRET || 'supersecretnextauthsecret',
+  secret:
+    process.env.NEXTAUTH_SECRET ||
+    (process.env.NODE_ENV === 'production' && process.env.NEXT_PHASE !== 'phase-production-build'
+      ? (() => { throw new Error('NEXTAUTH_SECRET must be set in production'); })()
+      : crypto.randomBytes(32).toString('hex')),
 };

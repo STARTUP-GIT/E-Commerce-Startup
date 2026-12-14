@@ -1,6 +1,11 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { BACKEND_BASE_URL, API_ROUTES } from '../config/api';
+import {
+  clearAllCustomerTokens,
+  getSecureToken,
+  setSecureToken,
+} from './secureStorage';
 
 export const STORAGE_KEYS = {
   TOKEN: '@atlasbasket_token',
@@ -10,7 +15,7 @@ export const STORAGE_KEYS = {
   LOCATION_DISTRICT: '@atlasbasket_loc_district',
   LOCATION_ADDRESS_ID: '@atlasbasket_loc_address_id',
   BRANDING: '@atlasbasket_branding',
-};
+} as const;
 
 const axiosInstance = axios.create({
   baseURL: BACKEND_BASE_URL,
@@ -41,7 +46,7 @@ const processQueue = (error: any = null) => {
 axiosInstance.interceptors.request.use(
   async (config: InternalAxiosRequestConfig) => {
     try {
-      const token = await AsyncStorage.getItem(STORAGE_KEYS.TOKEN);
+      const token = await getSecureToken(STORAGE_KEYS.TOKEN);
       if (token) {
         config.headers.set('Authorization', `Bearer ${token}`);
         config.headers.set('Cookie', `customer_session=${token}`);
@@ -102,34 +107,44 @@ axiosInstance.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const refreshToken = await AsyncStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN);
+        const refreshToken = await getSecureToken(STORAGE_KEYS.REFRESH_TOKEN);
         if (!refreshToken) {
           throw new Error('No refresh token available');
         }
 
-        const res = await axios.post(API_ROUTES.auth.refresh, {
-          refreshToken,
-        });
+        const res = await axios.post(
+          API_ROUTES.auth.refresh,
+          {},
+          {
+            headers: {
+              'x-refresh-token': refreshToken,
+            },
+          }
+        );
 
         const newToken = res.data?.token;
         const newRefreshToken = res.data?.refreshToken;
 
-        if (newToken) {
-          await AsyncStorage.setItem(STORAGE_KEYS.TOKEN, newToken);
+        if (!newToken) {
+          throw new Error('Refresh endpoint did not return a new access token');
         }
+
+        await setSecureToken(STORAGE_KEYS.TOKEN, newToken);
         if (newRefreshToken) {
-          await AsyncStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, newRefreshToken);
+          await setSecureToken(STORAGE_KEYS.REFRESH_TOKEN, newRefreshToken);
+        }
+
+        if (originalRequest.headers) {
+          originalRequest.headers.Authorization = `Bearer ${newToken}`;
+          originalRequest.headers.Cookie = `customer_session=${newToken}`;
         }
 
         processQueue(null);
         return axiosInstance(originalRequest);
       } catch (refreshErr) {
         processQueue(refreshErr);
-        await AsyncStorage.multiRemove([
-          STORAGE_KEYS.TOKEN,
-          STORAGE_KEYS.REFRESH_TOKEN,
-          STORAGE_KEYS.USER,
-        ]);
+        await clearAllCustomerTokens();
+        await AsyncStorage.removeItem(STORAGE_KEYS.USER).catch(() => {});
         return Promise.reject(refreshErr);
       } finally {
         isRefreshing = false;

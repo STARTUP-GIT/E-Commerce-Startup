@@ -23,12 +23,23 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
 };
 
+const SELLER_SITE_URL = (
+  process.env.NEXT_PUBLIC_SITE_URL ||
+  process.env.NEXTAUTH_URL ||
+  'https://sellers.atlasbasket.com'
+).replace(/\/+$/, '');
+
 export const metadata: Metadata = {
+  metadataBase: new URL(SELLER_SITE_URL),
   title: {
     default: 'AtlasBasket Seller Portal',
     template: '%s | AtlasBasket Seller Portal',
   },
   description: 'Manage your shop, products, orders, and sales on AtlasBasket.',
+  robots: {
+    index: false,
+    follow: false,
+  },
   icons: {
     icon: '/images/logo.png',
   },

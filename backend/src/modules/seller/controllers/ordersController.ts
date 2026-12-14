@@ -76,6 +76,14 @@ export const getOrders = async ( req: Request,res: Response) => {
 
             return {
                 ...o,
+                delivery: o.delivery
+                    ? {
+                        ...o.delivery,
+                        pickupOtpHash: undefined,
+                        deliveryOtpHash: undefined,
+                        pickupQrToken: undefined,
+                    }
+                    : null,
                 totalPrice: Number(o.subtotal) + Number(o.shippingAmount) + Number(o.taxAmount) + Number(o.packingFee),
                 isOverdue,
                 isApproachingDeadline,
@@ -178,6 +186,14 @@ export const seeOrders = async (
 
         const mappedOrder = {
             ...order,
+            delivery: order.delivery
+                ? {
+                    ...order.delivery,
+                    pickupOtpHash: undefined,
+                    deliveryOtpHash: undefined,
+                    pickupQrToken: undefined,
+                }
+                : null,
             totalPrice: Number(order.subtotal) + Number(order.shippingAmount) + Number(order.taxAmount) + Number(order.packingFee),
             isOverdue,
             isApproachingDeadline,
@@ -904,6 +920,12 @@ export const markDelivered = async (req: Request, res: Response) => {
         if (order.status !== "SHIPPED") {
             return res.status(400).json({
                 message: "Order must be in SHIPPED status to mark as delivered"
+            });
+        }
+
+        if (order.deliveryMode === "PLATFORM") {
+            return res.status(403).json({
+                message: "Platform-managed deliveries must be completed by the assigned delivery partner via customer OTP verification."
             });
         }
 

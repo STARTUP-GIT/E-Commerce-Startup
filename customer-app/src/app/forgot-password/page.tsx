@@ -8,6 +8,7 @@ import { BrandLogo } from '@/shared/components/BrandLogo';
 export const metadata = {
   title: 'Reset Password',
   description: 'Recover or reset your account password safely and securely.',
+  robots: { index: false, follow: false },
 };
 
 export default function ForgotPasswordPage() {

@@ -203,9 +203,17 @@ export const refresh = async (req: Request, res: Response) => {
 
             const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
             const stored = await prisma.refreshToken.findFirst({
-                where: { tokenHash, userId, userType: "ADMIN", revoked: false, expiresAt: { gt: new Date() } }
+                where: { tokenHash, userId, userType: "ADMIN" }
             });
-            if (!stored) continue;
+            if (!stored || stored.revoked || stored.expiresAt <= new Date()) {
+                if (stored?.revoked) {
+                    await prisma.refreshToken.updateMany({
+                        where: { userId, userType: "ADMIN", revoked: false },
+                        data: { revoked: true }
+                    });
+                }
+                continue;
+            }
 
             await prisma.refreshToken.update({ where: { id: stored.id }, data: { revoked: true } });
 
@@ -2034,7 +2042,7 @@ export const forgotPassword = async (req: Request, res: Response) => {
             });
         }
 
-        const code = Math.floor(100000 + Math.random() * 900000).toString();
+        const code = crypto.randomInt(100000, 1000000).toString();
         const codeHash = await bcrypt.hash(code, 10);
         const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
 
@@ -2050,7 +2058,7 @@ export const forgotPassword = async (req: Request, res: Response) => {
         });
 
         const adminFrontendUrl = (process.env.ADMIN_FRONTEND_URL || "http://localhost:8001").replace(/\/$/, "");
-        const resetLink = `${adminFrontendUrl}/forgot-password?otp=${code}&email=${encodeURIComponent(admin.email)}`;
+        const resetLink = `${adminFrontendUrl}/forgot-password#otp=${code}&email=${encodeURIComponent(admin.email)}`;
 
         await EmailService.sendForgotPassword(admin.email, code, {
             firstName: admin.firstName,
@@ -2091,12 +2099,8 @@ export const verifyOtp = async (req: Request, res: Response) => {
             orderBy: { createdAt: "desc" }
         });
 
-        if (!otpRecord) {
-            return res.status(400).json({ message: "OTP expired or not found. Please request a new one." });
-        }
-
-        if (otpRecord.attempts >= otpRecord.maxAttempts) {
-            return res.status(400).json({ message: "Max attempts exceeded. Please request a new OTP." });
+        if (!otpRecord || otpRecord.attempts >= otpRecord.maxAttempts) {
+            return res.status(400).json({ message: "Invalid or expired OTP" });
         }
 
         const isMatch = await bcrypt.compare(otp, otpRecord.codeHash);
@@ -2105,18 +2109,26 @@ export const verifyOtp = async (req: Request, res: Response) => {
                 where: { id: otpRecord.id },
                 data: { attempts: { increment: 1 } }
             });
-            return res.status(400).json({ message: "Invalid OTP code. Please try again." });
+            return res.status(400).json({ message: "Invalid or expired OTP" });
         }
 
-        await prisma.otp.update({
-            where: { id: otpRecord.id },
+        const claim = await prisma.otp.updateMany({
+            where: { id: otpRecord.id, usedAt: null },
             data: { usedAt: new Date() }
         });
+        if (claim.count !== 1) {
+            return res.status(400).json({ message: "Invalid or expired OTP" });
+        }
 
         const resetToken = jwt.sign(
-            { adminId: admin.id, purpose: "reset-password" },
+            {
+                adminId: admin.id,
+                purpose: "reset-password",
+                pwdStamp: admin.updatedAt.getTime(),
+                jti: crypto.randomUUID(),
+            },
             process.env.JWT_SECRET_KEY!,
-            { expiresIn: "10m" }
+            { algorithm: "HS256", expiresIn: "10m" }
         );
 
         return res.status(200).json({ message: "OTP verified successfully.", resetToken });
@@ -2136,13 +2148,13 @@ export const resetPassword = async (req: Request, res: Response) => {
             return res.status(400).json({ message: "Token and new password are required" });
         }
 
-        if (newPassword.length < 6) {
-            return res.status(400).json({ message: "Password must be at least 6 characters" });
+        if (typeof newPassword !== "string" || newPassword.length < 6 || Buffer.byteLength(newPassword, "utf8") > 72) {
+            return res.status(400).json({ message: "Password must be 6 to 72 bytes long" });
         }
 
         let decoded: any;
         try {
-            decoded = jwt.verify(resetToken, process.env.JWT_SECRET_KEY!);
+            decoded = jwt.verify(resetToken, process.env.JWT_SECRET_KEY!, { algorithms: ["HS256"] });
         } catch {
             return res.status(400).json({ message: "Invalid or expired password reset token." });
         }
@@ -2156,16 +2168,37 @@ export const resetPassword = async (req: Request, res: Response) => {
             return res.status(404).json({ message: "Admin not found." });
         }
 
+        if (typeof decoded.pwdStamp === "number" && admin.updatedAt.getTime() !== decoded.pwdStamp) {
+            return res.status(400).json({ message: "Reset token has already been used or superseded." });
+        }
+
         const salt = await bcrypt.genSalt(10);
         const passwordHash = await bcrypt.hash(newPassword, salt);
 
         const newAuthProvider =
             admin.authProvider === "GOOGLE" ? "EMAIL_AND_GOOGLE" : admin.authProvider;
 
-        await prisma.admin.update({
-            where: { id: admin.id },
-            data: { passwordHash, authProvider: newAuthProvider }
+        const updated = await prisma.$transaction(async (tx) => {
+            const whereClause: any = { id: admin.id };
+            if (typeof decoded.pwdStamp === "number") {
+                whereClause.updatedAt = new Date(decoded.pwdStamp);
+            }
+            const resUpdate = await tx.admin.updateMany({
+                where: whereClause,
+                data: { passwordHash, authProvider: newAuthProvider }
+            });
+            if (resUpdate.count !== 1) return false;
+
+            await tx.refreshToken.updateMany({
+                where: { userId: admin.id, userType: "ADMIN", revoked: false },
+                data: { revoked: true }
+            });
+            return true;
         });
+
+        if (!updated) {
+            return res.status(400).json({ message: "Reset token has already been used or superseded." });
+        }
 
         await logAdminAction({
             adminId: admin.id,

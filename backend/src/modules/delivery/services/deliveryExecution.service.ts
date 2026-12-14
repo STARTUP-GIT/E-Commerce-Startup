@@ -6,6 +6,9 @@ import { logger } from "../../../config/logger.js";
 import { DeliveryDispatchService } from "./deliveryDispatch.service.js";
 import { DeliverySettingsService } from "./deliverySettings.service.js";
 
+const MAX_DELIVERY_OTP_ATTEMPTS = 5;
+const OTP_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+
 export class DeliveryExecutionService {
   static async startNavigationToPickup(deliveryId: string, riderId: string) {
     const delivery = await prisma.delivery.findUnique({ where: { id: deliveryId } });
@@ -85,10 +88,10 @@ export class DeliveryExecutionService {
     const now = new Date();
 
     if (options.qrToken) {
-      // QR verification with cryptographic signature validation
+      // QR verification with cryptographic signature validation (pinned HS256)
       try {
         const jwtSecret = getJwtSecret();
-        const decoded: any = jwt.verify(options.qrToken, jwtSecret);
+        const decoded: any = jwt.verify(options.qrToken, jwtSecret, { algorithms: ["HS256"] });
         if (
           decoded &&
           (decoded.deliveryId === delivery.deliveryNumber || decoded.deliveryId === delivery.id)
@@ -101,6 +104,17 @@ export class DeliveryExecutionService {
     }
 
     if (!isVerified && options.otp) {
+      const failedAttempts = await prisma.deliveryTimelineEvent.count({
+        where: {
+          deliveryId,
+          title: "Pickup Verification Failed",
+          timestamp: { gte: new Date(now.getTime() - OTP_ATTEMPT_WINDOW_MS) },
+        },
+      });
+      if (failedAttempts >= MAX_DELIVERY_OTP_ATTEMPTS) {
+        throw new Error("Too many failed pickup verification attempts. Please try again later or request a new OTP.");
+      }
+
       // OTP verification
       if (!delivery.pickupOtpHash) {
         throw new Error("No pickup verification code is registered for this delivery.");
@@ -231,6 +245,17 @@ export class DeliveryExecutionService {
     }
 
     const now = new Date();
+    const failedAttempts = await prisma.deliveryTimelineEvent.count({
+      where: {
+        deliveryId,
+        title: "Delivery OTP Failed",
+        timestamp: { gte: new Date(now.getTime() - OTP_ATTEMPT_WINDOW_MS) },
+      },
+    });
+    if (failedAttempts >= MAX_DELIVERY_OTP_ATTEMPTS) {
+      throw new Error("Too many failed delivery OTP attempts. Please try again later or contact support.");
+    }
+
     if (!delivery.deliveryOtpHash) {
       throw new Error("No delivery verification OTP configured.");
     }

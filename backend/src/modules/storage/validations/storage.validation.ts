@@ -123,6 +123,61 @@ export const validateDocument = (
 /**
  * Validate Folder Parameter
  */
+/**
+ * Role-based Folder Allowlists
+ */
+const ALL_ALLOWED_FOLDERS = [
+  "products",
+  "product-gallery",
+  "seller-profile",
+  "customer-profile",
+  "shop-logo",
+  "shop-banner",
+  "gst-documents",
+  "identity-documents",
+  "delivery-proof",
+  "packing-proof",
+  "reviews",
+  "categories",
+  "banners",
+  "branding",
+  "delivery-branding",
+  "delivery_branding",
+  "admin-profile",
+  "reports",
+  "evidence",
+  "support",
+  "policies",
+  "guidelines",
+  "postmortems",
+  "appeals",
+] as const;
+
+const SELLER_ALLOWED_FOLDERS = new Set<string>([
+  "products",
+  "product-gallery",
+  "seller-profile",
+  "shop-logo",
+  "shop-banner",
+  "gst-documents",
+  "identity-documents",
+  "packing-proof",
+  "delivery-proof",
+  "evidence",
+  "support",
+  "appeals",
+]);
+
+const CUSTOMER_ALLOWED_FOLDERS = new Set<string>([
+  "customer-profile",
+  "products",
+  "reviews",
+  "reports",
+  "evidence",
+  "support",
+  "appeals",
+]);
+
 export const validateFolder = (
   req: Request,
   res: Response,
@@ -130,34 +185,11 @@ export const validateFolder = (
 ): void => {
   const { folder } = req.body;
 
-  const allowedFolders = [
-    "products",
-    "product-gallery",
-    "seller-profile",
-    "customer-profile",
-    "shop-logo",
-    "shop-banner",
-    "gst-documents",
-    "identity-documents",
-    "delivery-proof",
-    "packing-proof",
-    "reviews",
-    "categories",
-    "banners",
-    "branding",
-    "delivery-branding",
-    "delivery_branding",
-    "admin-profile",
-    "reports",
-    "evidence",
-    "support",
-    "policies",
-    "guidelines",
-    "postmortems",
-    "appeals",
-  ];
-
-  if (!folder || typeof folder !== "string" || !allowedFolders.includes(folder)) {
+  if (
+    !folder ||
+    typeof folder !== "string" ||
+    !(ALL_ALLOWED_FOLDERS as readonly string[]).includes(folder)
+  ) {
     res.status(400).json({
       success: false,
       message: "A valid upload folder is required.",
@@ -168,6 +200,34 @@ export const validateFolder = (
   next();
 };
 
+export const authorizeStorageFolder = (
+  req: Request & { adminId?: string; sellerId?: string; customerId?: string },
+  res: Response,
+  next: NextFunction
+): void => {
+  const { folder } = req.body;
+
+  if (req.adminId) {
+    next();
+    return;
+  }
+
+  if (req.sellerId && SELLER_ALLOWED_FOLDERS.has(folder)) {
+    next();
+    return;
+  }
+
+  if (req.customerId && CUSTOMER_ALLOWED_FOLDERS.has(folder)) {
+    next();
+    return;
+  }
+
+  res.status(403).json({
+    success: false,
+    message: "You are not authorized to upload to this folder.",
+  });
+};
+
 /**
  * Validate Public ID
  */
@@ -176,15 +236,35 @@ export const validatePublicId = (
   res: Response,
   next: NextFunction
 ): void => {
-  const publicId =
-    req.body.publicId ||
-    req.params.publicId ||
-    req.query.publicId;
+  const oldPublicId = req.body?.oldPublicId;
+  const directPublicId =
+    req.body?.publicId || req.params?.publicId || req.query?.publicId;
 
-  if (!publicId || typeof publicId !== "string") {
+  if (
+    typeof oldPublicId === "string" &&
+    typeof directPublicId === "string" &&
+    oldPublicId !== directPublicId
+  ) {
     res.status(400).json({
       success: false,
-      message: "publicId is required.",
+      message: "Mismatched publicId and oldPublicId.",
+    });
+    return;
+  }
+
+  const publicId = oldPublicId || directPublicId;
+
+  if (
+    !publicId ||
+    typeof publicId !== "string" ||
+    publicId.length > 300 ||
+    publicId.startsWith("/") ||
+    publicId.includes("..") ||
+    /\s/.test(publicId)
+  ) {
+    res.status(400).json({
+      success: false,
+      message: "A valid publicId is required.",
     });
     return;
   }

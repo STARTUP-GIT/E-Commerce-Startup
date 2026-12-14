@@ -1,7 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { prisma } from "../config/prisma.js";
-import jwt from "jsonwebtoken";
-import { getJwtSecret, verifyAccessToken } from "../config/token.js";
+import { verifyAccessToken } from "../config/token.js";
 import { extractCandidateTokens } from "./tokenExtractor.js";
 
 interface JwtPayload {
@@ -34,11 +33,7 @@ export const adminAuth = async (req: Request, res: Response, next: NextFunction)
             try {
                 decoded = verifyAccessToken(token) as JwtPayload;
             } catch {
-                try {
-                    decoded = jwt.verify(token, getJwtSecret()) as JwtPayload;
-                } catch {
-                    decoded = null;
-                }
+                decoded = null;
             }
 
             if (!decoded?.id) continue;

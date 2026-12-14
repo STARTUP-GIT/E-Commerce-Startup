@@ -1,6 +1,11 @@
 import axiosInstance, { STORAGE_KEYS } from './api.service';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_ROUTES } from '../config/api';
+import {
+  clearAllCustomerTokens,
+  getSecureToken,
+  setSecureToken,
+} from './secureStorage';
 
 export interface User {
   id: string;
@@ -25,9 +30,9 @@ export const authService = {
       throw new Error('Google sign-in did not return a valid customer session.');
     }
 
-    await AsyncStorage.setItem(STORAGE_KEYS.TOKEN, token);
+    await setSecureToken(STORAGE_KEYS.TOKEN, token);
     if (refreshToken) {
-      await AsyncStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, refreshToken);
+      await setSecureToken(STORAGE_KEYS.REFRESH_TOKEN, refreshToken);
     }
     await AsyncStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user));
     return { user, token };
@@ -40,10 +45,10 @@ export const authService = {
     });
     const { user, token, refreshToken } = res.data;
     if (token) {
-      await AsyncStorage.setItem(STORAGE_KEYS.TOKEN, token);
+      await setSecureToken(STORAGE_KEYS.TOKEN, token);
     }
     if (refreshToken) {
-      await AsyncStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, refreshToken);
+      await setSecureToken(STORAGE_KEYS.REFRESH_TOKEN, refreshToken);
     }
     if (user) {
       await AsyncStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user));
@@ -98,11 +103,8 @@ export const authService = {
     } catch {
       // Ignore network errors on logout
     } finally {
-      await AsyncStorage.multiRemove([
-        STORAGE_KEYS.TOKEN,
-        STORAGE_KEYS.REFRESH_TOKEN,
-        STORAGE_KEYS.USER,
-      ]);
+      await clearAllCustomerTokens();
+      await AsyncStorage.removeItem(STORAGE_KEYS.USER).catch(() => {});
     }
   },
 
@@ -110,11 +112,8 @@ export const authService = {
     try {
       await axiosInstance.delete(API_ROUTES.auth.deleteAccount);
     } finally {
-      await AsyncStorage.multiRemove([
-        STORAGE_KEYS.TOKEN,
-        STORAGE_KEYS.REFRESH_TOKEN,
-        STORAGE_KEYS.USER,
-      ]);
+      await clearAllCustomerTokens();
+      await AsyncStorage.removeItem(STORAGE_KEYS.USER).catch(() => {});
     }
   },
 
@@ -128,6 +127,6 @@ export const authService = {
   },
 
   getToken: async (): Promise<string | null> => {
-    return AsyncStorage.getItem(STORAGE_KEYS.TOKEN);
+    return getSecureToken(STORAGE_KEYS.TOKEN);
   },
 };

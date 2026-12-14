@@ -89,6 +89,12 @@ export const trackDelivery = async (req: Request, res: Response) => {
         OR: [{ id }, { deliveryNumber: id }],
       },
       include: {
+        sellerOrder: {
+          select: {
+            sellerId: true,
+            order: { select: { customerId: true } },
+          },
+        },
         deliveryPartner: {
           select: {
             id: true,
@@ -111,6 +117,16 @@ export const trackDelivery = async (req: Request, res: Response) => {
     });
 
     if (!delivery) return res.status(404).json({ message: "Delivery tracking record not found." });
+
+    const isAuthorized =
+      req.adminId ||
+      (req.customerId && delivery.sellerOrder?.order?.customerId === req.customerId) ||
+      (req.sellerId && delivery.sellerOrder?.sellerId === req.sellerId) ||
+      (req.deliveryPartnerId && delivery.deliveryPartnerId === req.deliveryPartnerId);
+
+    if (!isAuthorized) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
 
     const pickupLat = delivery.pickupLat != null ? Number(delivery.pickupLat) : null;
     const pickupLng = delivery.pickupLng != null ? Number(delivery.pickupLng) : null;

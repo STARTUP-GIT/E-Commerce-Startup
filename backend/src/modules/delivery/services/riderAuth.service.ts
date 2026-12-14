@@ -1,4 +1,5 @@
 import bcrypt from "bcrypt";
+import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { OAuth2Client } from "google-auth-library";
 import { prisma } from "../../../config/prisma.js";
@@ -44,9 +45,11 @@ export class RiderAuthService {
   }
 
   static generateToken(riderId: string): string {
-    return jwt.sign({ id: riderId, role: "DELIVERY_PARTNER" }, this.getJwtSecret(), {
-      expiresIn: "30d",
-    });
+    return jwt.sign(
+      { id: riderId, role: "DELIVERY_PARTNER", tokenType: "access", jti: crypto.randomUUID() },
+      this.getJwtSecret(),
+      { algorithm: "HS256", expiresIn: "30d" }
+    );
   }
 
   static calculateAge(dob: Date): number {
@@ -104,7 +107,7 @@ export class RiderAuthService {
 
     const passwordHash = input.password
       ? await bcrypt.hash(input.password, 10)
-      : await bcrypt.hash(Math.random().toString(36), 10);
+      : await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 10);
 
     const maskedAadhaar = this.maskAadhaar(input.aadhaarNumber);
 
@@ -258,6 +261,9 @@ export class RiderAuthService {
       });
       const payload = ticket.getPayload();
       if (payload) {
+        if (!payload.email_verified) {
+          throw new Error("Google email address is not verified.");
+        }
         email = payload.email;
         firstName = payload.given_name || payload.name || "Rider";
         lastName = payload.family_name || "";
@@ -294,8 +300,8 @@ export class RiderAuthService {
       rider = await prisma.deliveryPartner.create({
         data: {
           email: email.toLowerCase().trim(),
-          phone: `G_${Date.now()}`,
-          passwordHash: await bcrypt.hash(Math.random().toString(36), 10),
+          phone: `G_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          passwordHash: await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 10),
           firstName,
           lastName,
           avatarUrl: picture || null,
@@ -305,6 +311,10 @@ export class RiderAuthService {
           city: null,
         },
       });
+    } else if (rider.status === "SUSPENDED" || rider.verificationStatus === "BANNED") {
+      throw new Error(
+        `Your account has been ${rider.status.toLowerCase()}. Please contact support.`
+      );
     }
 
     await prisma.deliveryPartner.update({

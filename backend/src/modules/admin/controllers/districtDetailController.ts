@@ -43,12 +43,9 @@ async function syncPostGisGeomForRow(geomId: string, geoJson: any): Promise<void
         geoJson.type === "MultiPolygon"
             ? geoJson
             : { type: "MultiPolygon", coordinates: [geoJson.coordinates] };
+    const multiPolyStr = JSON.stringify(multiPoly);
     await prisma
-        .$executeRawUnsafe(
-            `UPDATE service_area_geometries SET geom = ST_SetSRID(ST_GeomFromGeoJSON($1), 4326) WHERE id = $2`,
-            JSON.stringify(multiPoly),
-            geomId
-        )
+        .$executeRaw`UPDATE service_area_geometries SET geom = ST_SetSRID(ST_GeomFromGeoJSON(${multiPolyStr}), 4326) WHERE id = ${geomId}`
         .catch(() => {});
 }
 

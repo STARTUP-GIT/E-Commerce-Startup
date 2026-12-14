@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { prisma } from "../../../config/prisma.js";
 import * as razorpayService from "./razorpay.service.js";
 import * as phonepeService from "./phonepe.service.js";
@@ -29,6 +30,10 @@ export const calculateTotals = async (params: {
 
     let cart: any = null;
     if (buyNow) {
+        const qty = Number(buyNow.quantity);
+        if (!Number.isInteger(qty) || qty < 1 || qty > 1000) {
+            throw new Error("Quantity must be an integer between 1 and 1000");
+        }
         const product = await prisma.product.findUnique({
             where: { id: buyNow.productId },
             include: {
@@ -49,8 +54,8 @@ export const calculateTotals = async (params: {
             productVariant = await prisma.productVariant.findUnique({
                 where: { id: buyNow.productVariantId }
             });
-            if (!productVariant) {
-                throw new Error(`Product variant not found`);
+            if (!productVariant || productVariant.productId !== product.id) {
+                throw new Error(`Product variant not found for this product`);
             }
         }
 
@@ -62,7 +67,7 @@ export const calculateTotals = async (params: {
                     id: "temp_buy_now_item",
                     productId: buyNow.productId,
                     productVariantId: buyNow.productVariantId || null,
-                    quantity: buyNow.quantity,
+                    quantity: qty,
                     product,
                     productVariant
                 }
@@ -97,7 +102,7 @@ export const calculateTotals = async (params: {
         shippingAddressRecord = await prisma.customerAddress.findUnique({
             where: { id: shippingAddressId }
         });
-        if (!shippingAddressRecord) {
+        if (!shippingAddressRecord || shippingAddressRecord.customerId !== customerId) {
             throw new Error("Shipping address not found");
         }
     } else if (customerId) {
@@ -319,7 +324,11 @@ export const calculateTotals = async (params: {
                     const selected = selectedPackaging.find(sp => sp.packagingOptionId === option.id);
                     if (selected) {
                         const optPrice = Number(option.price) || 0;
-                        const optQty = Math.max(1, selected.quantity || 1);
+                        const rawOptQty = selected.quantity === undefined ? 1 : Number(selected.quantity);
+                        if (!Number.isInteger(rawOptQty) || rawOptQty < 1 || rawOptQty > 100) {
+                            throw new Error(`Invalid packaging quantity for '${option.name}'`);
+                        }
+                        const optQty = rawOptQty;
                         const itemFee = roundCurrency(optPrice * optQty);
                         sellerPackingFee += itemFee;
                         packagingSnapshotsList.push({
@@ -577,7 +586,18 @@ export const verifyPayment = async (paymentData: {
         throw new Error("Payment has already been processed and verified");
     }
 
+    if (billingAddressId) {
+        const billingAddr = await prisma.customerAddress.findUnique({
+            where: { id: billingAddressId },
+            select: { customerId: true }
+        });
+        if (!billingAddr || billingAddr.customerId !== customerId) {
+            throw new Error("Billing address not found");
+        }
+    }
+
     // 2. Re-calculate totals and check stock levels
+
     const totals = await calculateTotals({ customerId, couponCode, packingFees, selectedPackaging, shippingAddressId, buyNow, selectedDeliveryMethod });
     const {
         cart,
@@ -827,25 +847,6 @@ export const verifyPayment = async (paymentData: {
             });
         }
 
-        // Create Payment record
-        // Create immutable OrderPackagingSnapshot records
-        for (const snap of totals.packagingSnapshots || []) {
-            const sOrderId = createdSellerOrdersMap.get(snap.sellerId);
-            await tx.orderPackagingSnapshot.create({
-                data: {
-                    orderId: order.id,
-                    sellerOrderId: sOrderId || null,
-                    packagingOptionId: snap.packagingOptionId || null,
-                    name: snap.name,
-                    price: snap.price,
-                    quantity: snap.quantity,
-                    totalFee: snap.totalFee,
-                    imageUrl: snap.imageUrl || null,
-                    isOptional: snap.isOptional
-                }
-            });
-        }
-
         const invoiceNumber = IndianGstService.generateInvoiceNumber("INV-AB-", Date.now() % 1000000);
         await tx.payment.create({
             data: {
@@ -868,12 +869,19 @@ export const verifyPayment = async (paymentData: {
             }
         });
 
-        // Increment coupon usage
+        // Increment coupon usage atomically
         if (appliedCoupon) {
-            await tx.coupon.update({
-                where: { id: appliedCoupon.id },
+            const couponWhere: any = { id: appliedCoupon.id };
+            if (appliedCoupon.usageLimit !== null) {
+                couponWhere.usageCount = { lt: appliedCoupon.usageLimit };
+            }
+            const couponUpdated = await tx.coupon.updateMany({
+                where: couponWhere,
                 data: { usageCount: { increment: 1 } }
             });
+            if (couponUpdated.count !== 1) {
+                throw new Error("Coupon usage limit reached");
+            }
             await tx.couponUsage.create({
                 data: {
                     couponId: appliedCoupon.id,
@@ -932,63 +940,309 @@ export const verifyPayment = async (paymentData: {
 export const refundPayment = async (paymentData: {
     paymentId: string;
     amount?: number;
+    idempotencyKey?: string;
+    initiatedByAdminId?: string;
 }) => {
-    const { paymentId, amount } = paymentData;
+    const { paymentId, amount, idempotencyKey, initiatedByAdminId } = paymentData;
 
     const payment = await prisma.payment.findUnique({
-        where: { id: paymentId }
+        where: { id: paymentId },
+        include: {
+            order: { select: { id: true, customerId: true } }
+        }
     });
 
-    if (!payment || payment.status !== "COMPLETED") {
+    if (!payment || !payment.orderId || !payment.customerId) {
         throw new Error("Completed payment record not found");
     }
 
-    const refundValue = amount || Number(payment.amount);
-    const gateway = process.env.PAYMENT_GATEWAY || "RAZORPAY";
-
-    if (gateway === "RAZORPAY") {
-        if (!payment.gatewayPaymentId) {
-            throw new Error("Missing gateway payment ID");
-        }
-        const refund = await razorpayService.refundPayment({
-            paymentId: payment.gatewayPaymentId,
-            amount: refundValue
-        });
-
-        await prisma.payment.update({
-            where: { id: paymentId },
-            data: {
-                status: "REFUNDED",
-                refundAmount: refundValue,
-                refundedAt: new Date()
-            }
-        });
-
-        return refund;
-    } else if (gateway === "PHONEPE") {
-        if (!payment.gatewayOrderId) {
-            throw new Error("Missing gateway order ID");
-        }
-        const refundTransactionId = `REFUND_${Date.now()}`;
-        const refund = await phonepeService.refundPayment({
-            originalTransactionId: payment.gatewayOrderId,
-            refundTransactionId,
-            amount: refundValue
-        });
-
-        await prisma.payment.update({
-            where: { id: paymentId },
-            data: {
-                status: "REFUNDED",
-                refundAmount: refundValue,
-                refundedAt: new Date()
-            }
-        });
-
-        return refund;
+    if (payment.order && payment.order.customerId !== payment.customerId) {
+        throw new Error("Payment transaction ownership mismatch");
     }
 
-    throw new Error("Unsupported payment gateway");
+    const previousStatus = payment.status;
+    if (previousStatus !== "COMPLETED" && previousStatus !== "PARTIALLY_REFUNDED") {
+        throw new Error("Payment is not eligible for refund (must be COMPLETED or PARTIALLY_REFUNDED)");
+    }
+
+    const totalPaid = Number(payment.amount);
+    const alreadyRefunded = Number(payment.refundAmount || 0);
+    const remainingRefundable = Number((totalPaid - alreadyRefunded).toFixed(2));
+    if (remainingRefundable <= 0) {
+        throw new Error("Payment has already been fully refunded");
+    }
+
+    const refundValue = amount !== undefined ? Number(amount) : remainingRefundable;
+    if (!Number.isFinite(refundValue) || refundValue <= 0 || refundValue > remainingRefundable) {
+        throw new Error(`Refund amount must be between 0.01 and ${remainingRefundable}`);
+    }
+
+    const existingMeta =
+        payment.metadata && typeof payment.metadata === "object" && !Array.isArray(payment.metadata)
+            ? (payment.metadata as Record<string, any>)
+            : {};
+
+    if (idempotencyKey && existingMeta.lastRefundIdempotencyKey === idempotencyKey && existingMeta.phonepeRefund) {
+        return existingMeta.phonepeRefund;
+    }
+
+    // Atomically claim the payment for refunding so concurrent refund requests cannot double-refund
+    const claimed = await prisma.payment.updateMany({
+        where: { id: paymentId, status: previousStatus },
+        data: { status: "REFUND_PENDING" }
+    });
+    if (claimed.count !== 1) {
+        throw new Error("Payment has already been refunded or is currently being refunded");
+    }
+
+    const gateway = (process.env.PAYMENT_GATEWAY || "RAZORPAY").toUpperCase();
+
+    try {
+        if (gateway === "RAZORPAY") {
+            if (!payment.gatewayPaymentId) {
+                throw new Error("Missing gateway payment ID");
+            }
+            const refund = await razorpayService.refundPayment({
+                paymentId: payment.gatewayPaymentId,
+                amount: refundValue
+            });
+
+            const newRefundTotal = Number((alreadyRefunded + refundValue).toFixed(2));
+            await prisma.payment.update({
+                where: { id: paymentId },
+                data: {
+                    status: newRefundTotal < totalPaid ? "PARTIALLY_REFUNDED" : "REFUNDED",
+                    refundAmount: newRefundTotal,
+                    refundedAt: new Date(),
+                    metadata: {
+                        ...existingMeta,
+                        lastRefundIdempotencyKey: idempotencyKey || existingMeta.lastRefundIdempotencyKey,
+                        razorpayRefund: {
+                            refundId: refund.id,
+                            paymentId: refund.paymentId,
+                            amount: refundValue,
+                            status: refund.status,
+                            initiatedByAdminId: initiatedByAdminId || null,
+                            initiatedAt: new Date().toISOString(),
+                        },
+                    },
+                }
+            });
+
+            return refund;
+        } else if (gateway === "PHONEPE") {
+            const originalTxId = payment.gatewayOrderId || payment.gatewayPaymentId;
+            if (!originalTxId) {
+                throw new Error("Missing PhonePe gateway transaction ID");
+            }
+
+            const refundTransactionId = idempotencyKey
+                ? `RFND_${crypto
+                      .createHash("sha256")
+                      .update(`${payment.id}:${idempotencyKey}`)
+                      .digest("hex")
+                      .slice(0, 24)}`
+                : `RFND_${payment.id.slice(-10)}_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+
+            const refund = await phonepeService.refundPayment({
+                originalTransactionId: originalTxId,
+                refundTransactionId,
+                merchantUserId: payment.customerId,
+                amount: refundValue,
+            });
+
+            const isImmediatelyCompleted = refund.status === "COMPLETED";
+            const newRefundTotal = isImmediatelyCompleted
+                ? Number((alreadyRefunded + refundValue).toFixed(2))
+                : alreadyRefunded;
+            const nextStatus = isImmediatelyCompleted
+                ? newRefundTotal < totalPaid
+                    ? "PARTIALLY_REFUNDED"
+                    : "REFUNDED"
+                : "REFUND_PENDING";
+
+            await prisma.payment.update({
+                where: { id: paymentId },
+                data: {
+                    status: nextStatus,
+                    refundAmount: newRefundTotal,
+                    ...(isImmediatelyCompleted ? { refundedAt: new Date() } : {}),
+                    metadata: {
+                        ...existingMeta,
+                        lastRefundIdempotencyKey: idempotencyKey || existingMeta.lastRefundIdempotencyKey,
+                        phonepeRefund: {
+                            refundTransactionId: refund.data.merchantTransactionId,
+                            gatewayRefundId: refund.data.transactionId,
+                            originalTransactionId: originalTxId,
+                            requestedAmount: refundValue,
+                            pendingAmount: isImmediatelyCompleted ? 0 : refundValue,
+                            status: refund.status,
+                            code: refund.code,
+                            initiatedByAdminId: initiatedByAdminId || null,
+                            initiatedAt: new Date().toISOString(),
+                            ...(isImmediatelyCompleted ? { completedAt: new Date().toISOString() } : {}),
+                        },
+                    },
+                }
+            });
+
+            await prisma.orderTimelineEvent.create({
+                data: {
+                    entityType: "PAYMENT",
+                    orderId: payment.orderId,
+                    paymentId: payment.id,
+                    status: nextStatus,
+                    title: isImmediatelyCompleted ? "PhonePe Refund Completed" : "PhonePe Refund Initiated",
+                    description: `Refund ${refund.data.merchantTransactionId} for INR ${refundValue.toFixed(2)} (${refund.code}).`,
+                },
+            }).catch(() => {});
+
+            return refund;
+        }
+        throw new Error("Unsupported payment gateway");
+    } catch (err) {
+        // Restore previous refundable status if gateway refund call failed before completing
+        await prisma.payment.updateMany({
+            where: { id: paymentId, status: "REFUND_PENDING" },
+            data: { status: previousStatus }
+        }).catch(() => {});
+        throw err;
+    }
+};
+
+export const reconcilePhonePeRefund = async (params: {
+    paymentId?: string;
+    refundTransactionId?: string;
+    decodedCallback?: any;
+}) => {
+    const { paymentId, refundTransactionId, decodedCallback } = params;
+
+    let callbackData = decodedCallback;
+    const txIdFromCallback =
+        callbackData?.data?.merchantTransactionId ||
+        refundTransactionId;
+
+    if (!paymentId && !txIdFromCallback) {
+        throw new Error("paymentId or refundTransactionId is required to reconcile PhonePe refund");
+    }
+
+    let payment = paymentId
+        ? await prisma.payment.findUnique({ where: { id: paymentId } })
+        : null;
+
+    if (!payment && txIdFromCallback) {
+        const pendingPayments = await prisma.payment.findMany({
+            where: { status: "REFUND_PENDING" },
+            take: 100,
+        });
+        payment =
+            pendingPayments.find((p) => {
+                const meta = p.metadata as Record<string, any> | null;
+                return meta?.phonepeRefund?.refundTransactionId === txIdFromCallback;
+            }) || null;
+    }
+
+    if (!payment) {
+        throw new Error("Pending PhonePe refund payment record not found");
+    }
+
+    if (payment.status === "REFUNDED") {
+        return { status: "REFUNDED", paymentId: payment.id, alreadyReconciled: true };
+    }
+
+    if (payment.status !== "REFUND_PENDING") {
+        throw new Error(`Payment ${payment.id} is in status ${payment.status}, not REFUND_PENDING`);
+    }
+
+    const existingMeta =
+        payment.metadata && typeof payment.metadata === "object" && !Array.isArray(payment.metadata)
+            ? (payment.metadata as Record<string, any>)
+            : {};
+    const phonepeMeta = existingMeta.phonepeRefund || {};
+    const targetRefundTxId = txIdFromCallback || phonepeMeta.refundTransactionId;
+
+    if (!targetRefundTxId) {
+        throw new Error("No PhonePe refundTransactionId recorded on payment");
+    }
+
+    if (!callbackData) {
+        callbackData = await phonepeService.verifyPayment({ merchantTransactionId: targetRefundTxId });
+    }
+
+    const codeUpper = String(callbackData?.code || "").toUpperCase();
+    const stateUpper = String(callbackData?.data?.state || callbackData?.data?.status || "").toUpperCase();
+
+    const isSuccess =
+        callbackData?.success === true &&
+        ["COMPLETED", "PAYMENT_SUCCESS", "SUCCESS"].includes(stateUpper || codeUpper);
+    const isFailed =
+        callbackData?.success === false ||
+        ["FAILED", "PAYMENT_ERROR", "PAYMENT_DECLINED"].includes(stateUpper || codeUpper);
+
+    if (isSuccess) {
+        const pendingAmount = Number(phonepeMeta.pendingAmount ?? phonepeMeta.requestedAmount ?? 0);
+        const alreadyRefunded = Number(payment.refundAmount || 0);
+        const totalPaid = Number(payment.amount);
+        const nextRefundTotal = Number(Math.min(totalPaid, alreadyRefunded + pendingAmount).toFixed(2));
+        const finalStatus = nextRefundTotal < totalPaid ? "PARTIALLY_REFUNDED" : "REFUNDED";
+
+        await prisma.payment.update({
+            where: { id: payment.id },
+            data: {
+                status: finalStatus,
+                refundAmount: nextRefundTotal,
+                refundedAt: new Date(),
+                metadata: {
+                    ...existingMeta,
+                    phonepeRefund: {
+                        ...phonepeMeta,
+                        gatewayRefundId: callbackData?.data?.transactionId || phonepeMeta.gatewayRefundId || null,
+                        pendingAmount: 0,
+                        status: "COMPLETED",
+                        code: callbackData?.code || "PAYMENT_SUCCESS",
+                        completedAt: new Date().toISOString(),
+                    },
+                },
+            },
+        });
+
+        await prisma.orderTimelineEvent.create({
+            data: {
+                entityType: "PAYMENT",
+                orderId: payment.orderId,
+                paymentId: payment.id,
+                status: finalStatus,
+                title: "PhonePe Refund Reconciled",
+                description: `Refund ${targetRefundTxId} confirmed completed by PhonePe.`,
+            },
+        }).catch(() => {});
+
+        return { status: finalStatus, paymentId: payment.id, refundTransactionId: targetRefundTxId };
+    }
+
+    if (isFailed) {
+        const alreadyRefunded = Number(payment.refundAmount || 0);
+        const restoredStatus = alreadyRefunded > 0 ? "PARTIALLY_REFUNDED" : "COMPLETED";
+        await prisma.payment.update({
+            where: { id: payment.id },
+            data: {
+                status: restoredStatus,
+                failureReason: `PhonePe refund failed: ${callbackData?.code || stateUpper}`,
+                metadata: {
+                    ...existingMeta,
+                    phonepeRefund: {
+                        ...phonepeMeta,
+                        status: "FAILED",
+                        code: callbackData?.code || stateUpper,
+                        failedAt: new Date().toISOString(),
+                    },
+                },
+            },
+        });
+        return { status: restoredStatus, paymentId: payment.id, refundFailed: true };
+    }
+
+    return { status: "REFUND_PENDING", paymentId: payment.id, code: callbackData?.code || "PAYMENT_PENDING" };
 };
 
 export const processCodPayment = async (paymentData: {
@@ -1019,6 +1273,16 @@ export const processCodPayment = async (paymentData: {
 
     if (codSetting && !codSetting.enabled) {
         throw new Error("Cash on Delivery is currently disabled by administrator.");
+    }
+
+    if (billingAddressId) {
+        const billingAddr = await prisma.customerAddress.findUnique({
+            where: { id: billingAddressId },
+            select: { customerId: true }
+        });
+        if (!billingAddr || billingAddr.customerId !== customerId) {
+            throw new Error("Billing address not found");
+        }
     }
 
     const totals = await calculateTotals({ customerId, couponCode, packingFees, selectedPackaging, shippingAddressId, buyNow, selectedDeliveryMethod });

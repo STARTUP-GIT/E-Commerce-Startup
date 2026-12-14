@@ -7,6 +7,7 @@ import { BrandLogo } from '@/shared/components/BrandLogo';
 export const metadata = {
   title: 'Create Account',
   description: 'Join Marketplace to discover local artisans, custom 3D prints, and handcrafted goods.',
+  robots: { index: false, follow: false },
 };
 
 export default function SignupPage() {

@@ -1,7 +1,6 @@
-import jwt from "jsonwebtoken";
 import { prisma } from "../config/prisma.js";
 import type { Request, Response, NextFunction } from "express";
-import { getJwtSecret, verifyAccessToken } from "../config/token.js";
+import { verifyAccessToken } from "../config/token.js";
 import { verifySupabaseAccessToken } from "../config/supabase.js";
 import { extractCandidateTokens } from "./tokenExtractor.js";
 
@@ -56,13 +55,7 @@ export const sellerAuth = async (req: Request, res: Response, next: NextFunction
         identity = decoded?.id || decoded?.userId || decoded?.sellerId || decoded?.sub || null;
       } catch (err: any) {
         if (err?.name === "TokenExpiredError") isAnyExpired = true;
-        try {
-          const decoded: any = jwt.verify(token, getJwtSecret());
-          identity = decoded?.id || decoded?.userId || decoded?.sellerId || decoded?.sub || null;
-        } catch (innerErr: any) {
-          if (innerErr?.name === "TokenExpiredError") isAnyExpired = true;
-          identity = null;
-        }
+        identity = null;
       }
 
       // 2) Optional legacy Supabase token verification fallback (only if SUPABASE_URL configured)

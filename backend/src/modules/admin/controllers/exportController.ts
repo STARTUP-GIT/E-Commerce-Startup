@@ -66,8 +66,12 @@ const fullName = (first?: string | null, last?: string | null, fallback?: string
     return name || fallback || "";
 };
 
-const csvEscape = (value: unknown): string => {
-    const s = String(value ?? "");
+export const csvEscape = (value: unknown): string => {
+    let s = String(value ?? "");
+    // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR)
+    if (/^[=+\-@\t\r]/.test(s)) {
+        s = `'${s}`;
+    }
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
