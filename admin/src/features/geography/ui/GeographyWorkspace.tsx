@@ -3,7 +3,9 @@
 import React, { useState } from 'react';
 import { usePermissions, useRegionPermissions } from '@/lib/hooks/usePermissions';
 import { GeographyOverviewSection } from './GeographyOverviewSection';
-import { MasterGeographyTable } from './MasterGeographyTable';
+import { IndiaStatesSection } from './IndiaStatesSection';
+import { StateDetailPanel } from './StateDetailPanel';
+import { AdministrativeDivisionsSection } from './AdministrativeDivisionsSection';
 import { StatesDistrictsSection } from './StatesDistrictsSection';
 import { DistrictBifurcationDashboard } from './DistrictBifurcationDashboard';
 import { KarnatakaImportPanel } from './KarnatakaImportPanel';
@@ -20,58 +22,59 @@ import { Badge } from '@/shared/components/Badge';
 import { Button } from '@/shared/components/Button';
 import {
   Activity,
-  AlertTriangle,
   Building2,
   Compass,
   Database,
+  Flag,
   Globe,
   History,
   Layers,
   Map as MapIcon,
   MapPin,
   Menu,
+  Network,
   Pin,
   Settings,
   Shield,
-  Table2,
   X,
 } from 'lucide-react';
 
 export type GeographySectionId =
-  | 'districts'
   | 'overview'
-  | 'import'
-  | 'master'
+  | 'states'
+  | 'districts'
+  | 'subdivisions'
   | 'towns'
   | 'localities'
   | 'areas'
   | 'map'
+  | 'import'
   | 'diagnostics'
-  | 'permissions'
   | 'pincodes'
   | 'requests'
+  | 'permissions'
   | 'audit'
   | 'settings';
 
 const NAV_SECTIONS: Array<{ id: GeographySectionId; label: string; icon: any }> = [
-  { id: 'districts', label: 'Karnataka Districts', icon: Globe },
-  { id: 'overview', label: 'Geography Overview', icon: Activity },
-  { id: 'import', label: 'Master Data Import', icon: Database },
-  { id: 'master', label: 'Master Geography Table', icon: Table2 },
-  { id: 'towns', label: 'Cities and Towns', icon: Building2 },
-  { id: 'localities', label: 'Localities', icon: Layers },
+  { id: 'overview', label: 'India Overview', icon: Globe },
+  { id: 'states', label: 'States & Union Territories', icon: Flag },
+  { id: 'districts', label: 'District Management', icon: Activity },
+  { id: 'subdivisions', label: 'Administrative Divisions', icon: Network },
+  { id: 'towns', label: 'Cities, Towns & Villages', icon: Building2 },
+  { id: 'localities', label: 'Locality Management', icon: Layers },
   { id: 'areas', label: 'Service Areas', icon: MapPin },
   { id: 'map', label: 'Coverage Map', icon: MapIcon },
+  { id: 'import', label: 'Master Data Import', icon: Database },
   { id: 'diagnostics', label: 'Location Diagnostics', icon: Compass },
   { id: 'pincodes', label: 'PIN Code Management', icon: Pin },
-  { id: 'requests', label: 'Unconfigured Requests', icon: AlertTriangle },
   { id: 'permissions', label: 'Region Permissions', icon: Shield },
   { id: 'audit', label: 'Audit History', icon: History },
   { id: 'settings', label: 'Geography Settings', icon: Settings },
 ];
 
 export function GeographyWorkspace({
-  initialSection = 'districts',
+  initialSection = 'overview',
   initialStateFilter = '',
 }: {
   initialSection?: GeographySectionId;
@@ -82,6 +85,8 @@ export function GeographyWorkspace({
 
   const [activeSection, setActiveSection] = useState<GeographySectionId>(initialSection);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [selectedStateIdOrName, setSelectedStateIdOrName] = useState<string | null>(initialStateFilter || null);
+  const [importStateName, setImportStateName] = useState<string>('ALL');
   const [selectedDistrictId, setSelectedDistrictId] = useState<string | null>(null);
   const [selectedDistrictSection, setSelectedDistrictSection] = useState<DistrictSectionTab>('overview');
   const [selectedDistrictTownId, setSelectedDistrictTownId] = useState<string>('');
@@ -142,7 +147,7 @@ export function GeographyWorkspace({
             )}
           </div>
           <p className="text-xs text-white/45">
-            {currentNav.label} — State → District → Town → Locality → Service Area & Polygon Control
+            {currentNav.label} — India → State / UT → District → Subdivision → City / Town / Village → Locality → Service Area → Polygon
           </p>
         </div>
 
@@ -210,6 +215,30 @@ export function GeographyWorkspace({
 
         {/* Active Section Body */}
         <div className="flex-1 w-full min-w-0">
+          {activeSection === 'overview' && (
+            <GeographyOverviewSection onNavigate={navigateSection} />
+          )}
+          {activeSection === 'states' && !selectedStateIdOrName && (
+            <IndiaStatesSection
+              onSelectState={(idOrName) => setSelectedStateIdOrName(idOrName)}
+              onOpenImport={(stName) => {
+                setImportStateName(stName || 'ALL');
+                navigateSection('import');
+              }}
+            />
+          )}
+          {activeSection === 'states' && selectedStateIdOrName && (
+            <StateDetailPanel
+              stateIdOrName={selectedStateIdOrName}
+              onBack={() => setSelectedStateIdOrName(null)}
+              onSelectDistrict={(distId) => openDistrict(distId, 'overview', '')}
+              onOpenMap={(distId, areaId) => openMap(distId, areaId || '')}
+              onOpenImport={(stName) => {
+                setImportStateName(stName);
+                navigateSection('import');
+              }}
+            />
+          )}
           {activeSection === 'districts' && !selectedDistrictId && (
             <DistrictBifurcationDashboard
               onSelectDistrict={(id) => openDistrict(id, 'overview', '')}
@@ -217,7 +246,10 @@ export function GeographyWorkspace({
                 openDistrict(distId, (sec as DistrictSectionTab) || 'overview', townId || '')
               }
               onOpenMap={openMap}
-              onOpenImport={() => navigateSection('import')}
+              onOpenImport={() => {
+                setImportStateName('ALL');
+                navigateSection('import');
+              }}
             />
           )}
           {activeSection === 'districts' && selectedDistrictId && (
@@ -233,17 +265,15 @@ export function GeographyWorkspace({
               onNavigate={navigateSection}
             />
           )}
+          {activeSection === 'subdivisions' && (
+            <AdministrativeDivisionsSection
+              onSelectDistrict={(id) => openDistrict(id, 'subdivisions', '')}
+            />
+          )}
           {activeSection === 'import' && (
-            <KarnatakaImportPanel onImportComplete={() => navigateSection('districts')} />
-          )}
-          {activeSection === 'overview' && (
-            <GeographyOverviewSection onNavigate={navigateSection} />
-          )}
-          {activeSection === 'master' && (
-            <MasterGeographyTable
-              initialState={initialStateFilter}
-              onOpenDistrict={(id) => openDistrict(id)}
-              onOpenMap={openMap}
+            <KarnatakaImportPanel
+              initialStateName={importStateName}
+              onImportComplete={() => navigateSection('states')}
             />
           )}
           {activeSection === 'towns' && (

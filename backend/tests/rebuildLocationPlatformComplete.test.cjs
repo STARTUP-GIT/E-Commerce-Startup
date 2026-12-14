@@ -791,7 +791,7 @@ async function run() {
     await test('8. Zero horizontal scroll & legacy Manage Districts replacement structural verification', async () => {
       const workspaceFile = path.join(ROOT, 'admin/src/features/geography/ui/GeographyWorkspace.tsx');
       const src = fs.readFileSync(workspaceFile, 'utf8');
-      assert.ok(src.includes('Geography Overview'), 'New GeographyWorkspace missing Overview');
+      assert.ok(src.includes('India Overview') || src.includes('Geography Overview'), 'New GeographyWorkspace missing Overview');
       const legacyDistrictsPage = fs.readFileSync(
         path.join(ROOT, 'admin/src/app/(protected)/[stateName]/districts/page.tsx'),
         'utf8'

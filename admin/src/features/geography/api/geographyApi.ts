@@ -154,25 +154,29 @@ export const geographyApi = {
     const res = await axiosInstance.get('/api/admin/geography/districts-summary', { params });
     return res.data;
   },
-  globalSearch: async (q: string, state = 'Karnataka', limit = 25) => {
+  listSubdivisions: async (params?: { state?: string; districtId?: string; search?: string }) => {
+    const res = await axiosInstance.get('/api/admin/geography/subdivisions', { params });
+    return res.data;
+  },
+  globalSearch: async (q: string, state = 'ALL', limit = 25) => {
     const res = await axiosInstance.get('/api/admin/geography/search', {
       params: { q, state, limit },
     });
     return res.data;
   },
 
-  // Karnataka Master-Data Import Workflow
+  // India-Wide Master-Data Import Workflow
   getImportSources: async () => {
     const res = await axiosInstance.get('/api/admin/geography/import/sources');
     return res.data;
   },
-  previewMasterImport: async (stateName = 'Karnataka') => {
+  previewMasterImport: async (stateName = 'ALL') => {
     const res = await axiosInstance.post('/api/admin/geography/import/preview', { stateName });
     return res.data;
   },
   commitMasterImport: async (payload?: { stateName?: string; resolveParentMismatches?: boolean }) => {
     const res = await axiosInstance.post('/api/admin/geography/import/commit', {
-      stateName: payload?.stateName || 'Karnataka',
+      stateName: payload?.stateName || 'ALL',
       resolveParentMismatches: Boolean(payload?.resolveParentMismatches),
     });
     return res.data;

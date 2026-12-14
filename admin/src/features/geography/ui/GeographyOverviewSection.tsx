@@ -61,10 +61,19 @@ export function GeographyOverviewSection({
   }
 
   const m = data.metrics || {};
+  const india = data.indiaSummary || {};
   const recentChanges: any[] = data.recentChanges || [];
   const policy = data.policy || {};
 
   const readinessCards = [
+    {
+      label: 'States & Union Territories',
+      value: india.totalStatesAndUts ?? m.totalStates ?? 0,
+      sub: `${india.statesCount ?? 0} States • ${india.unionTerritoriesCount ?? 0} UTs • ${india.activeStatesCount ?? m.activeStates ?? 0} enabled`,
+      icon: Activity,
+      tone: 'text-emerald-400',
+      target: 'states',
+    },
     {
       label: 'Configured Districts',
       value: m.configuredDistricts ?? m.totalDistricts ?? 0,

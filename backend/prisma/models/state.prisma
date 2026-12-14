@@ -1,11 +1,24 @@
 model State {
-  id        String   @id @default(cuid())
-  name      String   @unique @db.VarChar(100)
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id               String    @id @default(cuid())
+  name             String    @unique @db.VarChar(100)
+  code             String?   @db.VarChar(16)
+  stateType        String    @default("STATE") @db.VarChar(24) // STATE, UNION_TERRITORY
+  countryCode      String    @default("IN") @db.VarChar(8)
+  countryName      String    @default("India") @db.VarChar(60)
+  subdivisionLabel String    @default("Subdistrict / Taluk") @db.VarChar(60)
+  lgdCode          String?   @db.VarChar(16)
+  censusCode       String?   @db.VarChar(16)
+  source           String?   @db.VarChar(120)
+  sourceUrl        String?   @db.VarChar(500)
+  importedAt       DateTime?
+  isActive         Boolean   @default(true)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   @@index([name])
+  @@index([code])
+  @@index([stateType])
+  @@index([lgdCode])
   @@index([isActive])
   @@map("states")
 }

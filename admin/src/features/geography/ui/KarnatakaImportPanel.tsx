@@ -24,8 +24,10 @@ import {
 
 export function KarnatakaImportPanel({
   onImportComplete,
+  initialStateName = 'ALL',
 }: {
   onImportComplete?: () => void;
+  initialStateName?: string;
 }) {
   const qc = useQueryClient();
   const { showToast } = useUIStore();
@@ -33,7 +35,7 @@ export function KarnatakaImportPanel({
   const { canWriteInScope, isReadOnly } = useRegionPermissions();
   const canImport = canWriteInScope && !isReadOnly && canAny('locations.districts.manage', 'locations.settings.manage', 'catalog.manage');
 
-  const [stateName] = useState('Karnataka');
+  const [stateName, setStateName] = useState(initialStateName || 'ALL');
   const [resolveParentMismatches, setResolveParentMismatches] = useState(true);
   const [previewData, setPreviewData] = useState<any | null>(null);
   const [lastReport, setLastReport] = useState<any | null>(null);
@@ -98,10 +100,10 @@ export function KarnatakaImportPanel({
             <div>
               <CardTitle className="text-sm font-bold text-white flex items-center gap-2">
                 <Database className="h-4 w-4 text-purple-400 shrink-0" />
-                Karnataka Geographic Master-Data Import
+                India-Wide Geographic Master-Data Import
               </CardTitle>
               <p className="text-xs text-white/50 mt-0.5">
-                Safely import verified LGD districts, taluks/subdivisions, towns, cities, villages & localities with full provenance tracking.
+                Safely import verified LGD states, union territories, districts, subdivisions, towns, villages &amp; localities with full provenance tracking.
               </p>
             </div>
             <Badge variant="outline" className="text-[10px] w-fit">
@@ -120,20 +122,46 @@ export function KarnatakaImportPanel({
             </div>
           </div>
 
-          {/* Sources list */}
+          {/* Target State / All-India Selector */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <label htmlFor="import-scope-select" className="text-xs font-medium text-white/75 shrink-0">
+              Import Scope:
+            </label>
+            <select
+              id="import-scope-select"
+              value={stateName}
+              onChange={(e) => {
+                setStateName(e.target.value);
+                setPreviewData(null);
+              }}
+              className="h-9 rounded-lg border border-white/15 bg-[#12121a] px-3 text-xs text-white flex-1 max-w-md"
+            >
+              <option value="ALL">All India (28 States &amp; 8 Union Territories)</option>
+              {sources.map((src: any) => (
+                <option key={src.stateName} value={src.stateName}>
+                  {src.stateName} ({src.code}) — {src.districtsCount} districts ({src.dataCompleteness === 'FULL_HIERARCHY' ? 'Full Hierarchy' : 'Districts Verified'})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Sources summary */}
           {sourcesLoading ? (
             <Skeleton className="h-20 rounded-xl" />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              {sources.map((src: any) => (
+              {(stateName === 'ALL'
+                ? sources.slice(0, 3)
+                : sources.filter((s: any) => s.stateName.toLowerCase() === stateName.toLowerCase())
+              ).map((src: any) => (
                 <div key={src.stateName || src.source} className="p-3 rounded-xl border border-white/10 bg-black/25 space-y-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-white truncate">{src.stateName} Dataset</span>
-                    <Badge variant="outline" className="text-[9px] shrink-0">{src.datasetVersion || 'LGD Verified'}</Badge>
+                    <span className="font-bold text-white truncate">{src.stateName} ({src.code || 'IN'})</span>
+                    <Badge variant="outline" className="text-[9px] shrink-0">{src.dataCompleteness || 'LGD Verified'}</Badge>
                   </div>
                   <p className="text-[11px] text-white/65">{src.source}</p>
                   <p className="text-[10px] text-white/45">
-                    {src.districtsCount} districts • {src.subdivisionsCount} taluks • {src.townsVillagesCount} towns/villages • {src.localitiesCount} localities
+                    {src.districtsCount} districts • {src.subdivisionsCount} {src.subdivisionLabel || 'subdivisions'} • {src.townsVillagesCount} towns/villages • {src.localitiesCount} localities
                   </p>
                   {src.sourceUrl && (
                     <a
@@ -169,7 +197,7 @@ export function KarnatakaImportPanel({
                 onClick={() => previewMutation.mutate()}
               >
                 <FileCheck2 className="h-3.5 w-3.5 mr-1.5" />
-                1. Preview Karnataka Data
+                1. Preview Master Data
               </Button>
               {canImport && (
                 <Button

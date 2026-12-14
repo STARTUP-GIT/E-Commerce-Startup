@@ -442,7 +442,7 @@ async function run() {
     await test('9. Admin UI District Bifurcation, 9-section District Detail Panel, Simple/Advanced Map & Import Panel present', async () => {
       const uiRoot = path.join(ROOT, 'admin/src/features/geography/ui');
       const dashSrc = fs.readFileSync(path.join(uiRoot, 'DistrictBifurcationDashboard.tsx'), 'utf8');
-      assert.ok(dashSrc.includes('Karnataka Geography Management'));
+      assert.ok(dashSrc.includes('India District Management'));
       assert.ok(dashSrc.includes('Global Hierarchy Search'));
       assert.ok(dashSrc.includes('Subdivisions'));
 
@@ -453,7 +453,7 @@ async function run() {
       assert.ok(detailSrc.includes('5. Localities'));
 
       const importSrc = fs.readFileSync(path.join(uiRoot, 'KarnatakaImportPanel.tsx'), 'utf8');
-      assert.ok(importSrc.includes('Preview Karnataka Data'));
+      assert.ok(importSrc.includes('Preview Master Data'));
       assert.ok(importSrc.includes('Geographical') || importSrc.includes('Geographic Existence vs Delivery Coverage'));
 
       const mapSrc = fs.readFileSync(path.join(uiRoot, 'CoverageMapWorkspace.tsx'), 'utf8');

@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { geographyApi } from '../api/geographyApi';
+import { stateApi } from '@/features/states/api/stateApi';
 import { Card, CardContent, CardHeader, CardTitle } from '@/shared/components/Card';
 import { Badge } from '@/shared/components/Badge';
 import { Button } from '@/shared/components/Button';
@@ -31,6 +32,7 @@ export function DistrictBifurcationDashboard({
   onOpenMap: (districtId: string, areaId?: string, townId?: string, localityId?: string) => void;
   onOpenImport: () => void;
 }) {
+  const [stateFilter, setStateFilter] = useState<string>('ALL');
   const [globalQuery, setGlobalQuery] = useState('');
   const [tableSearch, setTableSearch] = useState('');
   const [coverageFilter, setCoverageFilter] = useState<'ALL' | 'COVERED' | 'UNCOVERED'>('ALL');
@@ -39,11 +41,17 @@ export function DistrictBifurcationDashboard({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
 
+  const { data: statesData } = useQuery({
+    queryKey: ['india-states-list-basic'],
+    queryFn: () => stateApi.getStates(),
+  });
+  const allStates: any[] = statesData?.states ?? [];
+
   const { data: summaryData, isLoading } = useQuery({
-    queryKey: ['districts-summary', tableSearch, coverageFilter, statusFilter, sortBy, sortDir, page],
+    queryKey: ['districts-summary', stateFilter, tableSearch, coverageFilter, statusFilter, sortBy, sortDir, page],
     queryFn: () =>
       geographyApi.getDistrictsSummary({
-        state: 'Karnataka',
+        state: stateFilter,
         search: tableSearch || undefined,
         coverage: coverageFilter,
         status: statusFilter,
@@ -55,13 +63,13 @@ export function DistrictBifurcationDashboard({
   });
 
   const { data: searchData, isFetching: searching } = useQuery({
-    queryKey: ['geography-global-search', globalQuery],
-    queryFn: () => geographyApi.globalSearch(globalQuery.trim(), 'Karnataka', 25),
+    queryKey: ['geography-global-search', stateFilter, globalQuery],
+    queryFn: () => geographyApi.globalSearch(globalQuery.trim(), stateFilter, 25),
     enabled: globalQuery.trim().length >= 2,
   });
 
   const summary = summaryData?.summary || {
-    state: 'Karnataka',
+    state: stateFilter === 'ALL' ? 'India' : stateFilter,
     totalDistricts: 0,
     configuredDistricts: 0,
     subdivisionsCount: 0,
@@ -84,19 +92,34 @@ export function DistrictBifurcationDashboard({
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <Globe className="h-5 w-5 text-purple-400 shrink-0" />
-                <h2 className="text-lg sm:text-xl font-bold text-white">Karnataka Geography Management</h2>
-                <Badge variant={summary.stateActive !== false ? 'success' : 'destructive'} className="text-[10px]">
-                  {summary.stateActive !== false ? 'STATE ENABLED' : 'STATE DISABLED'}
-                </Badge>
+                <h2 className="text-lg sm:text-xl font-bold text-white">
+                  {stateFilter === 'ALL' ? 'India District Management' : `${stateFilter} District Management`}
+                </h2>
+                <select
+                  value={stateFilter}
+                  onChange={(e) => {
+                    setStateFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  aria-label="Filter by State or Union Territory"
+                  className="h-8 rounded-lg border border-white/15 bg-[#12121a] px-2.5 text-xs text-white"
+                >
+                  <option value="ALL">All India (28 States &amp; 8 UTs)</option>
+                  {allStates.map((s: any) => (
+                    <option key={s.id} value={s.name}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
               </div>
               <p className="text-xs text-white/50">
-                Country → State → District → Taluk / Subdivision → City / Town / Village → Locality → Service Area → Polygon
+                India → State / UT → District → Subdistrict / Taluk / Tehsil / Mandal → City / Town / Village → Locality → Service Area → Polygon
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <Button size="sm" variant="outline" onClick={onOpenImport}>
                 <Database className="h-3.5 w-3.5 mr-1.5" />
-                Import Karnataka Master Data
+                Import Master Data
               </Button>
             </div>
           </div>

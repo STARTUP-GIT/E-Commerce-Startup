@@ -4,6 +4,7 @@ model Subdivision {
   name               String     @db.VarChar(120)
   normalizedName     String     @db.VarChar(120)
   displayName        String?    @db.VarChar(120)
+  divisionType       String     @default("SUBDISTRICT") @db.VarChar(40) // TALUK, TEHSIL, MANDAL, TALUKA, CD_BLOCK, SUB_DIVISION, CIRCLE
   lgdCode            String?    @db.VarChar(32)
   censusCode         String?    @db.VarChar(32)
   externalGeoId      String?    @db.VarChar(80)

@@ -25,6 +25,7 @@ import { LocationConfigService } from "../../../services/location/locationConfig
 import { invalidatePublicCache } from "../../../middleware/cache.js";
 import { normalizeTextKey } from "../../../services/location/locationRequest.service.js";
 import { KarnatakaMasterDataImportService } from "../../../location-platform/master-data/KarnatakaMasterDataImportService.js";
+import { IndiaMasterDataImportService } from "../../../location-platform/master-data/IndiaMasterDataImportService.js";
 
 function handleError(res: Response, error: any) {
     if (error instanceof RegionPermissionError) {
@@ -278,6 +279,13 @@ export const getGeographyOverview = async (req: Request, res: Response) => {
         const effectiveActiveDistricts = visibleDistricts.filter(isDistrictEffective).length;
 
         return res.status(200).json({
+            indiaSummary: {
+                totalStatesAndUts: visibleStates.length,
+                statesCount: visibleStates.filter((s: any) => (s.stateType || "STATE") === "STATE").length,
+                unionTerritoriesCount: visibleStates.filter((s: any) => s.stateType === "UNION_TERRITORY").length,
+                activeStatesCount: visibleStates.filter((s) => s.isActive).length,
+                statesWithDistricts: statesWithDistricts.length,
+            },
             metrics: {
                 totalStates: visibleStates.length,
                 statesWithDistricts: statesWithDistricts.length,
@@ -1502,21 +1510,21 @@ export const revokeRegionPermission = async (req: Request, res: Response) => {
 export const getDistrictsSummary = async (req: Request, res: Response) => {
     try {
         const access = await getEffectiveRegionAccess((req as any).adminId);
-        const stateFilter = String(req.query.state || "Karnataka").trim() || "Karnataka";
+        const rawState = String(req.query.state || "").trim();
+        const isAllStates = !rawState || rawState.toUpperCase() === "ALL" || rawState.toUpperCase() === "INDIA";
+        const stateFilter = isAllStates ? "ALL" : rawState;
         const search = String(req.query.search || "").trim().toLowerCase();
         const coverageFilter = String(req.query.coverage || "ALL").toUpperCase();
         const statusFilter = String(req.query.status || "ALL").toUpperCase();
         const sortBy = String(req.query.sortBy || "name");
         const sortDir = String(req.query.sortDir || "asc").toLowerCase() === "desc" ? -1 : 1;
         const page = Math.max(1, Number(req.query.page || 1));
-        const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
+        const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
 
-        const [stateRec, districts] = await Promise.all([
-            prisma.state.findFirst({
-                where: { name: { equals: stateFilter, mode: "insensitive" } },
-            }),
+        const [allStates, districts] = await Promise.all([
+            prisma.state.findMany({ select: { id: true, name: true, isActive: true } }),
             prisma.city.findMany({
-                where: { state: { equals: stateFilter, mode: "insensitive" } },
+                ...(isAllStates ? {} : { where: { state: { equals: stateFilter, mode: "insensitive" } } }),
                 include: {
                     subdivisions: { select: { id: true, name: true, displayName: true, lgdCode: true, isActive: true } },
                     cityTowns: {
@@ -1549,7 +1557,7 @@ export const getDistrictsSummary = async (req: Request, res: Response) => {
                         },
                     },
                 },
-                orderBy: { name: "asc" },
+                orderBy: [{ state: "asc" }, { name: "asc" }],
             }),
         ]);
 
@@ -1559,7 +1567,9 @@ export const getDistrictsSummary = async (req: Request, res: Response) => {
                 access.scopes.some((s) => s.districtId === d.id)
         );
 
-        const isStateActive = stateRec ? Boolean(stateRec.isActive) : true;
+        const stateActiveByName = new Map(allStates.map((s) => [s.name.trim().toLowerCase(), Boolean(s.isActive)]));
+        const stateRec = isAllStates ? null : allStates.find((s) => s.name.trim().toLowerCase() === stateFilter.toLowerCase());
+        const isStateActive = isAllStates ? true : stateRec ? Boolean(stateRec.isActive) : true;
 
         const rows = scopedDistricts.map((d: any) => {
             const subdivisions = d.subdivisions || [];
@@ -1583,8 +1593,9 @@ export const getDistrictsSummary = async (req: Request, res: Response) => {
                 if (area.isActive) activeServiceAreasCount++;
             }
 
+            const districtStateActive = stateActiveByName.get(String(d.state || "").trim().toLowerCase()) ?? true;
             const effectiveEnabled = Boolean(
-                isStateActive && d.isActive && !d.maintenanceMode && d.launchStatus === "LAUNCHED"
+                districtStateActive && d.isActive && !d.maintenanceMode && d.launchStatus === "LAUNCHED"
             );
 
             const coverageState =
@@ -1698,7 +1709,9 @@ export const globalGeographySearch = async (req: Request, res: Response) => {
     try {
         const access = await getEffectiveRegionAccess((req as any).adminId);
         const q = String(req.query.q || "").trim();
-        const stateFilter = String(req.query.state || "Karnataka").trim();
+        const rawState = String(req.query.state || "").trim();
+        const isAllStates = !rawState || rawState.toUpperCase() === "ALL" || rawState.toUpperCase() === "INDIA";
+        const stateFilter = isAllStates ? "" : rawState;
         const limit = Math.min(60, Math.max(1, Number(req.query.limit || 25)));
 
         if (!q) {
@@ -1707,11 +1720,25 @@ export const globalGeographySearch = async (req: Request, res: Response) => {
 
         const qLower = q.toLowerCase();
         const isPinQuery = /^\d{3,6}$/.test(q);
+        const stateWhere = stateFilter ? { state: { equals: stateFilter, mode: "insensitive" as const } } : {};
+        const districtStateWhere = stateFilter ? { district: { state: { equals: stateFilter, mode: "insensitive" as const } } } : {};
 
-        const [districts, subdivisions, towns, localities, serviceAreas] = await Promise.all([
+        const [statesMatched, districts, subdivisions, towns, localities, serviceAreas] = await Promise.all([
+            isAllStates
+                ? prisma.state.findMany({
+                      where: {
+                          OR: [
+                              { name: { contains: q, mode: "insensitive" } },
+                              { code: { contains: q, mode: "insensitive" } } as any,
+                              { lgdCode: { contains: q, mode: "insensitive" } } as any,
+                          ],
+                      },
+                      take: limit,
+                  })
+                : Promise.resolve([]),
             prisma.city.findMany({
                 where: {
-                    state: { equals: stateFilter, mode: "insensitive" },
+                    ...stateWhere,
                     OR: [
                         { name: { contains: q, mode: "insensitive" } },
                         { displayName: { contains: q, mode: "insensitive" } },
@@ -1722,7 +1749,7 @@ export const globalGeographySearch = async (req: Request, res: Response) => {
             }),
             (prisma as any).subdivision.findMany({
                 where: {
-                    district: { state: { equals: stateFilter, mode: "insensitive" } },
+                    ...districtStateWhere,
                     OR: [
                         { name: { contains: q, mode: "insensitive" } },
                         { displayName: { contains: q, mode: "insensitive" } },
@@ -1734,7 +1761,7 @@ export const globalGeographySearch = async (req: Request, res: Response) => {
             }),
             prisma.cityTown.findMany({
                 where: {
-                    district: { state: { equals: stateFilter, mode: "insensitive" } },
+                    ...districtStateWhere,
                     OR: [
                         { name: { contains: q, mode: "insensitive" } },
                         { displayName: { contains: q, mode: "insensitive" } },
@@ -1748,7 +1775,7 @@ export const globalGeographySearch = async (req: Request, res: Response) => {
             }),
             (prisma as any).locality.findMany({
                 where: {
-                    district: { state: { equals: stateFilter, mode: "insensitive" } },
+                    ...districtStateWhere,
                     OR: [
                         { name: { contains: q, mode: "insensitive" } },
                         { displayName: { contains: q, mode: "insensitive" } },
@@ -1776,7 +1803,7 @@ export const globalGeographySearch = async (req: Request, res: Response) => {
             }),
             prisma.serviceArea.findMany({
                 where: {
-                    district: { state: { equals: stateFilter, mode: "insensitive" } },
+                    ...districtStateWhere,
                     OR: [
                         { name: { contains: q, mode: "insensitive" } },
                         ...(isPinQuery ? [{ postalCodes: { has: q } }] : []),
@@ -1808,6 +1835,24 @@ export const globalGeographySearch = async (req: Request, res: Response) => {
 
         // Also match localities whose aliases/postalCodes partially match case-insensitively if PIN prefix/alias
         const results: any[] = [];
+
+        for (const st of statesMatched as any[]) {
+            if (!canAccessStateSync(access, st)) continue;
+            results.push({
+                id: st.id,
+                entityType: "STATE",
+                name: st.name,
+                code: st.code || null,
+                stateType: st.stateType || "STATE",
+                stateName: st.name,
+                hierarchyPath: [st.name, "India"],
+                isActive: Boolean(st.isActive),
+                isVerified: true,
+                verificationStatus: "ADMIN_APPROVED",
+                coverageStatus: st.isActive ? "STATE_ENABLED" : "STATE_DISABLED",
+                targetSection: "states",
+            });
+        }
 
         for (const d of districts) {
             if (!canAccessDistrictSync(access, { id: d.id, state: d.state })) continue;
@@ -1963,11 +2008,11 @@ export const globalGeographySearch = async (req: Request, res: Response) => {
     }
 };
 
-// ─── Karnataka Master-Data Import Workflow ──────────────────────────────────
+// ─── India-Wide Master-Data Import Workflow ──────────────────────────────────
 
 export const getMasterDataImportSources = async (_req: Request, res: Response) => {
     try {
-        return res.status(200).json({ sources: KarnatakaMasterDataImportService.getSupportedSources() });
+        return res.status(200).json({ sources: IndiaMasterDataImportService.getSupportedSources() });
     } catch (error: any) {
         return handleError(res, error);
     }
@@ -1975,9 +2020,10 @@ export const getMasterDataImportSources = async (_req: Request, res: Response) =
 
 export const previewMasterDataImport = async (req: Request, res: Response) => {
     try {
-        const stateName = String(req.body?.stateName || req.query.stateName || "Karnataka").trim();
-        await assertRegionAccess((req as any).adminId, { stateName }, "READ");
-        const preview = await KarnatakaMasterDataImportService.previewImport(stateName);
+        const stateName = String(req.body?.stateName || req.query.stateName || "ALL").trim();
+        const isAll = stateName.toUpperCase() === "ALL" || stateName.toUpperCase() === "INDIA";
+        await assertRegionAccess((req as any).adminId, isAll ? {} : { stateName }, "READ");
+        const preview = await IndiaMasterDataImportService.previewImport(stateName);
         return res.status(200).json(preview);
     } catch (error: any) {
         return handleError(res, error);
@@ -1986,24 +2032,34 @@ export const previewMasterDataImport = async (req: Request, res: Response) => {
 
 export const commitMasterDataImport = async (req: Request, res: Response) => {
     try {
-        const stateName = String(req.body?.stateName || "Karnataka").trim();
-        await assertRegionAccess((req as any).adminId, { stateName }, "WRITE");
+        const stateName = String(req.body?.stateName || "ALL").trim();
+        const isAll = stateName.toUpperCase() === "ALL" || stateName.toUpperCase() === "INDIA";
+        await assertRegionAccess((req as any).adminId, isAll ? {} : { stateName }, "WRITE");
         const resolveParentMismatches = Boolean(req.body?.resolveParentMismatches);
-        const batch: any = await KarnatakaMasterDataImportService.commitImport({
-            stateName,
-            adminId: (req as any).adminId,
-            adminEmail: (req as any).adminEmail,
-            resolveParentMismatches,
-        });
 
-        const stats: any = batch?.summaryJson || {};
+        let batch: any;
+        if (!isAll && stateName.toLowerCase() === "karnataka") {
+            batch = await KarnatakaMasterDataImportService.commitImport({
+                stateName: "Karnataka",
+                adminId: (req as any).adminId,
+                adminEmail: (req as any).adminEmail,
+                resolveParentMismatches,
+            });
+        } else {
+            batch = await IndiaMasterDataImportService.commitImport(stateName, {
+                adminId: (req as any).adminId,
+                adminEmail: (req as any).adminEmail,
+            });
+        }
+
+        const stats: any = batch?.summaryJson || batch?.summary || {};
         const importedCount =
-            Number(stats.importedDistricts || 0) +
+            Number(stats.importedDistricts || batch?.applied?.districtsCreated || 0) +
             Number(stats.importedSubdivisions || 0) +
             Number(stats.importedTowns || 0) +
             Number(stats.importedLocalities || 0);
         const updatedCount =
-            Number(stats.updatedDistricts || 0) +
+            Number(stats.updatedDistricts || batch?.applied?.districtsUpdated || 0) +
             Number(stats.updatedSubdivisions || 0) +
             Number(stats.updatedTowns || 0) +
             Number(stats.updatedLocalities || 0);
@@ -2019,7 +2075,7 @@ export const commitMasterDataImport = async (req: Request, res: Response) => {
         await recordGeographyAudit(
             req,
             "GEO_IMPORT_BATCH",
-            batch.id,
+            batch.batchId || batch.id,
             "IMPORT_MASTER_GEOGRAPHY",
             null,
             summary,
@@ -2028,12 +2084,51 @@ export const commitMasterDataImport = async (req: Request, res: Response) => {
         invalidatePublicCache();
         await LocationConfigService.bumpVersion({
             entityType: "SYSTEM",
-            entityId: batch.id,
-            stateName,
+            entityId: batch.batchId || batch.id,
+            stateName: isAll ? "India" : stateName,
             reason: `${stateName} geographic master data import committed`,
         });
 
-        return res.status(200).json({ batchId: batch.id, ...batch, summary });
+        const resolvedBatchId = batch.batchId || batch.id;
+        return res.status(200).json({ ...batch, batchId: resolvedBatchId, summary });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
+export const listAllSubdivisions = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        const stateFilter = String(req.query.state || "").trim();
+        const districtIdFilter = String(req.query.districtId || "").trim();
+        const search = String(req.query.search || "").trim().toLowerCase();
+
+        const subdivisions = await (prisma as any).subdivision.findMany({
+            where: {
+                ...(districtIdFilter ? { districtId: districtIdFilter } : {}),
+                ...(stateFilter && stateFilter.toUpperCase() !== "ALL"
+                    ? { district: { state: { equals: stateFilter, mode: "insensitive" } } }
+                    : {}),
+            },
+            include: {
+                district: { select: { id: true, name: true, displayName: true, state: true, isActive: true } },
+                _count: { select: { cityTowns: true, localities: true } },
+            },
+            orderBy: [{ name: "asc" }],
+        });
+
+        const visible = (subdivisions as any[]).filter((s) => {
+            if (!s.district || !canAccessDistrictSync(access, { id: s.district.id, state: s.district.state })) {
+                return false;
+            }
+            if (search) {
+                const hay = `${s.name} ${s.displayName || ""} ${s.lgdCode || ""} ${s.district.name} ${s.district.state}`.toLowerCase();
+                if (!hay.includes(search)) return false;
+            }
+            return true;
+        });
+
+        return res.status(200).json({ subdivisions: visible, total: visible.length });
     } catch (error: any) {
         return handleError(res, error);
     }
