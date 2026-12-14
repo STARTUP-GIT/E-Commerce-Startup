@@ -112,7 +112,13 @@ export function LoginPage() {
                         ? 'Access denied. You do not have permission to access the admin portal.'
                         : errorParam === 'Configuration'
                           ? 'Authentication service configuration is incomplete. Please contact an administrator.'
-                          : errorParam)}
+                          : errorParam === 'CredentialsSignin'
+                            ? 'Invalid email or password. Please try again.'
+                            : errorParam === 'OAuthSignin' || errorParam === 'OAuthCallback' || errorParam === 'Callback'
+                              ? 'Google authentication failed. Please verify OAuth configuration or try again.'
+                              : errorParam === 'SessionRequired'
+                                ? 'Please sign in to access the admin portal.'
+                                : errorParam)}
                   </p>
                 </div>
               </div>

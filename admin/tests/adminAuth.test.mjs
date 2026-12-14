@@ -495,6 +495,9 @@ test('Missing NEXTAUTH_SECRET in production does not crash module import and red
       `expected redirect to /login?error=Configuration, got ${errorRes.headers.get('location')}`
     );
 
+    const loginPageRes = await fetch(`${baseUrl}/login?error=Configuration`);
+    assert.strictEqual(loginPageRes.status, 200);
+
     const providersRes = await fetch(`${baseUrl}/api/auth/providers`);
     assert.strictEqual(providersRes.status, 500);
     const body = await providersRes.json();

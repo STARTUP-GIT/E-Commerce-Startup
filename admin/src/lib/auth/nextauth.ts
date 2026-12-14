@@ -23,6 +23,43 @@ interface BackendAdminRecord {
 const devEphemeralSecret =
   process.env.NODE_ENV !== 'production' ? crypto.randomBytes(32).toString('hex') : undefined;
 
+let hasLoggedMissingSecretDiagnostic = false;
+
+/**
+ * Emits non-secret boolean diagnostics when required production auth env vars are missing.
+ */
+export function logAdminAuthConfigDiagnostics(): void {
+  if (
+    hasLoggedMissingSecretDiagnostic ||
+    process.env.NODE_ENV !== 'production' ||
+    process.env.NEXT_PHASE === 'phase-production-build'
+  ) {
+    return;
+  }
+
+  const hasNextAuthSecret = Boolean((process.env.NEXTAUTH_SECRET || process.env.AUTH_SECRET || '').trim());
+  const hasNextAuthUrl = Boolean((process.env.NEXTAUTH_URL || '').trim());
+  const hasBackendUrl = Boolean((process.env.ADMIN_BACKEND_API_URL || process.env.BACKEND_API_URL || '').trim());
+  const hasGoogleClientId = Boolean((process.env.GOOGLE_CLIENT_ID || '').trim());
+  const hasGoogleClientSecret = Boolean((process.env.GOOGLE_CLIENT_SECRET || '').trim());
+
+  if (!hasNextAuthSecret || !hasNextAuthUrl || !hasBackendUrl) {
+    hasLoggedMissingSecretDiagnostic = true;
+    console.error('[AdminAuth][Config] Incomplete production environment configuration', {
+      hasNextAuthSecret,
+      hasNextAuthUrl,
+      hasBackendUrl,
+      hasGoogleClientId,
+      hasGoogleClientSecret,
+      missingRequired: [
+        ...(!hasNextAuthSecret ? ['NEXTAUTH_SECRET'] : []),
+        ...(!hasNextAuthUrl ? ['NEXTAUTH_URL'] : []),
+        ...(!hasBackendUrl ? ['ADMIN_BACKEND_API_URL'] : []),
+      ],
+    });
+  }
+}
+
 /**
  * Resolves the NextAuth signing secret without throwing during module evaluation.
  * In production, NextAuth's assertConfig enforces that NEXTAUTH_SECRET (or AUTH_SECRET) is set.
@@ -32,6 +69,7 @@ export function resolveNextAuthSecret(): string | undefined {
   if (configured) {
     return configured;
   }
+  logAdminAuthConfigDiagnostics();
   return devEphemeralSecret;
 }
 
