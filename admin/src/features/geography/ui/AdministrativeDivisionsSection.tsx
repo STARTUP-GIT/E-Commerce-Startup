@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { geographyApi } from '../api/geographyApi';
+import { geographyRoutes } from './geographyNavigation';
 import { stateApi } from '@/features/states/api/stateApi';
 import { Card, CardContent } from '@/shared/components/Card';
 import { Badge } from '@/shared/components/Badge';
@@ -16,6 +18,7 @@ export function AdministrativeDivisionsSection({
 }: {
   onSelectDistrict: (districtId: string) => void;
 }) {
+  const router = useRouter();
   const [stateFilter, setStateFilter] = useState<string>('ALL');
   const [search, setSearch] = useState<string>('');
 
@@ -90,7 +93,19 @@ export function AdministrativeDivisionsSection({
             </div>
           ) : (
             subdivisions.map((s: any) => (
-              <div key={s.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 hover:bg-white/[0.02]">
+              <div
+                key={s.id}
+                role="link"
+                tabIndex={0}
+                onClick={() => router.push(geographyRoutes.subdivision(s.id))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    router.push(geographyRoutes.subdivision(s.id));
+                  }
+                }}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 cursor-pointer hover:bg-white/[0.04] transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+              >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-medium text-white">{s.displayName || s.name}</span>
@@ -104,7 +119,14 @@ export function AdministrativeDivisionsSection({
                     {s.lgdCode ? ` • LGD: ${s.lgdCode}` : ''} • {s._count?.cityTowns ?? 0} settlements • {s._count?.localities ?? 0} localities
                   </p>
                 </div>
-                <Button size="sm" variant="outline" onClick={() => onSelectDistrict(s.districtId)}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectDistrict(s.districtId);
+                  }}
+                >
                   Open District <ArrowRight className="h-3 w-3 ml-1" />
                 </Button>
               </div>

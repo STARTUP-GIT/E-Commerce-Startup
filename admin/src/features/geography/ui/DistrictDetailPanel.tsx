@@ -11,6 +11,8 @@ import { Skeleton } from '@/shared/components/Skeleton';
 import { useUIStore } from '@/lib/store/uiStore';
 import { usePermissions, useRegionPermissions } from '@/lib/hooks/usePermissions';
 import { invalidateGeographyQueries } from './geographyHelpers';
+import { GeographyBreadcrumbs } from './GeographyBreadcrumbs';
+import { geographyRoutes } from './geographyNavigation';
 import {
   Activity,
   ArrowLeft,
@@ -315,13 +317,13 @@ export function DistrictDetailPanel({
         <CardContent className="p-4 sm:p-5 space-y-3">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-white/50">
-                <button type="button" onClick={onBack} className="inline-flex items-center gap-1 hover:text-white cursor-pointer">
-                  <ArrowLeft className="h-3.5 w-3.5" /> {d.state} Districts
-                </button>
-                <span>→</span>
-                <span className="text-purple-300 font-semibold">{d.displayName || d.name} District</span>
-              </div>
+              <GeographyBreadcrumbs
+                items={[
+                  { label: 'India', href: geographyRoutes.india() },
+                  { label: d.state, href: geographyRoutes.state(d.state) },
+                  { label: `${d.displayName || d.name} District` },
+                ]}
+              />
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg sm:text-xl font-bold text-white">{d.displayName || d.name} District</h2>
                 {d.lgdCode && <Badge variant="outline" className="text-[10px]">LGD {d.lgdCode}</Badge>}

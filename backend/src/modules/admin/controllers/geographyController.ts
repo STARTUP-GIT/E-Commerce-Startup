@@ -2096,6 +2096,190 @@ export const commitMasterDataImport = async (req: Request, res: Response) => {
     }
 };
 
+export const getGeographyEntityDetail = async (req: Request, res: Response) => {
+    try {
+        const entityType = String(req.params.entityType || "").trim().toLowerCase();
+        const entityId = decodeURIComponent(String(req.params.entityId || "")).trim();
+        if (!entityType || !entityId) {
+            return res.status(400).json({ message: "entityType and entityId are required" });
+        }
+
+        const findStateByName = async (stateName?: string | null) => {
+            if (!stateName) return null;
+            return prisma.state.findFirst({
+                where: { name: { equals: stateName, mode: "insensitive" } },
+                select: { id: true, name: true, code: true, stateType: true, subdivisionLabel: true, isActive: true },
+            });
+        };
+
+        if (entityType === "subdivision") {
+            const sub = await (prisma as any).subdivision.findUnique({
+                where: { id: entityId },
+                include: {
+                    district: { select: { id: true, name: true, displayName: true, state: true, isActive: true, lgdCode: true } },
+                    cityTowns: { orderBy: { name: "asc" } },
+                    localities: { orderBy: { name: "asc" } },
+                },
+            });
+            if (!sub || !sub.district) return res.status(404).json({ message: "Subdivision not found" });
+            const state = await findStateByName(sub.district.state);
+            await assertRegionAccess((req as any).adminId, { stateId: state?.id, stateName: sub.district.state, districtId: sub.district.id }, "READ");
+            return res.status(200).json({
+                entityType: "subdivision",
+                record: sub,
+                parents: { state, district: sub.district },
+                children: { towns: sub.cityTowns || [], localities: sub.localities || [] },
+            });
+        }
+
+        if (entityType === "city" || entityType === "town" || entityType === "village") {
+            const town = await prisma.cityTown.findUnique({
+                where: { id: entityId },
+                include: {
+                    district: { select: { id: true, name: true, displayName: true, state: true, isActive: true, lgdCode: true } },
+                    subdivision: { select: { id: true, name: true, displayName: true, divisionType: true, isActive: true } },
+                    localities: { orderBy: { name: "asc" } },
+                    serviceAreas: {
+                        include: { geometries: { select: { id: true, name: true, geometryType: true, isActive: true, isDraft: true } } },
+                        orderBy: { name: "asc" },
+                    },
+                },
+            });
+            if (!town || !town.district) return res.status(404).json({ message: "City/Town not found" });
+            const state = await findStateByName(town.district.state);
+            await assertRegionAccess((req as any).adminId, { stateId: state?.id, stateName: town.district.state, districtId: town.district.id, townId: town.id }, "READ");
+            return res.status(200).json({
+                entityType: "city",
+                record: town,
+                parents: { state, district: town.district, subdivision: town.subdivision || null },
+                children: { localities: town.localities || [], serviceAreas: town.serviceAreas || [] },
+            });
+        }
+
+        if (entityType === "locality") {
+            const loc = await (prisma as any).locality.findUnique({
+                where: { id: entityId },
+                include: {
+                    district: { select: { id: true, name: true, displayName: true, state: true, isActive: true, lgdCode: true } },
+                    subdivision: { select: { id: true, name: true, displayName: true, divisionType: true, isActive: true } },
+                    cityTown: { select: { id: true, name: true, displayName: true, settlementType: true, isActive: true } },
+                    serviceAreas: {
+                        include: { geometries: { select: { id: true, name: true, geometryType: true, isActive: true, isDraft: true } } },
+                        orderBy: { name: "asc" },
+                    },
+                },
+            });
+            if (!loc || !loc.district) return res.status(404).json({ message: "Locality not found" });
+            const state = await findStateByName(loc.district.state);
+            await assertRegionAccess(
+                (req as any).adminId,
+                { stateId: state?.id, stateName: loc.district.state, districtId: loc.district.id, townId: loc.cityTownId, localityId: loc.id },
+                "READ"
+            );
+            return res.status(200).json({
+                entityType: "locality",
+                record: loc,
+                parents: { state, district: loc.district, subdivision: loc.subdivision || null, city: loc.cityTown || null },
+                children: { serviceAreas: loc.serviceAreas || [] },
+            });
+        }
+
+        if (entityType === "service-area" || entityType === "service_area") {
+            const area = await prisma.serviceArea.findUnique({
+                where: { id: entityId },
+                include: {
+                    district: { select: { id: true, name: true, displayName: true, state: true, isActive: true, lgdCode: true } },
+                    cityTown: {
+                        select: {
+                            id: true,
+                            name: true,
+                            displayName: true,
+                            settlementType: true,
+                            isActive: true,
+                            subdivision: { select: { id: true, name: true, displayName: true, divisionType: true } },
+                        },
+                    },
+                    locality: { select: { id: true, name: true, displayName: true, isActive: true } },
+                    geometries: { orderBy: [{ priority: "desc" }, { updatedAt: "desc" }] },
+                },
+            });
+            if (!area || !area.district) return res.status(404).json({ message: "Service area not found" });
+            const state = await findStateByName(area.district.state);
+            await assertRegionAccess(
+                (req as any).adminId,
+                {
+                    stateId: state?.id,
+                    stateName: area.district.state,
+                    districtId: area.district.id,
+                    townId: area.cityTownId,
+                    localityId: area.localityId,
+                    serviceAreaId: area.id,
+                },
+                "READ"
+            );
+            return res.status(200).json({
+                entityType: "service-area",
+                record: area,
+                parents: {
+                    state,
+                    district: area.district,
+                    subdivision: area.cityTown?.subdivision || null,
+                    city: area.cityTown || null,
+                    locality: area.locality || null,
+                },
+                children: { polygons: area.geometries || [] },
+            });
+        }
+
+        if (entityType === "polygon" || entityType === "geometry") {
+            const geom = await (prisma as any).serviceAreaGeometry.findUnique({
+                where: { id: entityId },
+                include: {
+                    serviceArea: {
+                        include: {
+                            district: { select: { id: true, name: true, displayName: true, state: true, isActive: true } },
+                            cityTown: { select: { id: true, name: true, displayName: true, isActive: true } },
+                            locality: { select: { id: true, name: true, displayName: true, isActive: true } },
+                        },
+                    },
+                },
+            });
+            if (!geom || !geom.serviceArea?.district) return res.status(404).json({ message: "Polygon not found" });
+            const area = geom.serviceArea;
+            const state = await findStateByName(area.district.state);
+            await assertRegionAccess(
+                (req as any).adminId,
+                {
+                    stateId: state?.id,
+                    stateName: area.district.state,
+                    districtId: area.district.id,
+                    townId: area.cityTownId,
+                    localityId: area.localityId,
+                    serviceAreaId: area.id,
+                    geometryId: geom.id,
+                },
+                "READ"
+            );
+            return res.status(200).json({
+                entityType: "polygon",
+                record: geom,
+                parents: {
+                    state,
+                    district: area.district,
+                    city: area.cityTown || null,
+                    locality: area.locality || null,
+                    serviceArea: { id: area.id, name: area.name, isActive: area.isActive, deliveryEligible: area.deliveryEligible },
+                },
+                children: {},
+            });
+        }
+
+        return res.status(400).json({ message: `Unsupported entityType: ${entityType}` });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
 export const listAllSubdivisions = async (req: Request, res: Response) => {
     try {
         const access = await getEffectiveRegionAccess((req as any).adminId);

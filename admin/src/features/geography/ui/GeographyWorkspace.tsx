@@ -1,11 +1,14 @@
 'use client';
 
 import React, { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { usePermissions, useRegionPermissions } from '@/lib/hooks/usePermissions';
 import { GeographyOverviewSection } from './GeographyOverviewSection';
 import { IndiaStatesSection } from './IndiaStatesSection';
 import { StateDetailPanel } from './StateDetailPanel';
 import { AdministrativeDivisionsSection } from './AdministrativeDivisionsSection';
+import { GeographyEntityDetailView, type GeographyEntityType } from './GeographyEntityDetailView';
+import { geographyRoutes } from './geographyNavigation';
 import { StatesDistrictsSection } from './StatesDistrictsSection';
 import { DistrictBifurcationDashboard } from './DistrictBifurcationDashboard';
 import { KarnatakaImportPanel } from './KarnatakaImportPanel';
@@ -76,18 +79,28 @@ const NAV_SECTIONS: Array<{ id: GeographySectionId; label: string; icon: any }> 
 export function GeographyWorkspace({
   initialSection = 'overview',
   initialStateFilter = '',
+  initialStateId = '',
+  initialDistrictId = '',
+  initialEntity = null,
 }: {
   initialSection?: GeographySectionId;
   initialStateFilter?: string;
+  initialStateId?: string;
+  initialDistrictId?: string;
+  initialEntity?: { type: GeographyEntityType; id: string } | null;
 }) {
+  const router = useRouter();
   const { canAny } = usePermissions();
   const { regionAccess, isReadOnly } = useRegionPermissions();
 
   const [activeSection, setActiveSection] = useState<GeographySectionId>(initialSection);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [selectedStateIdOrName, setSelectedStateIdOrName] = useState<string | null>(initialStateFilter || null);
+  const [selectedStateIdOrName, setSelectedStateIdOrName] = useState<string | null>(
+    initialStateId || initialStateFilter || null
+  );
   const [importStateName, setImportStateName] = useState<string>('ALL');
-  const [selectedDistrictId, setSelectedDistrictId] = useState<string | null>(null);
+  const [selectedDistrictId, setSelectedDistrictId] = useState<string | null>(initialDistrictId || null);
+  const [activeEntity, setActiveEntity] = useState<{ type: GeographyEntityType; id: string } | null>(initialEntity);
   const [selectedDistrictSection, setSelectedDistrictSection] = useState<DistrictSectionTab>('overview');
   const [selectedDistrictTownId, setSelectedDistrictTownId] = useState<string>('');
   const [mapDistrictId, setMapDistrictId] = useState<string>('');
@@ -105,16 +118,28 @@ export function GeographyWorkspace({
   }
 
   const navigateSection = (section: string) => {
+    setActiveEntity(null);
+    if (section === 'overview') {
+      router.push(geographyRoutes.india());
+    } else if (section === 'states') {
+      setSelectedStateIdOrName(null);
+      router.push(geographyRoutes.states());
+    } else if (section === 'districts') {
+      setSelectedDistrictId(null);
+      router.push(geographyRoutes.districts());
+    }
     setActiveSection(section as GeographySectionId);
     setMobileNavOpen(false);
   };
 
   const openDistrict = (districtId: string, section: DistrictSectionTab = 'overview', townId = '') => {
+    setActiveEntity(null);
     setSelectedDistrictId(districtId);
     setSelectedDistrictSection(section);
     setSelectedDistrictTownId(townId);
     setActiveSection('districts');
     setMobileNavOpen(false);
+    router.push(geographyRoutes.district(districtId));
   };
 
   const openMap = (districtId: string, areaId = '', townId = '', localityId = '') => {
@@ -215,12 +240,26 @@ export function GeographyWorkspace({
 
         {/* Active Section Body */}
         <div className="flex-1 w-full min-w-0">
+          {activeEntity ? (
+            <GeographyEntityDetailView
+              entityType={activeEntity.type}
+              entityId={activeEntity.id}
+              onOpenMap={(distId, areaId, townId, locId) => {
+                setActiveEntity(null);
+                openMap(distId, areaId || '', townId || '', locId || '');
+              }}
+            />
+          ) : (
+            <>
           {activeSection === 'overview' && (
             <GeographyOverviewSection onNavigate={navigateSection} />
           )}
           {activeSection === 'states' && !selectedStateIdOrName && (
             <IndiaStatesSection
-              onSelectState={(idOrName) => setSelectedStateIdOrName(idOrName)}
+              onSelectState={(idOrName) => {
+                setSelectedStateIdOrName(idOrName);
+                router.push(geographyRoutes.state(idOrName));
+              }}
               onOpenImport={(stName) => {
                 setImportStateName(stName || 'ALL');
                 navigateSection('import');
@@ -230,7 +269,10 @@ export function GeographyWorkspace({
           {activeSection === 'states' && selectedStateIdOrName && (
             <StateDetailPanel
               stateIdOrName={selectedStateIdOrName}
-              onBack={() => setSelectedStateIdOrName(null)}
+              onBack={() => {
+                setSelectedStateIdOrName(null);
+                router.push(geographyRoutes.states());
+              }}
               onSelectDistrict={(distId) => openDistrict(distId, 'overview', '')}
               onOpenMap={(distId, areaId) => openMap(distId, areaId || '')}
               onOpenImport={(stName) => {
@@ -312,6 +354,8 @@ export function GeographyWorkspace({
           )}
           {activeSection === 'audit' && <AuditHistorySection />}
           {activeSection === 'settings' && <GeographySettingsSection />}
+            </>
+          )}
         </div>
       </div>
     </div>

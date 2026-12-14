@@ -1,8 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { stateApi } from '@/features/states/api/stateApi';
+import { GeographyBreadcrumbs } from './GeographyBreadcrumbs';
+import { geographyRoutes } from './geographyNavigation';
 import { Card, CardContent } from '@/shared/components/Card';
 import { Badge } from '@/shared/components/Badge';
 import { Button } from '@/shared/components/Button';
@@ -47,6 +50,7 @@ export function StateDetailPanel({
   onOpenMap: (districtId: string, areaId?: string) => void;
   onOpenImport: (stateName: string) => void;
 }) {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { canAny } = usePermissions();
   const { isReadOnly } = useRegionPermissions();
@@ -140,17 +144,13 @@ export function StateDetailPanel({
       <Card className="border-white/10 bg-white/[0.02]">
         <CardContent className="p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs text-white/50">
-              <button type="button" onClick={onBack} className="hover:text-white inline-flex items-center gap-1">
-                <ArrowLeft className="h-3.5 w-3.5" /> India
-              </button>
-              <span>/</span>
-              <button type="button" onClick={onBack} className="hover:text-white">
-                States &amp; Union Territories
-              </button>
-              <span>/</span>
-              <span className="text-white font-medium">{state.name}</span>
-            </div>
+            <GeographyBreadcrumbs
+              items={[
+                { label: 'India', href: geographyRoutes.india() },
+                { label: 'States & Union Territories', href: geographyRoutes.states() },
+                { label: state.name },
+              ]}
+            />
             <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" variant="outline" onClick={() => onOpenImport(state.name)}>
                 <Database className="h-3.5 w-3.5 mr-1.5" />
@@ -284,16 +284,24 @@ export function StateDetailPanel({
               </div>
             ) : (
               filteredDistricts.map((d: any) => (
-                <div key={d.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 hover:bg-white/[0.02]">
+                <div
+                  key={d.id}
+                  role="link"
+                  tabIndex={0}
+                  onClick={() => onSelectDistrict(d.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectDistrict(d.id);
+                    }
+                  }}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 cursor-pointer hover:bg-white/[0.04] transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => onSelectDistrict(d.id)}
-                        className="text-sm font-semibold text-white hover:text-purple-300"
-                      >
+                      <span className="text-sm font-semibold text-white">
                         {d.displayName || d.name}
-                      </button>
+                      </span>
                       <Badge variant={d.isActive ? 'success' : 'outline'} className="text-[10px]">
                         {d.isActive ? 'ENABLED' : 'DISABLED'}
                       </Badge>
@@ -308,10 +316,24 @@ export function StateDetailPanel({
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <Button size="sm" variant="ghost" onClick={() => onOpenMap(d.id)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenMap(d.id);
+                      }}
+                    >
                       <MapIcon className="h-3.5 w-3.5 mr-1" /> Map
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => onSelectDistrict(d.id)}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectDistrict(d.id);
+                      }}
+                    >
                       Manage <ArrowRight className="h-3 w-3 ml-1" />
                     </Button>
                   </div>
@@ -331,14 +353,33 @@ export function StateDetailPanel({
               </div>
             ) : (
               filteredSubdivisions.map((s: any) => (
-                <div key={s.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                <div
+                  key={s.id}
+                  role="link"
+                  tabIndex={0}
+                  onClick={() => router.push(geographyRoutes.subdivision(s.id))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      router.push(geographyRoutes.subdivision(s.id));
+                    }
+                  }}
+                  className="flex items-center justify-between gap-2 px-4 py-2.5 cursor-pointer hover:bg-white/[0.04] transition-colors"
+                >
                   <div>
                     <p className="text-xs font-medium text-white">{s.displayName || s.name}</p>
                     <p className="text-[11px] text-white/45">
                       Type: {s.divisionType || 'SUBDISTRICT'} {s.lgdCode ? `• LGD: ${s.lgdCode}` : ''}
                     </p>
                   </div>
-                  <Button size="sm" variant="ghost" onClick={() => onSelectDistrict(s.districtId)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectDistrict(s.districtId);
+                    }}
+                  >
                     Open District
                   </Button>
                 </div>
@@ -355,14 +396,33 @@ export function StateDetailPanel({
               <div className="p-6 text-center text-xs text-white/50">No cities, towns, or villages recorded yet for {state.name}.</div>
             ) : (
               filteredTowns.map((t: any) => (
-                <div key={t.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                <div
+                  key={t.id}
+                  role="link"
+                  tabIndex={0}
+                  onClick={() => router.push(geographyRoutes.city(t.id))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      router.push(geographyRoutes.city(t.id));
+                    }
+                  }}
+                  className="flex items-center justify-between gap-2 px-4 py-2.5 cursor-pointer hover:bg-white/[0.04] transition-colors"
+                >
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-medium text-white">{t.displayName || t.name}</span>
                       <Badge variant="outline" className="text-[10px]">{t.settlementType}</Badge>
                     </div>
                   </div>
-                  <Button size="sm" variant="ghost" onClick={() => onSelectDistrict(t.districtId)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectDistrict(t.districtId);
+                    }}
+                  >
                     Open District
                   </Button>
                 </div>
@@ -379,14 +439,33 @@ export function StateDetailPanel({
               <div className="p-6 text-center text-xs text-white/50">No localities recorded yet for {state.name}.</div>
             ) : (
               filteredLocalities.map((l: any) => (
-                <div key={l.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                <div
+                  key={l.id}
+                  role="link"
+                  tabIndex={0}
+                  onClick={() => router.push(geographyRoutes.locality(l.id))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      router.push(geographyRoutes.locality(l.id));
+                    }
+                  }}
+                  className="flex items-center justify-between gap-2 px-4 py-2.5 cursor-pointer hover:bg-white/[0.04] transition-colors"
+                >
                   <div>
                     <p className="text-xs font-medium text-white">{l.displayName || l.name}</p>
                     <p className="text-[11px] text-white/45">
                       PINs: {(l.postalCodes || []).join(', ') || '—'}
                     </p>
                   </div>
-                  <Button size="sm" variant="ghost" onClick={() => onSelectDistrict(l.districtId)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectDistrict(l.districtId);
+                    }}
+                  >
                     Open District
                   </Button>
                 </div>
@@ -409,7 +488,19 @@ export function StateDetailPanel({
             ) : (
               <div className="divide-y divide-white/10">
                 {serviceAreas.map((a: any) => (
-                  <div key={a.id} className="py-2.5 flex items-center justify-between gap-2">
+                  <div
+                    key={a.id}
+                    role="link"
+                    tabIndex={0}
+                    onClick={() => router.push(geographyRoutes.serviceArea(a.id))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        router.push(geographyRoutes.serviceArea(a.id));
+                      }
+                    }}
+                    className="py-2.5 px-2 flex items-center justify-between gap-2 cursor-pointer hover:bg-white/[0.04] rounded-lg transition-colors"
+                  >
                     <div className="flex items-center gap-2">
                       <MapPin className="h-3.5 w-3.5 text-purple-400" />
                       <span className="text-xs font-medium text-white">{a.name}</span>
@@ -417,7 +508,14 @@ export function StateDetailPanel({
                         {a.isActive && a.deliveryEligible ? 'ACTIVE' : 'INACTIVE'}
                       </Badge>
                     </div>
-                    <Button size="sm" variant="outline" onClick={() => onOpenMap(a.districtId, a.id)}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenMap(a.districtId, a.id);
+                      }}
+                    >
                       <Layers className="h-3 w-3 mr-1" /> Open Map
                     </Button>
                   </div>

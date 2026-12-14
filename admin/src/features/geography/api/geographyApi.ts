@@ -158,6 +158,15 @@ export const geographyApi = {
     const res = await axiosInstance.get('/api/admin/geography/subdivisions', { params });
     return res.data;
   },
+  getEntityDetail: async (
+    entityType: 'subdivision' | 'city' | 'locality' | 'service-area' | 'polygon',
+    entityId: string
+  ) => {
+    const res = await axiosInstance.get(
+      `/api/admin/geography/entity/${entityType}/${encodeURIComponent(entityId)}`
+    );
+    return res.data;
+  },
   globalSearch: async (q: string, state = 'ALL', limit = 25) => {
     const res = await axiosInstance.get('/api/admin/geography/search', {
       params: { q, state, limit },

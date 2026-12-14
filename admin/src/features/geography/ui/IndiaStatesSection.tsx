@@ -261,17 +261,22 @@ export function IndiaStatesSection({
               {states.map((st: any) => (
                 <div
                   key={st.id}
-                  className="grid grid-cols-1 lg:grid-cols-12 gap-2 px-4 py-3 items-center hover:bg-white/[0.02] transition-colors"
+                  role="link"
+                  tabIndex={0}
+                  onClick={() => onSelectState(st.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectState(st.id);
+                    }
+                  }}
+                  className="grid grid-cols-1 lg:grid-cols-12 gap-2 px-4 py-3 items-center cursor-pointer hover:bg-white/[0.04] transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500/50"
                 >
                   <div className="lg:col-span-3 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => onSelectState(st.id)}
-                        className="text-sm font-semibold text-white hover:text-purple-300 text-left truncate"
-                      >
+                      <span className="text-sm font-semibold text-white group-hover:text-purple-300 truncate">
                         {st.name}
-                      </button>
+                      </span>
                       {st.code && (
                         <Badge variant="outline" className="text-[10px] font-mono">
                           {st.code}
@@ -326,7 +331,10 @@ export function IndiaStatesSection({
                     <button
                       type="button"
                       disabled={!canManageStates || toggleMutation.isPending}
-                      onClick={() => toggleMutation.mutate({ id: st.id, isActive: !st.isActive, name: st.name })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleMutation.mutate({ id: st.id, isActive: !st.isActive, name: st.name });
+                      }}
                       title={
                         canManageStates
                           ? 'Toggle state administrative status (does not auto-enable children)'
@@ -348,7 +356,14 @@ export function IndiaStatesSection({
                         </>
                       )}
                     </button>
-                    <Button size="sm" variant="outline" onClick={() => onSelectState(st.id)}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectState(st.id);
+                      }}
+                    >
                       Open <ArrowRight className="h-3 w-3 ml-1" />
                     </Button>
                   </div>

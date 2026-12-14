@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { geographyApi } from '../api/geographyApi';
 import { stateApi } from '@/features/states/api/stateApi';
+import { geographyRoutes } from './geographyNavigation';
 import { Card, CardContent, CardHeader, CardTitle } from '@/shared/components/Card';
 import { Badge } from '@/shared/components/Badge';
 import { Button } from '@/shared/components/Button';
@@ -32,6 +34,7 @@ export function DistrictBifurcationDashboard({
   onOpenMap: (districtId: string, areaId?: string, townId?: string, localityId?: string) => void;
   onOpenImport: () => void;
 }) {
+  const router = useRouter();
   const [stateFilter, setStateFilter] = useState<string>('ALL');
   const [globalQuery, setGlobalQuery] = useState('');
   const [tableSearch, setTableSearch] = useState('');
@@ -199,64 +202,74 @@ export function DistrictBifurcationDashboard({
                 </p>
               ) : (
                 <div className="space-y-2 max-h-80 overflow-y-auto">
-                  {searchResults.map((res: any) => (
-                    <div
-                      key={`${res.entityType}-${res.id}`}
-                      className="p-3 rounded-xl bg-black/30 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="outline" className="text-[9px]">{res.entityType}</Badge>
-                          <span className="font-bold text-white">{res.name}</span>
-                          {Array.isArray(res.postalCodes) && res.postalCodes.length > 0 && (
-                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-white/75">
-                              {res.postalCodes.join(', ')}
-                            </span>
-                          )}
-                          <Badge
-                            variant={res.coverageStatus === 'PUBLISHED_ENABLED' || res.coverageStatus === 'CONFIGURED_DISTRICT' ? 'success' : 'secondary'}
-                            className="text-[9px]"
-                          >
-                            {res.coverageLabel || res.coverageStatus}
-                          </Badge>
+                  {searchResults.map((res: any) => {
+                    const targetUrl = geographyRoutes.fromSearchResult(res);
+                    return (
+                      <div
+                        key={`${res.entityType}-${res.id}`}
+                        role="link"
+                        tabIndex={0}
+                        onClick={() => router.push(targetUrl)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            router.push(targetUrl);
+                          }
+                        }}
+                        className="p-3 rounded-xl bg-black/30 border border-white/10 hover:bg-white/[0.04] hover:border-purple-500/35 cursor-pointer transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline" className="text-[9px]">{res.entityType}</Badge>
+                            <span className="font-bold text-white">{res.name}</span>
+                            {Array.isArray(res.postalCodes) && res.postalCodes.length > 0 && (
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-white/75">
+                                {res.postalCodes.join(', ')}
+                              </span>
+                            )}
+                            <Badge
+                              variant={res.coverageStatus === 'PUBLISHED_ENABLED' || res.coverageStatus === 'CONFIGURED_DISTRICT' ? 'success' : 'secondary'}
+                              className="text-[9px]"
+                            >
+                              {res.coverageLabel || res.coverageStatus}
+                            </Badge>
+                          </div>
+                          <p className="text-[11px] text-purple-200/80 break-words">
+                            {(res.hierarchyPath || []).join(' → ')}
+                          </p>
                         </div>
-                        <p className="text-[11px] text-purple-200/80 break-words">
-                          {(res.hierarchyPath || []).join(' → ')}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            if (onOpenDistrictSection) {
-                              onOpenDistrictSection(res.districtId, res.targetSection || 'overview', res.townId);
-                            } else {
-                              onSelectDistrict(res.districtId);
-                            }
-                          }}
-                        >
-                          Open <ArrowRight className="h-3 w-3 ml-1" />
-                        </Button>
-                        {(res.entityType === 'LOCALITY' || res.entityType === 'SERVICE_AREA') && (
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           <Button
                             size="sm"
-                            variant="ghost"
-                            onClick={() =>
-                              onOpenMap(
-                                res.districtId,
-                                res.serviceAreaId || '',
-                                res.townId || '',
-                                res.localityId || ''
-                              )
-                            }
+                            variant="outline"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              router.push(targetUrl);
+                            }}
                           >
-                            <MapIcon className="h-3.5 w-3.5 mr-1" /> Map
+                            Open <ArrowRight className="h-3 w-3 ml-1" />
                           </Button>
-                        )}
+                          {(res.entityType === 'LOCALITY' || res.entityType === 'SERVICE_AREA') && res.districtId && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenMap(
+                                  res.districtId,
+                                  res.serviceAreaId || '',
+                                  res.townId || '',
+                                  res.localityId || ''
+                                );
+                              }}
+                            >
+                              <MapIcon className="h-3.5 w-3.5 mr-1" /> Map
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -334,9 +347,9 @@ export function DistrictBifurcationDashboard({
             <Skeleton className="h-64 rounded-xl" />
           ) : items.length === 0 ? (
             <div className="p-8 text-center rounded-xl border border-white/10 bg-black/20 text-xs text-white/50 space-y-2">
-              <p>No Karnataka districts match the current filters.</p>
+              <p>No districts match the current filters.</p>
               <Button size="sm" variant="outline" onClick={onOpenImport}>
-                Import Karnataka Master Data
+                Import Master Data
               </Button>
             </div>
           ) : (
@@ -357,23 +370,31 @@ export function DistrictBifurcationDashboard({
                   </thead>
                   <tbody className="divide-y divide-white/5">
                     {items.map((d: any) => (
-                      <tr key={d.id} className="hover:bg-white/[0.02] transition-colors">
+                      <tr
+                        key={d.id}
+                        role="link"
+                        tabIndex={0}
+                        onClick={() => onSelectDistrict(d.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onSelectDistrict(d.id);
+                          }
+                        }}
+                        className="hover:bg-white/[0.04] cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                      >
                         <td className="py-2.5 px-2 align-middle">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => onSelectDistrict(d.id)}
-                                className="font-bold text-white hover:text-purple-300 cursor-pointer text-left truncate"
-                              >
+                              <span className="font-bold text-white truncate">
                                 {d.name}
-                              </button>
+                              </span>
                               <Badge variant={d.effectiveEnabled ? 'success' : 'secondary'} className="text-[9px]">
                                 {d.effectiveEnabled ? 'ON' : 'OFF'}
                               </Badge>
                             </div>
                             <p className="text-[10px] text-white/40 truncate">
-                              {d.lgdCode ? `LGD ${d.lgdCode}` : 'Karnataka'}
+                              {d.state || 'India'}{d.lgdCode ? ` • LGD ${d.lgdCode}` : ''}
                             </p>
                           </div>
                         </td>
@@ -406,13 +427,23 @@ export function DistrictBifurcationDashboard({
                         </td>
                         <td className="py-2.5 px-2 text-right">
                           <div className="flex justify-end gap-1.5">
-                            <Button size="sm" onClick={() => onSelectDistrict(d.id)} className="h-7 px-2.5 text-[11px]">
+                            <Button
+                              size="sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectDistrict(d.id);
+                              }}
+                              className="h-7 px-2.5 text-[11px]"
+                            >
                               Manage
                             </Button>
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => onOpenMap(d.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenMap(d.id);
+                              }}
                               className="h-7 px-2 text-[11px]"
                             >
                               Map
@@ -428,11 +459,25 @@ export function DistrictBifurcationDashboard({
               {/* Mobile Stacked Cards */}
               <div className="md:hidden space-y-2.5">
                 {items.map((d: any) => (
-                  <div key={d.id} className="p-3.5 rounded-xl border border-white/10 bg-black/25 space-y-2.5 text-xs">
+                  <div
+                    key={d.id}
+                    role="link"
+                    tabIndex={0}
+                    onClick={() => onSelectDistrict(d.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectDistrict(d.id);
+                      }
+                    }}
+                    className="p-3.5 rounded-xl border border-white/10 bg-black/25 hover:bg-white/[0.04] hover:border-purple-500/35 cursor-pointer transition-colors space-y-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <h3 className="font-bold text-white truncate">{d.name}</h3>
-                        <p className="text-[10px] text-white/45">{d.lgdCode ? `LGD ${d.lgdCode}` : 'Karnataka District'}</p>
+                        <p className="text-[10px] text-white/45">
+                          {d.state || 'India'}{d.lgdCode ? ` • LGD ${d.lgdCode}` : ''}
+                        </p>
                       </div>
                       <Badge variant={d.effectiveEnabled ? 'success' : 'secondary'} className="text-[9px]">
                         {d.effectiveEnabled ? 'Enabled' : 'Disabled'}
@@ -457,10 +502,24 @@ export function DistrictBifurcationDashboard({
                       </div>
                     </div>
                     <div className="flex gap-2">
-                      <Button size="sm" className="flex-1" onClick={() => onSelectDistrict(d.id)}>
+                      <Button
+                        size="sm"
+                        className="flex-1"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectDistrict(d.id);
+                        }}
+                      >
                         Manage District
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => onOpenMap(d.id)}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenMap(d.id);
+                        }}
+                      >
                         Map
                       </Button>
                     </div>

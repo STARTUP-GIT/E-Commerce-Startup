@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { cityApi } from '../../cities/api/cityApi';
 import { geographyApi } from '../api/geographyApi';
+import { geographyRoutes } from './geographyNavigation';
 import { Card, CardContent } from '@/shared/components/Card';
 import { Badge } from '@/shared/components/Badge';
 import { Button } from '@/shared/components/Button';
@@ -23,6 +25,7 @@ export function TownsLocalitiesAreasSection({
   mode: 'towns' | 'localities' | 'areas';
   onOpenMapForArea: (districtId: string, areaId: string) => void;
 }) {
+  const router = useRouter();
   const qc = useQueryClient();
   const { showToast } = useUIStore();
   const { showConfirm } = useConfirmStore();
@@ -312,8 +315,26 @@ export function TownsLocalitiesAreasSection({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {rows.map((item: any) => {
             const polyCount = Array.isArray(item.geometries) ? item.geometries.length : item.polygonGeoJson ? 1 : 0;
+            const detailHref =
+              mode === 'towns'
+                ? geographyRoutes.city(item.id)
+                : mode === 'localities'
+                ? geographyRoutes.locality(item.id)
+                : geographyRoutes.serviceArea(item.id);
             return (
-              <Card key={item.id} className="border-white/10 bg-white/[0.02]">
+              <Card
+                key={item.id}
+                role="link"
+                tabIndex={0}
+                onClick={() => router.push(detailHref)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    router.push(detailHref);
+                  }
+                }}
+                className="border-white/10 bg-white/[0.02] hover:bg-white/[0.04] hover:border-purple-500/35 cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500/50"
+              >
                 <CardContent className="p-4 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -355,7 +376,14 @@ export function TownsLocalitiesAreasSection({
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {mode === 'areas' && (
-                      <Button size="sm" variant="outline" onClick={() => onOpenMapForArea(activeDistrictId, item.id)}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenMapForArea(activeDistrictId, item.id);
+                        }}
+                      >
                         <MapIcon className="h-3.5 w-3.5 mr-1" /> Polygons
                       </Button>
                     )}
@@ -363,13 +391,14 @@ export function TownsLocalitiesAreasSection({
                       <Button
                         size="sm"
                         variant={item.isActive ? 'outline' : 'default'}
-                        onClick={() =>
+                        onClick={(e) => {
+                          e.stopPropagation();
                           initiateToggle(
                             mode === 'towns' ? 'TOWN' : mode === 'localities' ? 'LOCALITY' : 'SERVICE_AREA',
                             item.id,
                             !item.isActive
-                          )
-                        }
+                          );
+                        }}
                       >
                         {item.isActive ? 'Disable' : 'Enable'}
                       </Button>
@@ -378,7 +407,8 @@ export function TownsLocalitiesAreasSection({
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() =>
+                        onClick={(e) => {
+                          e.stopPropagation();
                           showConfirm({
                             title: `Delete "${item.displayName || item.name}"?`,
                             message: 'This action cannot be undone.',
@@ -386,8 +416,8 @@ export function TownsLocalitiesAreasSection({
                             onConfirm: () => {
                               deleteMutation.mutate(item.id);
                             },
-                          })
-                        }
+                          });
+                        }}
                       >
                         <Trash2 className="h-3.5 w-3.5 text-rose-400" />
                       </Button>

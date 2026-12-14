@@ -203,6 +203,52 @@ async function run() {
   assert.ok(districtDashSrc.includes("India District Management"), "DistrictBifurcationDashboard must use India-wide header");
 
   console.log("[PASS] 3. Admin UI India Overview default, 14-section nav & removal of Karnataka-only labels verified");
+
+  // 4. Verify hierarchical clickable routes, breadcrumbs, keyboard accessibility & stopPropagation
+  const expectedRoutes = [
+    "src/app/(protected)/geography/india/page.tsx",
+    "src/app/(protected)/geography/states/page.tsx",
+    "src/app/(protected)/geography/states/[stateId]/page.tsx",
+    "src/app/(protected)/geography/districts/page.tsx",
+    "src/app/(protected)/geography/districts/[districtId]/page.tsx",
+    "src/app/(protected)/geography/subdivisions/[subdivisionId]/page.tsx",
+    "src/app/(protected)/geography/cities/[cityId]/page.tsx",
+    "src/app/(protected)/geography/localities/[localityId]/page.tsx",
+    "src/app/(protected)/geography/service-areas/[serviceAreaId]/page.tsx",
+    "src/app/(protected)/geography/polygons/[polygonId]/page.tsx",
+  ];
+  for (const rel of expectedRoutes) {
+    assert.ok(fs.existsSync(path.join(adminDir, rel)), `Missing route page: ${rel}`);
+  }
+
+  const clickableComponents = [
+    "src/features/geography/ui/IndiaStatesSection.tsx",
+    "src/features/geography/ui/DistrictBifurcationDashboard.tsx",
+    "src/features/geography/ui/StateDetailPanel.tsx",
+    "src/features/geography/ui/AdministrativeDivisionsSection.tsx",
+    "src/features/geography/ui/TownsLocalitiesAreasSection.tsx",
+    "src/features/geography/ui/GeographyEntityDetailView.tsx",
+  ];
+  for (const rel of clickableComponents) {
+    const src = fs.readFileSync(path.join(adminDir, rel), "utf8");
+    assert.ok(src.includes('role="link"') || src.includes("role: 'link'"), `${rel} must use role="link" on clickable rows/cards`);
+    assert.ok(src.includes("e.key === 'Enter'"), `${rel} must support Enter/Space keyboard activation`);
+    if (rel !== "src/features/geography/ui/GeographyEntityDetailView.tsx") {
+      assert.ok(src.includes("stopPropagation"), `${rel} must call e.stopPropagation() on nested action buttons`);
+    }
+  }
+
+  const stateDetailSrc = fs.readFileSync(path.join(adminDir, "src/features/geography/ui/StateDetailPanel.tsx"), "utf8");
+  const districtDetailSrc = fs.readFileSync(path.join(adminDir, "src/features/geography/ui/DistrictDetailPanel.tsx"), "utf8");
+  const entityDetailSrc = fs.readFileSync(path.join(adminDir, "src/features/geography/ui/GeographyEntityDetailView.tsx"), "utf8");
+  assert.ok(stateDetailSrc.includes("GeographyBreadcrumbs"), "StateDetailPanel must render GeographyBreadcrumbs");
+  assert.ok(districtDetailSrc.includes("GeographyBreadcrumbs"), "DistrictDetailPanel must render GeographyBreadcrumbs");
+  assert.ok(entityDetailSrc.includes("GeographyBreadcrumbs"), "GeographyEntityDetailView must render GeographyBreadcrumbs");
+
+  const geoRouteSrc = fs.readFileSync(path.join(rootDir, "src/modules/admin/routes/geographyRoute.ts"), "utf8");
+  assert.ok(geoRouteSrc.includes("/entity/:entityType/:entityId"), "geographyRoute must expose /entity/:entityType/:entityId");
+
+  console.log("[PASS] 4. Clickable hierarchical routes, breadcrumbs, keyboard nav & RBAC entity route verified");
   console.log("INDIA-WIDE GEOGRAPHY TESTS: ALL PASSED");
 }
 
