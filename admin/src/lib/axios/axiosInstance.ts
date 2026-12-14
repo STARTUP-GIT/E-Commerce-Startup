@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getAdminBackendUrl } from '@/lib/config/backendUrl';
 
 /**
  * Axios Instance — Proxy-Aware
@@ -16,7 +17,7 @@ import axios from 'axios';
  */
 const isServer = typeof window === 'undefined';
 const axiosInstance = axios.create({
-  baseURL: isServer ? (process.env.ADMIN_BACKEND_API_URL || '') : '',
+  baseURL: isServer ? getAdminBackendUrl() : '',
   withCredentials: true,
 });
 

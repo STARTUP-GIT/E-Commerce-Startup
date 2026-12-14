@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { authApi, AdminProfile } from '../api/authApi';
 import { useRouter } from 'next/navigation';
@@ -11,6 +12,7 @@ export function useAuth() {
   const router = useRouter();
   const { showToast } = useUIStore();
   const { data: session, status, update: updateSession } = useSession();
+  const [isSubmittingLogin, setIsSubmittingLogin] = useState(false);
 
   // Profile Query: Single source of truth for full active Admin info from backend
   const profileQuery = useQuery<AdminProfile | null>({
@@ -37,6 +39,7 @@ export function useAuth() {
   });
 
   const login = async (credentials: { email: string; password?: string }) => {
+    setIsSubmittingLogin(true);
     try {
       // Step 1: Call the backend via Next.js proxy route handler.
       const loginRes = await authApi.login(credentials);
@@ -51,8 +54,8 @@ export function useAuth() {
         lastName: loginRes.admin.lastName,
       });
 
-      if (result?.error) {
-        throw new Error(result.error);
+      if (!result || result.error) {
+        throw new Error(result?.error || 'Unable to establish authentication session.');
       }
 
       // Step 3: Fetch profile directly from backend to verify active session
@@ -90,6 +93,8 @@ export function useAuth() {
       const errorMessage = error instanceof Error ? error.message : undefined;
       showToast(serverMessage || errorMessage || 'Unable to sign in right now. Please try again later.', 'error');
       throw error;
+    } finally {
+      setIsSubmittingLogin(false);
     }
   };
 
@@ -200,7 +205,7 @@ export function useAuth() {
 
     login,
     loginGoogleMock,
-    isLoggingIn: status === 'loading',
+    isLoggingIn: isSubmittingLogin || status === 'loading',
     loginError: null,
 
     logout,

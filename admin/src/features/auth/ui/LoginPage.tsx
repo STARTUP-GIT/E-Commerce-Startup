@@ -107,7 +107,12 @@ export function LoginPage() {
                 <div>
                   <p className="font-semibold text-red-300">Authentication Failed</p>
                   <p className="text-[11px] text-red-300/80 mt-0.5">
-                    {messageParam || (errorParam === 'AccessDenied' ? 'Access denied. You do not have permission to access the admin portal.' : errorParam)}
+                    {messageParam ||
+                      (errorParam === 'AccessDenied'
+                        ? 'Access denied. You do not have permission to access the admin portal.'
+                        : errorParam === 'Configuration'
+                          ? 'Authentication service configuration is incomplete. Please contact an administrator.'
+                          : errorParam)}
                   </p>
                 </div>
               </div>

@@ -6,7 +6,8 @@
     "dev": "next dev -p 8001",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --test tests/adminAuth.test.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.4.0",

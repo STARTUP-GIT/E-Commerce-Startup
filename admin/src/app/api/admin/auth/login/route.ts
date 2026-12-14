@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getAdminBackendUrl } from '@/lib/config/backendUrl';
 
-const BACKEND_URL = (process.env.ADMIN_BACKEND_API_URL || process.env.BACKEND_API_URL || '').replace(/\/$/, '');
+const BACKEND_URL = getAdminBackendUrl();
 
 /**
  * POST /api/admin/auth/login  (proxied through Next.js)
