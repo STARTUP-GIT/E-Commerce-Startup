@@ -16,7 +16,7 @@ import { closeRedis } from './src/config/redis.js';
 import { createHealthHandler } from './src/config/healthCheck.js';
 
 // Customer routes
-import userAuth from './src/modules/customer/routes/authroutes.js';
+import userAuth, { customerGoogleOAuthRoutes } from './src/modules/customer/routes/authroutes.js';
 import customerShopRoutes from './src/modules/customer/routes/shopRoute.js';
 import customerProductRoutes from './src/modules/customer/routes/productRoute.js';
 import customerCartRoutes from './src/modules/customer/routes/cartRoute.js';
@@ -43,6 +43,7 @@ import { publicBrandingRouter } from './src/modules/admin/routes/brandingRoute.j
 const app = express();
 configureMiddlewares(app, 'customer-api');
 
+app.use('/', customerGoogleOAuthRoutes);
 app.use('/users', userAuth);
 app.use('/customer', userAuth);
 app.use('/users', customerShopRoutes);

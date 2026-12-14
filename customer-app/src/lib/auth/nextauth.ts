@@ -177,6 +177,27 @@ export const authOptions: NextAuthOptions = {
       }
       return session;
     },
+
+    async redirect({ url, baseUrl }) {
+      if (url.startsWith('/')) {
+        return `${baseUrl}${url}`;
+      }
+      try {
+        const parsed = new URL(url);
+        const allowedOrigins = new Set([
+          baseUrl,
+          'https://www.atlasbasket.com',
+          'https://atlasbasket.com',
+          'http://localhost:3000',
+        ]);
+        if (allowedOrigins.has(parsed.origin)) {
+          return parsed.toString();
+        }
+      } catch {
+        // Fall through to safe baseUrl
+      }
+      return baseUrl;
+    },
   },
 
   events: {

@@ -12,6 +12,9 @@ const WebSocket = require("ws");
 if (!process.env.JWT_SECRET) {
   process.env.JWT_SECRET = "audit_test_jwt_secret_key_for_verification_32_chars";
 }
+if (!process.env.DATABASE_URL) {
+  process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:5432/atlasbasket_test";
+}
 
 function makeMockRes() {
   const res = {
@@ -604,6 +607,301 @@ function loadMobileTsModule(filePath, mocks) {
   const tempDir = path.join(rootDir, "backend", "uploads", "temp");
   const tempEntries = fs.readdirSync(tempDir).filter((f) => f !== ".gitkeep");
   assert.strictEqual(tempEntries.length, 0, "Temp uploads directory must not contain tracked scratch images");
+
+  // --- Customer Google OAuth callback & exchange regression suite ---
+  {
+    const cookieParserMod = await import("cookie-parser");
+    const cookieParser = cookieParserMod.default || cookieParserMod;
+    const { prisma } = await import("../dist/src/config/prisma.js");
+    const { logger } = await import("../dist/src/config/logger.js");
+    const { requestLogger } = await import("../dist/src/middleware/requestLogger.js");
+    const customerAuthRoutesMod = await import(
+      "../dist/src/modules/customer/routes/authroutes.js"
+    );
+    const { customerGoogleOAuthRoutes } = customerAuthRoutesMod;
+    const customerUserRoutes = customerAuthRoutesMod.default;
+    const customerAuthCtrl = await import(
+      "../dist/src/modules/customer/controllers/authcontroller.js"
+    );
+    const sellerAuthRoutes = (
+      await import("../dist/src/modules/seller/routes/authroute.js")
+    ).default;
+
+    const prevClientId = process.env.GOOGLE_CLIENT_ID;
+    const prevClientSecret = process.env.GOOGLE_CLIENT_SECRET;
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.GOOGLE_CLIENT_ID = "test-google-client-id.apps.googleusercontent.com";
+    process.env.GOOGLE_CLIENT_SECRET = "super_secret_google_client_secret_value_123";
+    process.env.NODE_ENV = "test";
+
+    const origSellerFindUnique = prisma.seller.findUnique;
+    const origCustomerFindUnique = prisma.customer.findUnique;
+    const origCustomerCreate = prisma.customer.create;
+    const origCustomerUpdate = prisma.customer.update;
+    const origRefreshCreate = prisma.refreshToken.create;
+
+    const customersByEmail = new Map();
+    const sellersByEmail = new Map([
+      ["seller@atlasbasket.com", { id: "seller_1", email: "seller@atlasbasket.com", username: "seller1" }],
+    ]);
+    const refreshRows = [];
+
+    prisma.seller.findUnique = async ({ where }) => {
+      if (where?.email) return sellersByEmail.get(where.email) || null;
+      return null;
+    };
+    prisma.customer.findUnique = async ({ where }) => {
+      if (where?.email) return customersByEmail.get(where.email) || null;
+      if (where?.id) {
+        for (const c of customersByEmail.values()) {
+          if (c.id === where.id) return c;
+        }
+        return null;
+      }
+      if (where?.username) {
+        for (const c of customersByEmail.values()) {
+          if (c.username === where.username) return c;
+        }
+        return null;
+      }
+      return null;
+    };
+    prisma.customer.create = async ({ data }) => {
+      const created = {
+        id: "cust_oauth_" + (customersByEmail.size + 1),
+        isBanned: false,
+        isDeactivated: false,
+        scheduledDeleteAt: null,
+        passwordHash: null,
+        ...data,
+      };
+      customersByEmail.set(created.email, created);
+      return created;
+    };
+    prisma.customer.update = async ({ where, data }) => {
+      for (const [k, c] of customersByEmail.entries()) {
+        if (c.id === where.id) {
+          const updated = { ...c, ...data };
+          customersByEmail.set(k, updated);
+          return updated;
+        }
+      }
+      throw new Error("Customer not found");
+    };
+    prisma.refreshToken.create = async ({ data }) => {
+      refreshRows.push(data);
+      return { id: "rt_" + refreshRows.length, ...data };
+    };
+
+    const loggedLines = [];
+    const origConsoleLog = console.log;
+    const origConsoleError = console.error;
+    const origLoggerInfo = logger.info.bind(logger);
+    console.log = (...args) => {
+      loggedLines.push(args.map(String).join(" "));
+      return origConsoleLog(...args);
+    };
+    console.error = (...args) => {
+      loggedLines.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+      return origConsoleError(...args);
+    };
+    logger.info = (msg, meta) => {
+      loggedLines.push(msg + " " + JSON.stringify(meta || {}));
+      return undefined;
+    };
+
+    let lastTokenExchangeArgs = null;
+    const oauthApp = express();
+    oauthApp.use(express.json());
+    oauthApp.use(cookieParser());
+    oauthApp.use(requestLogger);
+    oauthApp.use("/", customerGoogleOAuthRoutes);
+    oauthApp.use("/users", customerUserRoutes);
+    oauthApp.use("/seller", sellerAuthRoutes);
+
+    // Mount testable callback endpoint using the real controller with an injectable OAuth2Client mock
+    oauthApp.get("/__test_callback", (req, res) =>
+      customerAuthCtrl.googleOAuthCallback(req, res, (_cid, _csec, _redir) => ({
+        async getToken(opts) {
+          lastTokenExchangeArgs = opts;
+          return { tokens: { id_token: "mock-id-token-" + opts.code } };
+        },
+        async verifyIdToken({ idToken }) {
+          const sub = idToken.includes("conflict")
+            ? "google-sub-attacker"
+            : idToken.includes("seller")
+              ? "google-sub-seller"
+              : "google-sub-cust-1";
+          const email = idToken.includes("seller")
+            ? "seller@atlasbasket.com"
+            : "oauthbuyer@example.com";
+          return {
+            getPayload: () => ({
+              sub,
+              email,
+              email_verified: true,
+              given_name: "OAuth",
+              family_name: "Buyer",
+              picture: "https://example.com/avatar.png",
+            }),
+          };
+        },
+      }))
+    );
+
+    const server = http.createServer(oauthApp);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. Registered GET /api/auth/google starts OAuth and sets state cookie
+      const startRes = await fetch(
+        `${baseUrl}/api/auth/google?redirect_to=http%3A%2F%2Flocalhost%3A3000&next=%2Forders`,
+        { redirect: "manual" }
+      );
+      assert.strictEqual(startRes.status, 302);
+      const googleLoc = new URL(startRes.headers.get("location"));
+      assert.strictEqual(googleLoc.hostname, "accounts.google.com");
+      assert.ok(googleLoc.searchParams.get("redirect_uri").endsWith("/api/auth/callback/google"));
+      const oauthState = googleLoc.searchParams.get("state");
+      assert.ok(oauthState && oauthState.length >= 20);
+      assert.strictEqual(googleLoc.searchParams.get("code_challenge_method"), "S256");
+
+      const rawSetCookies = startRes.headers.getSetCookie
+        ? startRes.headers.getSetCookie()
+        : [startRes.headers.get("set-cookie")].filter(Boolean);
+      const stateCookiePair = rawSetCookies
+        .map((c) => c.split(";")[0])
+        .find((c) => c.startsWith("customer_oauth_state="));
+      assert.ok(stateCookiePair, "GET /api/auth/google must set customer_oauth_state cookie");
+
+      // 2. Registered GET /api/auth/callback/google does NOT return Cannot GET / 404
+      const missingCodeRes = await fetch(`${baseUrl}/api/auth/callback/google`, {
+        redirect: "manual",
+      });
+      assert.notStrictEqual(missingCodeRes.status, 404);
+      assert.strictEqual(missingCodeRes.status, 302);
+      assert.ok(
+        missingCodeRes.headers.get("location").includes("/login?error=GoogleAuthFailed"),
+        "Missing code must redirect to GoogleAuthFailed"
+      );
+
+      // 3. Provider cancellation / error redirects cleanly to AccessDenied
+      const cancelRes = await fetch(
+        `${baseUrl}/api/auth/callback/google?error=access_denied`,
+        { headers: { Cookie: stateCookiePair }, redirect: "manual" }
+      );
+      assert.strictEqual(cancelRes.status, 302);
+      assert.ok(cancelRes.headers.get("location").includes("/login?error=AccessDenied"));
+
+      // 4. Invalid/mismatched state rejected & code never logged
+      const secretCode = "4/0A_sensitive_auth_code_do_not_log_987654";
+      const badStateRes = await fetch(
+        `${baseUrl}/__test_callback?code=${encodeURIComponent(secretCode)}&state=tampered_state`,
+        { headers: { Cookie: stateCookiePair }, redirect: "manual" }
+      );
+      assert.strictEqual(badStateRes.status, 302);
+      assert.ok(badStateRes.headers.get("location").includes("/login?error=OAuthStateInvalid"));
+      assert.strictEqual(lastTokenExchangeArgs, null, "OAuth token exchange must not run on invalid state");
+
+      // 5. Valid state + code completes customer OAuth, redirects to frontend complete handler, issues single-use exchange
+      const successRes = await fetch(
+        `${baseUrl}/__test_callback?code=${encodeURIComponent(secretCode)}&state=${encodeURIComponent(oauthState)}`,
+        { headers: { Cookie: stateCookiePair }, redirect: "manual" }
+      );
+      assert.strictEqual(successRes.status, 302);
+      assert.ok(lastTokenExchangeArgs && lastTokenExchangeArgs.code === secretCode);
+      assert.ok(lastTokenExchangeArgs.codeVerifier, "PKCE codeVerifier must be supplied to Google");
+      const completeLoc = new URL(successRes.headers.get("location"));
+      assert.strictEqual(completeLoc.pathname, "/api/customer/google/complete");
+      assert.strictEqual(completeLoc.searchParams.get("next"), "/orders");
+      const exchangeToken = completeLoc.searchParams.get("exchange");
+      assert.ok(exchangeToken, "Callback must redirect with short-lived exchange token");
+
+      // Replay of same state cookie is rejected
+      const replayStateRes = await fetch(
+        `${baseUrl}/__test_callback?code=${encodeURIComponent(secretCode)}&state=${encodeURIComponent(oauthState)}`,
+        { headers: { Cookie: stateCookiePair }, redirect: "manual" }
+      );
+      assert.strictEqual(replayStateRes.status, 302);
+      assert.ok(replayStateRes.headers.get("location").includes("/login?error=OAuthStateInvalid"));
+
+      // Exchange succeeds once and issues customer session tokens, then blocks replay
+      const exchangeOkRes = await fetch(`${baseUrl}/users/api/auth/google/exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ exchange: exchangeToken }),
+      });
+      assert.strictEqual(exchangeOkRes.status, 200);
+      const exchangeBody = await exchangeOkRes.json();
+      assert.ok(exchangeBody.token && exchangeBody.refreshToken);
+      assert.strictEqual(exchangeBody.user.email, "oauthbuyer@example.com");
+
+      const exchangeReplayRes = await fetch(`${baseUrl}/users/api/auth/google/exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ exchange: exchangeToken }),
+      });
+      assert.strictEqual(exchangeReplayRes.status, 401);
+
+      // 6. Account takeover check: same email with different Google sub is blocked
+      const start2 = await fetch(`${baseUrl}/api/auth/google`, { redirect: "manual" });
+      const state2 = new URL(start2.headers.get("location")).searchParams.get("state");
+      const cookie2 = (start2.headers.getSetCookie ? start2.headers.getSetCookie() : [])
+        .map((c) => c.split(";")[0])
+        .find((c) => c.startsWith("customer_oauth_state="));
+      const conflictRes = await fetch(
+        `${baseUrl}/__test_callback?code=conflict_code&state=${encodeURIComponent(state2)}`,
+        { headers: { Cookie: cookie2 }, redirect: "manual" }
+      );
+      assert.strictEqual(conflictRes.status, 302);
+      assert.ok(conflictRes.headers.get("location").includes("/login?error=GoogleAccountConflict"));
+
+      // 7. Seller email collision blocked from logging into customer portal
+      const start3 = await fetch(`${baseUrl}/api/auth/google`, { redirect: "manual" });
+      const state3 = new URL(start3.headers.get("location")).searchParams.get("state");
+      const cookie3 = (start3.headers.getSetCookie ? start3.headers.getSetCookie() : [])
+        .map((c) => c.split(";")[0])
+        .find((c) => c.startsWith("customer_oauth_state="));
+      const sellerCollisionRes = await fetch(
+        `${baseUrl}/__test_callback?code=seller_code&state=${encodeURIComponent(state3)}`,
+        { headers: { Cookie: cookie3 }, redirect: "manual" }
+      );
+      assert.strictEqual(sellerCollisionRes.status, 302);
+      assert.ok(sellerCollisionRes.headers.get("location").includes("/login?error=SellerAccountExists"));
+
+      // 8. Seller Google OAuth endpoint remains registered and unaffected
+      const sellerGoogleRes = await fetch(`${baseUrl}/seller/api/auth/google`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.notStrictEqual(sellerGoogleRes.status, 404);
+      assert.strictEqual(sellerGoogleRes.status, 401);
+
+      // 9. No secret or OAuth code appears in logs
+      const allLogs = loggedLines.join("\n");
+      assert.ok(!allLogs.includes(secretCode), "OAuth authorization code must never be logged");
+      assert.ok(
+        !allLogs.includes("super_secret_google_client_secret_value_123"),
+        "GOOGLE_CLIENT_SECRET must never be logged"
+      );
+    } finally {
+      console.log = origConsoleLog;
+      console.error = origConsoleError;
+      logger.info = origLoggerInfo;
+      prisma.seller.findUnique = origSellerFindUnique;
+      prisma.customer.findUnique = origCustomerFindUnique;
+      prisma.customer.create = origCustomerCreate;
+      prisma.customer.update = origCustomerUpdate;
+      prisma.refreshToken.create = origRefreshCreate;
+      process.env.GOOGLE_CLIENT_ID = prevClientId;
+      process.env.GOOGLE_CLIENT_SECRET = prevClientSecret;
+      process.env.NODE_ENV = prevNodeEnv;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
 
   await Promise.race([
     closeRedis().catch(() => {}),

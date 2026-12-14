@@ -84,6 +84,10 @@ const nextConfig: NextConfig = {
         destination: '/api/customer/google',
       },
       {
+        source: '/api/customer/google/:path*',
+        destination: '/api/customer/google/:path*',
+      },
+      {
         source: '/api/customer/logout',
         destination: '/api/customer/logout',
       },

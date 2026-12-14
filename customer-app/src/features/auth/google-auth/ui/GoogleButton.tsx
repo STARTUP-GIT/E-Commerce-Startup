@@ -1,8 +1,14 @@
 'use client';
 
 import React from 'react';
-import { signIn } from 'next-auth/react';
 import { Loader2 } from 'lucide-react';
+
+function sanitizeCallbackPath(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) {
+    return '/';
+  }
+  return raw;
+}
 
 export function GoogleButton({ label = 'Continue with Google' }: { label?: string }) {
   const [loading, setLoading] = React.useState(false);
@@ -10,7 +16,11 @@ export function GoogleButton({ label = 'Continue with Google' }: { label?: strin
   const handleLogin = async () => {
     setLoading(true);
     try {
-      await signIn('google');
+      const params = new URLSearchParams(window.location.search);
+      const callbackUrl = sanitizeCallbackPath(params.get('callbackUrl'));
+      window.location.assign(
+        `/api/customer/google/start?callbackUrl=${encodeURIComponent(callbackUrl)}`
+      );
     } catch (err) {
       console.error(err);
       setLoading(false);

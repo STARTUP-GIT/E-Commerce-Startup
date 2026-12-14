@@ -7,7 +7,7 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 
 /** files import */
-import userAuth from './modules/customer/routes/authroutes.js';
+import userAuth, { customerGoogleOAuthRoutes } from './modules/customer/routes/authroutes.js';
 import customerShopRoutes from './modules/customer/routes/shopRoute.js';
 import customerProductRoutes from './modules/customer/routes/productRoute.js';
 import customerCartRoutes from './modules/customer/routes/cartRoute.js';
@@ -179,6 +179,7 @@ configureMiddlewares(app);
 
 /** routes */
 // user routes
+app.use('/', customerGoogleOAuthRoutes);
 app.use('/users', userAuth);
 app.use('/customer', userAuth);
 app.use('/users', customerShopRoutes);
