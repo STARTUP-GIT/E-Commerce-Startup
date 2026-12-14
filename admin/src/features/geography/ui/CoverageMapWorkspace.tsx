@@ -20,8 +20,11 @@ import { invalidateGeographyQueries } from './geographyHelpers';
 import {
   AlertTriangle,
   CheckCircle2,
+  Crosshair,
   Eye,
+  Loader2,
   Map as MapIcon,
+  Maximize2,
   PenTool,
   Plus,
   RotateCcw,
@@ -97,19 +100,44 @@ export function CoverageMapWorkspace({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<any>(null);
   const overlaysRef = useRef<any[]>([]);
+  const refOverlaysRef = useRef<any[]>([]);
   const draftMarkersRef = useRef<any[]>([]);
   const draftPolyRef = useRef<any>(null);
+  const lastFittedKeyRef = useRef<string>('');
+  const clientGeocodeCacheRef = useRef<Map<string, { center: LatLng; bounds: any | null }>>(new Map());
 
   const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
   const [mapMode, setMapMode] = useState<'simple' | 'advanced'>('simple');
+  const [resolvedFallbackContext, setResolvedFallbackContext] = useState<{
+    key: string;
+    center: LatLng | null;
+    bounds: { north: number; south: number; east: number; west: number } | null;
+    status: 'OK' | 'UNAVAILABLE';
+  } | null>(null);
 
-  // 5-Step Guided Hierarchy Selector: State -> District -> Town -> Locality -> Service Area
-  const [selectedState, setSelectedState] = useState('');
-  const [selectedDistrictId, setSelectedDistrictId] = useState(initialDistrictId);
-  const [selectedTownId, setSelectedTownId] = useState(initialTownId);
-  const [selectedLocalityId, setSelectedLocalityId] = useState(initialLocalityId);
-  const [selectedAreaId, setSelectedAreaId] = useState(initialAreaId);
+  const initialUrlParams = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search);
+  }, []);
+
+  // 6-Step Guided Hierarchy Selector: State -> District -> Subdivision -> Town -> Locality -> Service Area
+  const [selectedState, setSelectedState] = useState(() => initialUrlParams?.get('state') || '');
+  const [selectedDistrictId, setSelectedDistrictId] = useState(
+    () => initialDistrictId || initialUrlParams?.get('districtId') || ''
+  );
+  const [selectedSubdivisionId, setSelectedSubdivisionId] = useState(
+    () => initialUrlParams?.get('subdivisionId') || ''
+  );
+  const [selectedTownId, setSelectedTownId] = useState(
+    () => initialTownId || initialUrlParams?.get('townId') || ''
+  );
+  const [selectedLocalityId, setSelectedLocalityId] = useState(
+    () => initialLocalityId || initialUrlParams?.get('localityId') || ''
+  );
+  const [selectedAreaId, setSelectedAreaId] = useState(
+    () => initialAreaId || initialUrlParams?.get('areaId') || ''
+  );
 
   const [showCreateArea, setShowCreateArea] = useState(false);
   const [newAreaName, setNewAreaName] = useState('');
@@ -166,13 +194,23 @@ export function CoverageMapWorkspace({
   });
 
   const districtObj = detailsData?.district || null;
-  const towns: any[] = districtObj?.cityTowns ?? [];
+  const subdivisions: any[] = districtObj?.subdivisions ?? [];
+  const allTowns: any[] = districtObj?.cityTowns ?? [];
+  const towns = useMemo(
+    () => allTowns.filter((t: any) => !selectedSubdivisionId || t.subdivisionId === selectedSubdivisionId),
+    [allTowns, selectedSubdivisionId]
+  );
   const localities: any[] = districtObj?.localities ?? [];
   const serviceAreas: any[] = districtObj?.serviceAreas ?? [];
 
   const filteredLocalities = useMemo(
-    () => localities.filter((l: any) => !selectedTownId || l.cityTownId === selectedTownId),
-    [localities, selectedTownId]
+    () =>
+      localities.filter((l: any) => {
+        if (selectedTownId) return l.cityTownId === selectedTownId;
+        if (selectedSubdivisionId) return l.subdivisionId === selectedSubdivisionId;
+        return true;
+      }),
+    [localities, selectedTownId, selectedSubdivisionId]
   );
 
   const filteredAreas = useMemo(
@@ -180,18 +218,92 @@ export function CoverageMapWorkspace({
       serviceAreas.filter((a: any) => {
         if (selectedLocalityId) return a.localityId === selectedLocalityId;
         if (selectedTownId) return a.cityTownId === selectedTownId;
+        if (selectedSubdivisionId) {
+          const townIdsInSub = new Set(towns.map((t: any) => t.id));
+          return a.cityTownId && townIdsInSub.has(a.cityTownId);
+        }
         return true;
       }),
-    [serviceAreas, selectedTownId, selectedLocalityId]
+    [serviceAreas, selectedTownId, selectedLocalityId, selectedSubdivisionId, towns]
   );
 
+  // Strict cascading selection: never retain or fall back to an area outside the active filtered hierarchy
   const activeAreaId =
-    selectedAreaId && serviceAreas.some((a) => a.id === selectedAreaId)
+    selectedAreaId && filteredAreas.some((a: any) => a.id === selectedAreaId)
       ? selectedAreaId
-      : filteredAreas[0]?.id || serviceAreas[0]?.id || '';
-  const activeArea = serviceAreas.find((a) => a.id === activeAreaId) || null;
+      : filteredAreas[0]?.id || '';
+  const activeArea = filteredAreas.find((a: any) => a.id === activeAreaId) || null;
   const activeGeometries: any[] = activeArea?.geometries || [];
   const draftCount = hierarchyData?.draftChangesCount ?? 0;
+
+  const hasUnsavedDraft = isDrawing || draftVertices.length > 0 || Boolean(editingGeomId);
+
+  const guardContextSwitch = (applySwitch: () => void) => {
+    if (!hasUnsavedDraft) {
+      applySwitch();
+      return;
+    }
+    showConfirm({
+      title: 'Unsaved Polygon Draft',
+      message:
+        'You have an active or unsaved polygon drawing in the current location. Discard it and switch to the new location?',
+      confirmText: 'Discard & Switch',
+      onConfirm: () => {
+        setIsDrawing(false);
+        setDraftVertices([]);
+        setEditingGeomId(null);
+        setGeoJsonText('');
+        setValidationResult(null);
+        setImpactPreviewText(null);
+        applySwitch();
+      },
+    });
+  };
+
+  // Persist selected context in URL query parameters so browser refresh restores it
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    const setOrDel = (k: string, v: string) => {
+      if (v) url.searchParams.set(k, v);
+      else url.searchParams.delete(k);
+    };
+    setOrDel('state', activeState);
+    setOrDel('districtId', activeDistrictId);
+    setOrDel('subdivisionId', selectedSubdivisionId);
+    setOrDel('townId', selectedTownId);
+    setOrDel('localityId', selectedLocalityId);
+    setOrDel('areaId', activeAreaId);
+    window.history.replaceState({}, '', url.toString());
+  }, [activeState, activeDistrictId, selectedSubdivisionId, selectedTownId, selectedLocalityId, activeAreaId]);
+
+  const mapContextKey = `${activeState}|${activeDistrictId}|${selectedSubdivisionId}|${selectedTownId}|${selectedLocalityId}|${activeAreaId}`;
+
+  const { data: mapContext, isFetching: mapContextLoading, error: mapContextError } = useQuery({
+    queryKey: [
+      'geography-map-context',
+      activeState,
+      activeDistrictId,
+      selectedSubdivisionId,
+      selectedTownId,
+      selectedLocalityId,
+      activeAreaId,
+    ],
+    queryFn: ({ signal }) =>
+      geographyApi.getMapContext(
+        {
+          state: activeState || undefined,
+          districtId: activeDistrictId || undefined,
+          subdivisionId: selectedSubdivisionId || undefined,
+          townId: selectedTownId || undefined,
+          localityId: selectedLocalityId || undefined,
+          serviceAreaId: activeAreaId || undefined,
+        },
+        signal
+      ),
+    enabled: Boolean(activeState || activeDistrictId),
+    staleTime: 60_000,
+  });
 
   useEffect(() => {
     if (initialDistrictId) {
@@ -270,11 +382,29 @@ export function CoverageMapWorkspace({
 
     overlaysRef.current.forEach((o) => o.setMap(null));
     overlaysRef.current = [];
+    refOverlaysRef.current.forEach((o) => o.setMap(null));
+    refOverlaysRef.current = [];
     draftMarkersRef.current.forEach((m) => m.setMap(null));
     draftMarkersRef.current = [];
     if (draftPolyRef.current) {
       draftPolyRef.current.setMap(null);
       draftPolyRef.current = null;
+    }
+
+    // Render Administrative / Context Reference Boundary (never treated as published delivery coverage)
+    const refBounds = mapContext?.administrativeBoundary?.bounds || resolvedFallbackContext?.bounds;
+    if (refBounds && gMaps.Rectangle) {
+      const refRect = new gMaps.Rectangle({
+        bounds: refBounds,
+        strokeColor: '#64748b',
+        strokeOpacity: 0.75,
+        strokeWeight: 1.5,
+        fillColor: '#64748b',
+        fillOpacity: 0.06,
+        clickable: false,
+        map,
+      });
+      refOverlaysRef.current.push(refRect);
     }
 
     const bounds = new gMaps.LatLngBounds();
@@ -362,10 +492,93 @@ export function CoverageMapWorkspace({
       draftMarkersRef.current.push(marker);
     });
 
-    if (hasBounds && draftVertices.length === 0) {
-      map.fitBounds(bounds, 40);
+    if (hasBounds && draftVertices.length === 0 && !mapContext?.bounds && !mapContext?.center) {
+      map.fitBounds(bounds, 48);
     }
-  }, [mapReady, serviceAreas, activeAreaId, draftVertices, isDrawing, canEdit]);
+  }, [mapReady, serviceAreas, activeAreaId, draftVertices, isDrawing, canEdit, mapContext, resolvedFallbackContext]);
+
+  const applyMapPosition = (
+    targetBounds: { north: number; south: number; east: number; west: number } | null,
+    targetCenter: LatLng | null,
+    zoom: number
+  ) => {
+    if (!mapReady || !mapRef.current || !window.google?.maps) return;
+    const map = mapRef.current;
+    if (targetBounds) {
+      map.fitBounds(targetBounds, { top: 48, right: 48, bottom: 48, left: 48 });
+    } else if (targetCenter) {
+      map.panTo(targetCenter);
+      map.setZoom(zoom);
+    }
+  };
+
+  // Automatic smart positioning when selected hierarchy context changes (never interrupts active drawing)
+  useEffect(() => {
+    if (!mapReady || !mapRef.current || !mapContext || isDrawing || draftVertices.length > 0) return;
+    if (lastFittedKeyRef.current === mapContextKey) return;
+
+    const zoom = Number(mapContext.recommendedZoom || 12);
+    if (mapContext.bounds || mapContext.center) {
+      lastFittedKeyRef.current = mapContextKey;
+      setResolvedFallbackContext(null);
+      applyMapPosition(mapContext.bounds || null, mapContext.center || null, zoom);
+      return;
+    }
+
+    // Authoritative browser Geocoder fallback when backend has no stored coordinates (cached, no fabricated coords)
+    const te = mapContext.targetEntity || {};
+    const queryParts = [te.localityName, te.townName, te.subdivisionName, te.districtName, te.stateName, 'India'].filter(Boolean);
+    const query = queryParts.join(', ');
+    if (!query) {
+      lastFittedKeyRef.current = mapContextKey;
+      setResolvedFallbackContext({ key: mapContextKey, center: null, bounds: null, status: 'UNAVAILABLE' });
+      return;
+    }
+
+    const cached = clientGeocodeCacheRef.current.get(query.toLowerCase());
+    if (cached) {
+      lastFittedKeyRef.current = mapContextKey;
+      setResolvedFallbackContext({ key: mapContextKey, center: cached.center, bounds: cached.bounds, status: 'OK' });
+      applyMapPosition(cached.bounds, cached.center, zoom);
+      return;
+    }
+
+    const gMaps = window.google?.maps as any;
+    if (!gMaps?.Geocoder) {
+      lastFittedKeyRef.current = mapContextKey;
+      setResolvedFallbackContext({ key: mapContextKey, center: null, bounds: null, status: 'UNAVAILABLE' });
+      return;
+    }
+
+    let cancelled = false;
+    const geocoder = new gMaps.Geocoder();
+    geocoder.geocode({ address: query, region: 'IN' }, (results: any[], status: string) => {
+      if (cancelled) return;
+      const first = status === 'OK' && Array.isArray(results) ? results[0] : null;
+      const loc = first?.geometry?.location;
+      if (!loc) {
+        lastFittedKeyRef.current = mapContextKey;
+        setResolvedFallbackContext({ key: mapContextKey, center: null, bounds: null, status: 'UNAVAILABLE' });
+        return;
+      }
+      const center = { lat: Number(loc.lat()), lng: Number(loc.lng()) };
+      const vp = first.geometry?.viewport || first.geometry?.bounds;
+      const ne = vp?.getNorthEast?.();
+      const sw = vp?.getSouthWest?.();
+      const bounds =
+        ne && sw
+          ? { north: Number(ne.lat()), south: Number(sw.lat()), east: Number(ne.lng()), west: Number(sw.lng()) }
+          : null;
+      clientGeocodeCacheRef.current.set(query.toLowerCase(), { center, bounds });
+      lastFittedKeyRef.current = mapContextKey;
+      setResolvedFallbackContext({ key: mapContextKey, center, bounds, status: 'OK' });
+      applyMapPosition(bounds, center, zoom);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mapReady, mapContextKey, mapContext, isDrawing, draftVertices.length]);
 
   const createServiceAreaMutation = useMutation({
     mutationFn: () => {
@@ -610,19 +823,22 @@ export function CoverageMapWorkspace({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
             <div className="space-y-1 min-w-0">
-              <label className="text-[10px] font-bold uppercase text-white/45 block">1. State</label>
+              <label className="text-[10px] font-bold uppercase text-white/45 block">1. State / UT</label>
               <select
                 value={activeState}
                 onChange={(e) => {
-                  setSelectedState(e.target.value);
-                  setSelectedDistrictId('');
-                  setSelectedTownId('');
-                  setSelectedLocalityId('');
-                  setSelectedAreaId('');
-                  setDraftVertices([]);
-                  setEditingGeomId(null);
+                  const val = e.target.value;
+                  guardContextSwitch(() => {
+                    setSelectedState(val);
+                    setSelectedDistrictId('');
+                    setSelectedSubdivisionId('');
+                    setSelectedTownId('');
+                    setSelectedLocalityId('');
+                    setSelectedAreaId('');
+                    lastFittedKeyRef.current = '';
+                  });
                 }}
                 className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
               >
@@ -637,12 +853,15 @@ export function CoverageMapWorkspace({
               <select
                 value={activeDistrictId}
                 onChange={(e) => {
-                  setSelectedDistrictId(e.target.value);
-                  setSelectedTownId('');
-                  setSelectedLocalityId('');
-                  setSelectedAreaId('');
-                  setDraftVertices([]);
-                  setEditingGeomId(null);
+                  const val = e.target.value;
+                  guardContextSwitch(() => {
+                    setSelectedDistrictId(val);
+                    setSelectedSubdivisionId('');
+                    setSelectedTownId('');
+                    setSelectedLocalityId('');
+                    setSelectedAreaId('');
+                    lastFittedKeyRef.current = '';
+                  });
                 }}
                 className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
               >
@@ -657,13 +876,40 @@ export function CoverageMapWorkspace({
             </div>
 
             <div className="space-y-1 min-w-0">
-              <label className="text-[10px] font-bold uppercase text-white/45 block">3. Town / City</label>
+              <label className="text-[10px] font-bold uppercase text-white/45 block">3. Subdivision / Taluk</label>
+              <select
+                value={selectedSubdivisionId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  guardContextSwitch(() => {
+                    setSelectedSubdivisionId(val);
+                    setSelectedTownId('');
+                    setSelectedLocalityId('');
+                    setSelectedAreaId('');
+                    lastFittedKeyRef.current = '';
+                  });
+                }}
+                className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
+              >
+                <option value="">All Subdivisions ({subdivisions.length})</option>
+                {subdivisions.map((s: any) => (
+                  <option key={s.id} value={s.id}>{s.displayName || s.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1 min-w-0">
+              <label className="text-[10px] font-bold uppercase text-white/45 block">4. Town / City / Village</label>
               <select
                 value={selectedTownId}
                 onChange={(e) => {
-                  setSelectedTownId(e.target.value);
-                  setSelectedLocalityId('');
-                  setSelectedAreaId('');
+                  const val = e.target.value;
+                  guardContextSwitch(() => {
+                    setSelectedTownId(val);
+                    setSelectedLocalityId('');
+                    setSelectedAreaId('');
+                    lastFittedKeyRef.current = '';
+                  });
                 }}
                 className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
               >
@@ -675,12 +921,16 @@ export function CoverageMapWorkspace({
             </div>
 
             <div className="space-y-1 min-w-0">
-              <label className="text-[10px] font-bold uppercase text-white/45 block">4. Locality</label>
+              <label className="text-[10px] font-bold uppercase text-white/45 block">5. Locality</label>
               <select
                 value={selectedLocalityId}
                 onChange={(e) => {
-                  setSelectedLocalityId(e.target.value);
-                  setSelectedAreaId('');
+                  const val = e.target.value;
+                  guardContextSwitch(() => {
+                    setSelectedLocalityId(val);
+                    setSelectedAreaId('');
+                    lastFittedKeyRef.current = '';
+                  });
                 }}
                 className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
               >
@@ -693,7 +943,7 @@ export function CoverageMapWorkspace({
 
             <div className="space-y-1 min-w-0">
               <div className="flex items-center justify-between">
-                <label className="text-[10px] font-bold uppercase text-white/45 block">5. Service Area</label>
+                <label className="text-[10px] font-bold uppercase text-white/45 block">6. Service Area</label>
                 {canEdit && activeDistrictId && (
                   <button
                     type="button"
@@ -707,10 +957,12 @@ export function CoverageMapWorkspace({
               <select
                 value={activeAreaId}
                 onChange={(e) => {
-                  setSelectedAreaId(e.target.value);
-                  setDraftVertices([]);
-                  setEditingGeomId(null);
-                  setImpactPreviewText(null);
+                  const val = e.target.value;
+                  guardContextSwitch(() => {
+                    setSelectedAreaId(val);
+                    setImpactPreviewText(null);
+                    lastFittedKeyRef.current = '';
+                  });
                 }}
                 className="w-full min-w-0 h-10 px-3 rounded-xl bg-[#11111a] border border-white/10 text-xs text-white outline-none"
               >
@@ -826,20 +1078,70 @@ export function CoverageMapWorkspace({
             )}
           </div>
 
-          {/* Color Legend */}
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-white/70">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Published & Enabled
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" /> Published & Disabled
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-sm bg-cyan-500" /> Draft
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-sm bg-purple-500" /> Selected / Drawing
-            </span>
+          {/* Color Legend & Map Positioning Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-white/70">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-slate-500 border border-slate-300/60" /> Admin Reference Boundary
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Published &amp; Enabled
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" /> Published &amp; Disabled
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-cyan-500" /> Draft
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm bg-purple-500" /> Selected / Drawing
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {mapContextLoading && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-purple-300">
+                  <Loader2 className="h-3 w-3 animate-spin" /> Locating...
+                </span>
+              )}
+              {mapContextError && (
+                <span className="text-[11px] text-rose-300">Failed to load location context</span>
+              )}
+              {!mapContextLoading &&
+                resolvedFallbackContext?.key === mapContextKey &&
+                resolvedFallbackContext?.status === 'UNAVAILABLE' && (
+                  <span className="text-[11px] text-amber-300">
+                    Coordinates unavailable for {mapContext?.targetEntity?.name || 'selection'}
+                  </span>
+                )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const bounds = mapContext?.bounds || resolvedFallbackContext?.bounds || null;
+                  const center = mapContext?.center || resolvedFallbackContext?.center || null;
+                  applyMapPosition(bounds, center, Number(mapContext?.recommendedZoom || 13));
+                }}
+              >
+                <Crosshair className="h-3.5 w-3.5 mr-1" /> Recenter Selected Area
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  const bounds =
+                    mapContext?.administrativeBoundary?.bounds ||
+                    mapContext?.bounds ||
+                    resolvedFallbackContext?.bounds ||
+                    null;
+                  if (bounds) {
+                    applyMapPosition(bounds, null, Number(mapContext?.recommendedZoom || 11));
+                  }
+                }}
+              >
+                <Maximize2 className="h-3.5 w-3.5 mr-1" /> Fit Entire Boundary
+              </Button>
+            </div>
           </div>
         </CardContent>
       </Card>

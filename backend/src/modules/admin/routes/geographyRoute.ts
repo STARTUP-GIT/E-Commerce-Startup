@@ -26,6 +26,7 @@ import {
     listMasterDataImportBatches,
     getMasterDataImportBatch,
     getGeographyEntityDetail,
+    getMapContext,
     listAllSubdivisions,
 } from "../controllers/geographyController.js";
 
@@ -47,6 +48,7 @@ const MANAGE_PERMS = [
 router.get("/overview", requirePermission(...VIEW_PERMS), getGeographyOverview);
 router.get("/master-table", requirePermission(...VIEW_PERMS), getMasterGeographyTable);
 router.get("/districts-summary", requirePermission(...VIEW_PERMS), getDistrictsSummary);
+router.get("/map-context", requirePermission(...VIEW_PERMS), getMapContext);
 router.get("/entity/:entityType/:entityId", requirePermission(...VIEW_PERMS), getGeographyEntityDetail);
 router.get("/subdivisions", requirePermission(...VIEW_PERMS), listAllSubdivisions);
 router.get("/search", requirePermission(...VIEW_PERMS), globalGeographySearch);

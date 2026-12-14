@@ -247,8 +247,20 @@ async function run() {
 
   const geoRouteSrc = fs.readFileSync(path.join(rootDir, "src/modules/admin/routes/geographyRoute.ts"), "utf8");
   assert.ok(geoRouteSrc.includes("/entity/:entityType/:entityId"), "geographyRoute must expose /entity/:entityType/:entityId");
+  assert.ok(geoRouteSrc.includes("/map-context"), "geographyRoute must expose /map-context");
+
+  const mapWorkspaceSrc = fs.readFileSync(path.join(adminDir, "src/features/geography/ui/CoverageMapWorkspace.tsx"), "utf8");
+  assert.ok(mapWorkspaceSrc.includes("getMapContext"), "CoverageMapWorkspace must use getMapContext for automatic map positioning");
+  assert.ok(mapWorkspaceSrc.includes("guardContextSwitch"), "CoverageMapWorkspace must protect unsaved polygon drafts on context switch");
+  assert.ok(mapWorkspaceSrc.includes("Recenter Selected Area"), "CoverageMapWorkspace must provide Recenter Selected Area control");
+  assert.ok(mapWorkspaceSrc.includes("Fit Entire Boundary"), "CoverageMapWorkspace must provide Fit Entire Boundary control");
+  assert.ok(mapWorkspaceSrc.includes("Admin Reference Boundary"), "CoverageMapWorkspace must separate administrative reference boundary from delivery coverage");
+
+  const geoApiSrc = fs.readFileSync(path.join(adminDir, "src/features/geography/api/geographyApi.ts"), "utf8");
+  assert.ok(geoApiSrc.includes("signal?: AbortSignal"), "geographyApi.getMapContext must support AbortSignal cancellation");
 
   console.log("[PASS] 4. Clickable hierarchical routes, breadcrumbs, keyboard nav & RBAC entity route verified");
+  console.log("[PASS] 5. Smart automatic map navigation, draft protection, layer separation & AbortSignal verified");
   console.log("INDIA-WIDE GEOGRAPHY TESTS: ALL PASSED");
 }
 

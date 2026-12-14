@@ -167,6 +167,23 @@ export const geographyApi = {
     );
     return res.data;
   },
+  getMapContext: async (
+    params: {
+      state?: string;
+      districtId?: string;
+      subdivisionId?: string;
+      townId?: string;
+      localityId?: string;
+      serviceAreaId?: string;
+    },
+    signal?: AbortSignal
+  ) => {
+    const res = await axiosInstance.get('/api/admin/geography/map-context', {
+      params,
+      signal,
+    });
+    return res.data;
+  },
   globalSearch: async (q: string, state = 'ALL', limit = 25) => {
     const res = await axiosInstance.get('/api/admin/geography/search', {
       params: { q, state, limit },

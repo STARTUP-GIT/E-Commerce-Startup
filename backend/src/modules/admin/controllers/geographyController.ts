@@ -2096,6 +2096,311 @@ export const commitMasterDataImport = async (req: Request, res: Response) => {
     }
 };
 
+const MAP_CONTEXT_GEOCODE_CACHE = new Map<
+    string,
+    {
+        center: { lat: number; lng: number };
+        bounds: { north: number; south: number; east: number; west: number } | null;
+        cachedAt: number;
+    }
+>();
+const MAP_CONTEXT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function geocodePlaceForMapContext(query: string): Promise<{
+    center: { lat: number; lng: number };
+    bounds: { north: number; south: number; east: number; west: number } | null;
+} | null> {
+    const key = query.trim().toLowerCase();
+    if (!key) return null;
+    const cached = MAP_CONTEXT_GEOCODE_CACHE.get(key);
+    if (cached && Date.now() - cached.cachedAt < MAP_CONTEXT_CACHE_TTL_MS) {
+        return { center: cached.center, bounds: cached.bounds };
+    }
+
+    const apiKey = (
+        process.env.GOOGLE_MAPS_SERVER_API_KEY ||
+        process.env.GOOGLE_MAPS_API_KEY ||
+        ""
+    ).trim();
+    if (!apiKey) return null;
+
+    try {
+        const axios = (await import("axios")).default;
+        const resp = await axios.get("https://maps.googleapis.com/maps/api/geocode/json", {
+            params: { address: query, region: "in", key: apiKey },
+            timeout: 4500,
+        });
+        const first = resp.data?.results?.[0];
+        const loc = first?.geometry?.location;
+        if (!loc || !Number.isFinite(Number(loc.lat)) || !Number.isFinite(Number(loc.lng))) {
+            return null;
+        }
+        const vp = first?.geometry?.viewport || first?.geometry?.bounds;
+        const bounds =
+            vp?.northeast && vp?.southwest
+                ? {
+                      north: Number(vp.northeast.lat),
+                      south: Number(vp.southwest.lat),
+                      east: Number(vp.northeast.lng),
+                      west: Number(vp.southwest.lng),
+                  }
+                : null;
+        const result = {
+            center: { lat: Number(loc.lat), lng: Number(loc.lng) },
+            bounds,
+        };
+        MAP_CONTEXT_GEOCODE_CACHE.set(key, { ...result, cachedAt: Date.now() });
+        return result;
+    } catch {
+        return null;
+    }
+}
+
+export const getMapContext = async (req: Request, res: Response) => {
+    try {
+        const access = await getEffectiveRegionAccess((req as any).adminId);
+        const stateNameParam = String(req.query.state || "").trim();
+        const districtId = String(req.query.districtId || "").trim();
+        const subdivisionId = String(req.query.subdivisionId || "").trim();
+        const townId = String(req.query.townId || "").trim();
+        const localityId = String(req.query.localityId || "").trim();
+        const serviceAreaId = String(req.query.serviceAreaId || "").trim();
+
+        const district = districtId
+            ? await prisma.city.findUnique({
+                  where: { id: districtId },
+                  select: { id: true, name: true, displayName: true, state: true, isActive: true },
+              })
+            : null;
+
+        if (district && !canAccessDistrictSync(access, { id: district.id, state: district.state })) {
+            return res.status(403).json({ message: "Forbidden for this district" });
+        }
+
+        const [subdivision, town, locality, serviceArea] = await Promise.all([
+            subdivisionId
+                ? (prisma as any).subdivision.findUnique({
+                      where: { id: subdivisionId },
+                      select: { id: true, districtId: true, name: true, displayName: true, divisionType: true },
+                  })
+                : Promise.resolve(null),
+            townId
+                ? prisma.cityTown.findUnique({
+                      where: { id: townId },
+                      select: { id: true, districtId: true, subdivisionId: true, name: true, displayName: true, settlementType: true },
+                  })
+                : Promise.resolve(null),
+            localityId
+                ? (prisma as any).locality.findUnique({
+                      where: { id: localityId },
+                      select: { id: true, districtId: true, cityTownId: true, name: true, displayName: true, latitude: true, longitude: true, postalCodes: true },
+                  })
+                : Promise.resolve(null),
+            serviceAreaId
+                ? prisma.serviceArea.findUnique({
+                      where: { id: serviceAreaId },
+                      include: { geometries: true },
+                  })
+                : Promise.resolve(null),
+        ]);
+
+        const effectiveStateName = district?.state || stateNameParam || "";
+        const targetEntityType = serviceArea
+            ? "SERVICE_AREA"
+            : locality
+            ? "LOCALITY"
+            : town
+            ? "TOWN"
+            : subdivision
+            ? "SUBDIVISION"
+            : district
+            ? "DISTRICT"
+            : effectiveStateName
+            ? "STATE"
+            : "COUNTRY";
+
+        const recommendedZoom =
+            targetEntityType === "SERVICE_AREA"
+                ? 15
+                : targetEntityType === "LOCALITY"
+                ? 15
+                : targetEntityType === "TOWN"
+                ? 13
+                : targetEntityType === "SUBDIVISION"
+                ? 11
+                : targetEntityType === "DISTRICT"
+                ? 10
+                : targetEntityType === "STATE"
+                ? 6
+                : 5;
+
+        // Collect stored spatial bounds from geometries or locality coordinates scoped to the selected entity
+        const areaWhere: any = {};
+        if (serviceArea) areaWhere.id = serviceArea.id;
+        else if (locality) areaWhere.localityId = locality.id;
+        else if (town) areaWhere.cityTownId = town.id;
+        else if (district) areaWhere.districtId = district.id;
+
+        const matchingAreas =
+            Object.keys(areaWhere).length > 0
+                ? await prisma.serviceArea.findMany({
+                      where: areaWhere,
+                      include: { geometries: true },
+                  })
+                : [];
+
+        let north = -Infinity;
+        let south = Infinity;
+        let east = -Infinity;
+        let west = Infinity;
+        let hasPolygonBounds = false;
+        let publishedPolygonsCount = 0;
+        let draftPolygonsCount = 0;
+
+        for (const area of matchingAreas) {
+            for (const g of area.geometries || []) {
+                if (g.isDraft) draftPolygonsCount++;
+                else if (g.isActive !== false) publishedPolygonsCount++;
+                if (
+                    Number.isFinite(g.maxLat) &&
+                    Number.isFinite(g.minLat) &&
+                    Number.isFinite(g.maxLng) &&
+                    Number.isFinite(g.minLng)
+                ) {
+                    north = Math.max(north, g.maxLat);
+                    south = Math.min(south, g.minLat);
+                    east = Math.max(east, g.maxLng);
+                    west = Math.min(west, g.minLng);
+                    hasPolygonBounds = true;
+                }
+            }
+        }
+
+        let center: { lat: number; lng: number } | null = null;
+        let bounds: { north: number; south: number; east: number; west: number } | null = null;
+        let locationStatus: "BOUNDARY" | "CENTROID" | "GEOCODED" | "UNAVAILABLE" = "UNAVAILABLE";
+        let locationSource: "STORED_POLYGON" | "LOCALITY_COORDS" | "GOOGLE_GEOCODE" | "NONE" = "NONE";
+
+        if (hasPolygonBounds) {
+            bounds = { north, south, east, west };
+            center = { lat: (north + south) / 2, lng: (east + west) / 2 };
+            locationStatus = "BOUNDARY";
+            locationSource = "STORED_POLYGON";
+        } else if (locality?.latitude != null && locality?.longitude != null) {
+            const lat = Number(locality.latitude);
+            const lng = Number(locality.longitude);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                center = { lat, lng };
+                locationStatus = "CENTROID";
+                locationSource = "LOCALITY_COORDS";
+            }
+        }
+
+        if (!center) {
+            // Check stored locality coordinates under town/subdivision/district
+            const locWhere: any = {};
+            if (town) locWhere.cityTownId = town.id;
+            else if (subdivision) locWhere.subdivisionId = subdivision.id;
+            else if (district) locWhere.districtId = district.id;
+
+            if (Object.keys(locWhere).length > 0 && (prisma as any).locality?.findMany) {
+                const locsWithCoords = await (prisma as any).locality.findMany({
+                    where: { ...locWhere, latitude: { not: null }, longitude: { not: null } },
+                    select: { latitude: true, longitude: true },
+                    take: 50,
+                });
+                if (locsWithCoords.length > 0) {
+                    let lNorth = -Infinity, lSouth = Infinity, lEast = -Infinity, lWest = Infinity;
+                    for (const l of locsWithCoords) {
+                        const la = Number(l.latitude), ln = Number(l.longitude);
+                        if (Number.isFinite(la) && Number.isFinite(ln)) {
+                            lNorth = Math.max(lNorth, la);
+                            lSouth = Math.min(lSouth, la);
+                            lEast = Math.max(lEast, ln);
+                            lWest = Math.min(lWest, ln);
+                        }
+                    }
+                    if (Number.isFinite(lNorth)) {
+                        center = { lat: (lNorth + lSouth) / 2, lng: (lEast + lWest) / 2 };
+                        if (locsWithCoords.length > 1) {
+                            bounds = { north: lNorth, south: lSouth, east: lEast, west: lWest };
+                        }
+                        locationStatus = "CENTROID";
+                        locationSource = "LOCALITY_COORDS";
+                    }
+                }
+            }
+        }
+
+        if (!center) {
+            // Authoritative place lookup (cached in memory; no duplicate paid calls)
+            const parts = [
+                serviceArea?.name,
+                locality?.displayName || locality?.name,
+                town?.displayName || town?.name,
+                subdivision?.displayName || subdivision?.name,
+                district?.displayName || district?.name,
+                effectiveStateName,
+                "India",
+            ].filter(Boolean);
+            if (parts.length > 1) {
+                const geocoded = await geocodePlaceForMapContext(parts.join(", "));
+                if (geocoded) {
+                    center = geocoded.center;
+                    bounds = geocoded.bounds;
+                    locationStatus = geocoded.bounds ? "BOUNDARY" : "GEOCODED";
+                    locationSource = "GOOGLE_GEOCODE";
+                }
+            }
+        }
+
+        const targetName =
+            serviceArea?.name ||
+            locality?.displayName ||
+            locality?.name ||
+            town?.displayName ||
+            town?.name ||
+            subdivision?.displayName ||
+            subdivision?.name ||
+            district?.displayName ||
+            district?.name ||
+            effectiveStateName ||
+            "India";
+
+        return res.status(200).json({
+            targetEntity: {
+                entityType: targetEntityType,
+                id: serviceArea?.id || locality?.id || town?.id || subdivision?.id || district?.id || effectiveStateName || "IN",
+                name: targetName,
+                stateName: effectiveStateName || null,
+                districtName: district?.displayName || district?.name || null,
+                subdivisionName: subdivision?.displayName || subdivision?.name || null,
+                townName: town?.displayName || town?.name || null,
+                localityName: locality?.displayName || locality?.name || null,
+            },
+            locationStatus,
+            locationSource,
+            center,
+            bounds,
+            recommendedZoom,
+            administrativeBoundary: bounds
+                ? {
+                      isAdministrativeReference: true,
+                      bounds,
+                  }
+                : null,
+            coverageSummary: {
+                hasPublishedCoverage: publishedPolygonsCount > 0,
+                serviceAreasCount: matchingAreas.length,
+                publishedPolygonsCount,
+                draftPolygonsCount,
+            },
+        });
+    } catch (error: any) {
+        return handleError(res, error);
+    }
+};
+
 export const getGeographyEntityDetail = async (req: Request, res: Response) => {
     try {
         const entityType = String(req.params.entityType || "").trim().toLowerCase();
